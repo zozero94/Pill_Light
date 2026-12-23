@@ -1,4 +1,4 @@
-# 약신호등 (DrugBlinker) 아키텍처 & 무료 서버리스 구성
+# 약신호등 (PillLight) 아키텍처 & 무료 서버리스 구성
 
 ## 1. 백엔드 서버가 필요 없는 이유 (월 고정 서버비 ₩0)
 
@@ -16,14 +16,14 @@
 ## 2. 멀티모듈 의존성 구조 (Clean Architecture + MVI)
 
 ```text
-:app (Android Entrypoint, Maestro testTagsAsResourceId)
- └── :shared (iOS Framework & Compose Multiplatform Root Navigation / AppGraph)
+:app (Android Entrypoint, PillLightApplication, AndroidAppComponent, Maestro testTagsAsResourceId)
+ └── :shared (iOS Framework PillLightShared, AppComponent, DelegatingRegistry Bridges, PillLightApp)
       ├── :feature:onboarding       (MVI)
       ├── :feature:home             (MVI)
       ├── :feature:camera           (MVI)
       ├── :feature:dur-result       (MVI)
       ├── :feature:medicine-search  (MVI)
-      ├── :data                     (Repositories, Seed/Room/Workers DataSources)
+      ├── :data                     (DataComponent, Room KMP PillLightDatabase, Repositories)
       ├── :domain                   (Pure Kotlin UseCases, Rules, Repository Interfaces)
       └── :core
            ├── :core:model          (Pure Kotlin Domain Models & Enums)
@@ -31,6 +31,10 @@
            ├── :core:designsystem   (YakColors, YakTestTags, Compottie Lottie Resources)
            └── :core:testing        (Fakes: FakeClockProvider, FakeAlarmScheduler, FakeRepos)
 ```
+
+### DI & 플랫폼 브리지
+- **DI (`kotlin-inject` 0.9.0 + KSP):** `:data`의 `DataComponent`가 `Room KMP` (`BundledSQLiteDriver`)와 Repository 싱글톤을 제공하고, `:shared`의 `AppComponent`가 도메인 UseCase와 각 `:feature:*` ViewModel 팩토리 람다(`() -> ViewModel`)를 컴파일 타임에 생성합니다.
+- **플랫폼 브리지 (`DelegatingRegistry`):** OS 알람(`AlarmSchedulerRegistry`), 홈 하단 배너(`BannerAdSlotRegistry`) 등 플랫폼 의존 기능은 `:shared` 레지스트리에 런타임 등록해 화면 코드를 순수 Compose Multiplatform으로 유지합니다.
 
 ### MVI 데이터 흐름
 `Compose UI (Screen)` → `UiIntent` → `MviViewModel` → `UseCase (:domain)` → `Repository (:data)` → `StateFlow<UiState>` & `Channel<UiEffect>` → `Compose UI`

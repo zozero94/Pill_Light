@@ -1,4 +1,4 @@
-appId: zero.friends.drugblinker
+appId: ${APP_ID}
 ---
 - launchApp:
     clearState: true

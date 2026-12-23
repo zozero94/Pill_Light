@@ -1,13 +1,13 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "yak-signal-edge",
+  "name": "pill-light-edge",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
   "d1_databases": [
     {
-      "binding": "YAK_DB",
-      "database_name": "yak-signal-db",
-      "database_id": "REPLACE_WITH_D1_DATABASE_ID"
+      "binding": "PILL_LIGHT_DB",
+      "database_name": "pill-light-db",
+      "database_id": "ad76c63d-3f21-46ad-a978-9e9987a3bd6e"
     }
   ],
   "triggers": {

@@ -1,7 +1,7 @@
-# 약신호등 (DrugBlinker) 프로젝트 명세서
+# 약신호등 (PillLight) 프로젝트 명세서
 
-- **앱 이름:** 약신호등 (DrugBlinker)
-- **패키지명:** `zero.friends.drugblinker`
+- **앱 이름:** 약신호등 (PillLight)
+- **패키지명:** `zero.friends.pilllight`
 - **기술 스택:** Kotlin Multiplatform (Android · iOS) + Compose Multiplatform + MVI + `Compottie` (Lottie)
 - **Stitch 프로젝트:** `약신호등 (Drug Blinker)` (`projects/18409014980397538922`)
 - **Stitch 디자인 시스템:** `약신호등 Design System` (`assets/17367960725714844189`) · 로컬 문서: [design/DESIGN.md](../design/DESIGN.md)

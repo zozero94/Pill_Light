@@ -1,4 +1,4 @@
-# AGENTS.md — 약신호등 (DrugBlinker)
+# AGENTS.md — 약신호등 (PillLight)
 
 ## 1. 아키텍처 원칙 (필수)
 - **MVI 단방향 데이터 흐름:** 모든 `:feature:*` 모듈은 `Contract (UiState, UiIntent, UiEffect)` + `MviViewModel<S, I, E>` 구조를 따른다.
@@ -6,6 +6,7 @@
   - `:feature:*` → `:domain`, `:core:model`, `:core:mvi`, `:core:designsystem`
   - `:data` → `:domain`, `:core:model`
   - `:domain` → `:core:model`만 의존 (Android / iOS / Compose / Room / HTTP 라이브러리 import 절대 금지)
+- **DI & 로컬 DB:** `kotlin-inject` + KSP 2단 구조(`DataComponent` in `:data` → `AppComponent` in `:shared` / `AndroidAppComponent` in `:app`)와 `Room KMP` (`BundledSQLiteDriver`)를 사용한다. 플랫폼 전용 기능(알람, 광고 등)은 `DelegatingRegistry`로 연결한다.
 - **서버리스 무료 플랜 원칙:** 상시 서버(EC2/RDS 등)를 두지 않는다. `GEMINI_API_KEY`와 식약처 키는 앱 코드에 절대 넣지 않고 `workers/`(Cloudflare Workers Secret)에만 둔다.
 
 ## 2. 테스트 원칙 (필수)

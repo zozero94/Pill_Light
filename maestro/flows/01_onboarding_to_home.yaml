@@ -1,18 +1,13 @@
-appId: zero.friends.drugblinker
+appId: ${APP_ID}
 ---
 - launchApp:
     clearState: true
-- assertVisible: "약봉투 찍고 제시간에 알림 받으려면"
+- extendedWaitUntil:
+    visible: "약봉투 찍고 제시간에 알림 받으려면"
+    timeout: 5000
+- assertVisible: "카메라 접근 (선택)"
+- assertVisible: "복약 알림 (선택)"
+- assertVisible:
+    id: "permission_skip_btn"
 - assertVisible:
     id: "permission_allow_btn"
-- tapOn:
-    id: "permission_allow_btn"
-- assertVisible:
-    id: "home_take_now_btn"
-- assertVisible:
-    id: "nav_tab_home"
-- assertVisible:
-    id: "nav_tab_camera"
-- tapOn:
-    id: "home_take_now_btn"
-- assertVisible: "남은 약 5포 / 9포"

@@ -1,4 +1,4 @@
-# 약신호등 (DrugBlinker)
+# 약신호등 (PillLight)
 
 약봉투 1장 촬영으로 식약처 DUR 3색 신호등과 원클릭 복약 알람을 제공하는 KMP(Android · iOS) 앱입니다.
 
@@ -17,8 +17,8 @@
 # 2. Android 디버그 APK 빌드
 ./gradlew :app:assembleDebug
 
-# 3. Maestro E2E 테스트 실행 (에뮬레이터/기기 연결 후)
-maestro test maestro/flows/
+# 3. Maestro E2E 테스트 실행 (에뮬레이터/시뮬레이터 전용 안전 스크립트)
+./maestro/run_emulator_only.sh <emulator-XXXX | iOS-Simulator-UDID> maestro/flows/
 ```
 
 ## 애니메이션 미리보기
