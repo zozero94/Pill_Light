@@ -1,24 +1,31 @@
-package zero.friends.drugblinker.core.designsystem
+package zero.friends.pilllight.core.designsystem
 
 import androidx.compose.ui.graphics.Color
 
 object YakColors {
     val CanvasBg = Color(0xFFF7FAF8)
     val CardWhite = Color(0xFFFFFFFF)
-    val SafeGreen = Color(0xFF16A34A)
+    val SafeGreen = Color(0xFF00873A) // WCAG AA 4.64:1 with white text
     val SafeGreenBright = Color(0xFF22C55E)
     val SafeGreenTint = Color(0xFFDCFCE7)
+    val SafeGreenTintSoft = Color(0xFFD5FCE0)
+    val SafeGreenDark = Color(0xFF006B2C)
     val WarnYellow = Color(0xFFFACC15)
     val WarnYellowTint = Color(0xFFFEF9C3)
     val OnYellowDark = Color(0xFF1F2937)
-    val DangerRed = Color(0xFFEF4444)
+    val DangerRed = Color(0xFFDC2626) // WCAG AA 4.83:1 with white text
     val DangerRedTint = Color(0xFFFEE2E2)
     val TrafficHousing = Color(0xFF191F28)
+    val PillHousingDark = Color(0xFF293040)
+    val DotRed = Color(0xFFDA3437)
+    val DotYellow = Color(0xFFFED01B)
+    val DotGreen = Color(0xFF62DF7D)
     val SocketDim = Color(0xFF28303D)
-    val TextPrimary = Color(0xFF111827)
-    val TextSecondary = Color(0xFF4B5563)
-    val TextMuted = Color(0xFF6B7280)
-    val BorderSubtle = Color(0xFFE5E7EB)
+    val TextPrimary = Color(0xFF141B2B)
+    val TextSecondary = Color(0xFF3E4A3D)
+    val TextMuted = Color(0xFF6B7280) // WCAG AA 4.60:1 on CanvasBg
+    val BorderSubtle = Color(0xFFE2E8E4)
+    val DividerSubtle = Color(0xFFEEF2EF)
 }
 
 object YakTestTags {
