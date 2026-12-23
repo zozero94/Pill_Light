@@ -12,7 +12,7 @@ val isIosOnly = providers.gradleProperty("iosOnly").map(String::toBoolean).getOr
 if (!isIosOnly) {
     apply(plugin = libs.plugins.android.library.get().pluginId)
     extensions.configure<LibraryExtension>("android") {
-        namespace = "zero.friends.drugblinker.core.designsystem"
+        namespace = "zero.friends.pilllight.core.designsystem"
         compileSdk = libs.versions.compileSdk.get().toInt()
         defaultConfig { minSdk = libs.versions.minSdk.get().toInt() }
         compileOptions {
@@ -24,7 +24,7 @@ if (!isIosOnly) {
 
 compose.resources {
     publicResClass = true
-    packageOfResClass = "zero.friends.drugblinker.core.designsystem.resources"
+    packageOfResClass = "zero.friends.pilllight.core.designsystem.resources"
 }
 
 kotlin {
@@ -45,6 +45,20 @@ kotlin {
             implementation(libs.compose.multiplatform.ui)
             implementation(libs.compose.multiplatform.components.resources)
             api(libs.compottie)
+            api(libs.coil.compose)
+            implementation(libs.coil.network.ktor3)
+            implementation(libs.ktor.client.core)
+        }
+        if (!isIosOnly) {
+            getByName("androidMain").dependencies {
+                implementation(libs.ktor.client.okhttp)
+            }
+        }
+        getByName("iosArm64Main").dependencies {
+            implementation(libs.ktor.client.darwin)
+        }
+        getByName("iosSimulatorArm64Main").dependencies {
+            implementation(libs.ktor.client.darwin)
         }
     }
 }

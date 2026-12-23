@@ -12,7 +12,7 @@ val isIosOnly = providers.gradleProperty("iosOnly").map(String::toBoolean).getOr
 if (!isIosOnly) {
     apply(plugin = libs.plugins.android.library.get().pluginId)
     extensions.configure<LibraryExtension>("android") {
-        namespace = "zero.friends.drugblinker.feature.onboarding"
+        namespace = "zero.friends.pilllight.feature.onboarding"
         compileSdk = libs.versions.compileSdk.get().toInt()
         defaultConfig { minSdk = libs.versions.minSdk.get().toInt() }
         compileOptions {
@@ -40,6 +40,10 @@ kotlin {
             implementation(libs.compose.multiplatform.foundation)
             implementation(libs.compose.multiplatform.material)
             implementation(libs.compose.multiplatform.ui)
+        }
+        commonTest.dependencies {
+            implementation(kotlin("test"))
+            implementation(libs.kotlin.coroutines.test)
         }
     }
 }

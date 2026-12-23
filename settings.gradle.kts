@@ -18,7 +18,7 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "DrugBlinker"
+rootProject.name = "PillLight"
 
 val isIosOnly = providers.gradleProperty("iosOnly").map(String::toBoolean).getOrElse(false)
 if (!isIosOnly) {

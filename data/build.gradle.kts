@@ -3,6 +3,9 @@ import org.jetbrains.kotlin.gradle.dsl.KotlinVersion
 
 plugins {
     alias(libs.plugins.kotlin.multiplatform)
+    alias(libs.plugins.kotlin.serialization)
+    alias(libs.plugins.ksp)
+    alias(libs.plugins.androidx.room)
 }
 
 val isIosOnly = providers.gradleProperty("iosOnly").map(String::toBoolean).getOrElse(false)
@@ -10,7 +13,7 @@ val isIosOnly = providers.gradleProperty("iosOnly").map(String::toBoolean).getOr
 if (!isIosOnly) {
     apply(plugin = libs.plugins.android.library.get().pluginId)
     extensions.configure<LibraryExtension>("android") {
-        namespace = "zero.friends.drugblinker.data"
+        namespace = "zero.friends.pilllight.data"
         compileSdk = libs.versions.compileSdk.get().toInt()
         defaultConfig { minSdk = libs.versions.minSdk.get().toInt() }
         compileOptions {
@@ -20,10 +23,16 @@ if (!isIosOnly) {
     }
 }
 
+room {
+    schemaDirectory("$projectDir/schemas")
+}
+
 kotlin {
     compilerOptions {
         languageVersion.set(KotlinVersion.KOTLIN_2_4)
         apiVersion.set(KotlinVersion.KOTLIN_2_4)
+        freeCompilerArgs.add("-Xexpect-actual-classes")
+        optIn.add("kotlinx.cinterop.ExperimentalForeignApi")
     }
     jvmToolchain(21)
     if (!isIosOnly) androidTarget()
@@ -35,6 +44,27 @@ kotlin {
             implementation(project(":core:model"))
             implementation(project(":domain"))
             implementation(libs.kotlin.coroutines.core)
+            implementation(libs.kotlin.serialization.json)
+            implementation(libs.kotlin.inject.runtime)
+            implementation(libs.androidx.room.runtime)
+            implementation(libs.androidx.sqlite.bundled)
+        }
+        commonTest.dependencies {
+            implementation(kotlin("test"))
+            implementation(libs.kotlin.coroutines.test)
         }
     }
+}
+
+dependencies {
+    if (!isIosOnly) {
+        add("kspAndroid", libs.kotlin.inject.compiler.ksp)
+        add("kspAndroid", libs.androidx.room.compiler)
+    }
+
+    add("kspIosArm64", libs.kotlin.inject.compiler.ksp)
+    add("kspIosSimulatorArm64", libs.kotlin.inject.compiler.ksp)
+
+    add("kspIosArm64", libs.androidx.room.compiler)
+    add("kspIosSimulatorArm64", libs.androidx.room.compiler)
 }
