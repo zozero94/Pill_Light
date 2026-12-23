@@ -1,0 +1,62 @@
+package zero.friends.drugblinker.domain.usecase
+
+import kotlinx.coroutines.test.runTest
+import zero.friends.drugblinker.core.model.DrugSummary
+import zero.friends.drugblinker.core.model.DurAlertType
+import zero.friends.drugblinker.core.model.DurSignal
+import zero.friends.drugblinker.domain.repository.DrugCatalogRepository
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+class EvaluateDurSignalUseCaseTest {
+
+    private val catalog = object : DrugCatalogRepository {
+        override suspend fun getAllDrugs() = emptyList<DrugSummary>()
+        override suspend fun getContraindicationPairs() = setOf("INGR_IBUP" to "INGR_ASPI")
+    }
+    private val useCase = EvaluateDurSignalUseCase(catalog)
+
+    private val loxoprofen = DrugSummary("1", "록소프로펜나트륨정 60mg", "INGR_LOXO", "록소프로펜", "소염진통", "소염 완화")
+    private val rebamipide = DrugSummary("2", "레바미피드정 100mg", "INGR_REBA", "레바미피드", "위장보호", "위 보호")
+    private val tylenol = DrugSummary("3", "타이레놀정 500mg", "INGR_ACET", "아세트아미노펜", "해열진통", "해열")
+    private val codewon = DrugSummary("4", "코대원정", "INGR_ACET", "아세트아미노펜", "감기", "기침·발열")
+    private val ibuprofen = DrugSummary("5", "이부프로펜정 400mg", "INGR_IBUP", "이부프로펜", "소염진통", "진통")
+    private val aspirin = DrugSummary("6", "아스피린프로텍트정 100mg", "INGR_ASPI", "아스피린", "항혈전", "혈전 예방")
+    private val omega3 = DrugSummary("7", "오메가3", "INGR_OMEGA3", "오메가3", "영양제", "혈행 개선")
+
+    @Test
+    fun returnsSafeWhenNoOverlapExists() = runTest {
+        val result = useCase(
+            newDrugs = listOf(loxoprofen, rebamipide),
+            existingDrugs = listOf(omega3),
+        )
+        assertEquals(DurSignal.SAFE, result.overallSignal)
+        assertTrue(result.alerts.isEmpty())
+    }
+
+    @Test
+    fun returnsWarnWhenSameIngredientDuplicatesHouseholdMedicine() = runTest {
+        val result = useCase(
+            newDrugs = listOf(codewon),
+            existingDrugs = listOf(tylenol),
+        )
+        assertEquals(DurSignal.WARN, result.overallSignal)
+        assertEquals(1, result.alerts.size)
+        assertEquals(DurAlertType.INGREDIENT_DUPLICATE, result.alerts.first().type)
+        assertTrue(result.alerts.first().reason.contains("아세트아미노펜"))
+    }
+
+    @Test
+    fun dangerContraindicationTakesPriorityOverWarnAndSortsFirst() = runTest {
+        val result = useCase(
+            newDrugs = listOf(codewon, ibuprofen),
+            existingDrugs = listOf(tylenol, aspirin),
+        )
+        assertEquals(DurSignal.DANGER, result.overallSignal)
+        assertEquals(2, result.alerts.size)
+        assertEquals(DurSignal.DANGER, result.alerts[0].severity)
+        assertEquals(DurAlertType.CONTRAINDICATION, result.alerts[0].type)
+        assertEquals(DurSignal.WARN, result.alerts[1].severity)
+    }
+}

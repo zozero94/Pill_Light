@@ -1,0 +1,20 @@
+# AGENTS.md — 약신호등 (DrugBlinker)
+
+## 1. 아키텍처 원칙 (필수)
+- **MVI 단방향 데이터 흐름:** 모든 `:feature:*` 모듈은 `Contract (UiState, UiIntent, UiEffect)` + `MviViewModel<S, I, E>` 구조를 따른다.
+- **엄격한 멀티모듈 레이어 분리:**
+  - `:feature:*` → `:domain`, `:core:model`, `:core:mvi`, `:core:designsystem`
+  - `:data` → `:domain`, `:core:model`
+  - `:domain` → `:core:model`만 의존 (Android / iOS / Compose / Room / HTTP 라이브러리 import 절대 금지)
+- **서버리스 무료 플랜 원칙:** 상시 서버(EC2/RDS 등)를 두지 않는다. `GEMINI_API_KEY`와 식약처 키는 앱 코드에 절대 넣지 않고 `workers/`(Cloudflare Workers Secret)에만 둔다.
+
+## 2. 테스트 원칙 (필수)
+- **의미 있는 단위 테스트:** `:domain` 비즈니스 규칙(DUR 판정, 최소 복용 간격 자동 보정, `T₀` 첫 복용 추천/툴팁, 초성 검색)과 `:feature:*` MVI ViewModel 상태·이펙트 전이를 `Fake` 구현체(`:core:testing`)로 검증한다.
+- **Maestro E2E 테스트 자동화:** 모든 인터랙티브 Compose 컴포넌트에 `YakTestTags`의 `Modifier.testTag(...)`를 부여한다. Android 루트에서는 `semantics { testTagsAsResourceId = true }`를 유지한다.
+- 코드 변경 후 검증 명령: `./gradlew testDebugUnitTest :app:assembleDebug`
+
+## 3. UX & 디자인 규칙 (토스 원클릭 기준)
+- **색상 대비:** 노란색(`#FACC15`, `#FEF9C3`) 위 글씨는 반드시 진한 먹색(`#1F2937`)만 사용한다.
+- **광고 규칙:** 1차 출시는 하단 배너(`320×50`)만 홈·알리미 화면에 배치한다. 카메라 촬영 화면과 DUR 결과 화면에는 배너 광고를 넣지 않는다.
+- **하단 탭:** 1차 출시는 2탭(`홈·알리미`, `약봉투 찍기`)만 유지한다. (약사 질문 커뮤니티는 2차 분리)
+- **모션:** Lottie (`Compottie` KMP)를 사용한다 (`core/designsystem/src/commonMain/composeResources/files/`).

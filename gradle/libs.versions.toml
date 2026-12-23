@@ -1,0 +1,75 @@
+[versions]
+# SDK Versions
+compileSdk = "37"
+minSdk = "26"
+targetSdk = "36"
+versionCode = "1"
+versionName = "1.0.0"
+
+# Plugin Versions (matched to local Gradle cache)
+androidGradlePlugin = "9.3.0"
+kotlin = "2.4.10"
+ksp = "2.2.21-RC-2.0.4"
+googleServices = "4.5.0"
+crashlytics = "3.0.7"
+
+# AndroidX
+androidxCore = "1.19.0"
+androidxActivity = "1.13.0"
+androidxMaterial = "1.14.0"
+androidxLifecycle = "2.11.0"
+androidxRoom = "2.8.4"
+
+# Compose
+compose = "1.11.4"
+composeMultiplatform = "1.11.1"
+
+# Kotlin
+coroutines = "1.11.0"
+kotlinxSerialization = "1.11.0"
+
+# Firebase
+firebase = "34.16.0"
+firebaseAnalytics = "23.2.0"
+firebaseCrashlytics = "19.4.4"
+
+# UI & Motion
+compottie = "2.2.4"
+timber = "5.0.1"
+adsMobileSdk = "1.7.0"
+
+# Test
+junit = "4.13.2"
+
+[libraries]
+androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "androidxCore" }
+androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "androidxActivity" }
+androidx-material = { module = "com.google.android.material:material", version.ref = "androidxMaterial" }
+androidx-lifecycle-viewmodel-kmp = { module = "androidx.lifecycle:lifecycle-viewmodel", version.ref = "androidxLifecycle" }
+androidx-lifecycle-viewmodel-compose = { module = "androidx.lifecycle:lifecycle-viewmodel-compose", version.ref = "androidxLifecycle" }
+
+compose-multiplatform-runtime = { module = "org.jetbrains.compose.runtime:runtime", version.ref = "composeMultiplatform" }
+compose-multiplatform-foundation = { module = "org.jetbrains.compose.foundation:foundation", version.ref = "composeMultiplatform" }
+compose-multiplatform-material = { module = "org.jetbrains.compose.material:material", version.ref = "composeMultiplatform" }
+compose-multiplatform-ui = { module = "org.jetbrains.compose.ui:ui", version.ref = "composeMultiplatform" }
+compose-multiplatform-components-resources = { module = "org.jetbrains.compose.components:components-resources", version.ref = "composeMultiplatform" }
+
+kotlin-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
+kotlin-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }
+kotlin-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "kotlinxSerialization" }
+
+compottie = { module = "io.github.alexzhirkevich:compottie", version.ref = "compottie" }
+junit = { module = "junit:junit", version.ref = "junit" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "androidGradlePlugin" }
+android-library = { id = "com.android.library", version.ref = "androidGradlePlugin" }
+kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
+kotlin-multiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }
+kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+compose-multiplatform = { id = "org.jetbrains.compose", version.ref = "composeMultiplatform" }
+androidx-room = { id = "androidx.room", version.ref = "androidxRoom" }
+ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
+google-services = { id = "com.google.gms.google-services", version.ref = "googleServices" }
+firebase-crashlytics = { id = "com.google.firebase.crashlytics", version.ref = "crashlytics" }

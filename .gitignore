@@ -1,0 +1,17 @@
+.gradle/
+build/
+**/build/
+local.properties
+.idea/
+*.iml
+.DS_Store
+captures/
+*.hprof
+.cxx/
+google-services.json
+GoogleService-Info.plist
+.env
+.dev.vars
+workers/node_modules/
+workers/.wrangler/
+rive/

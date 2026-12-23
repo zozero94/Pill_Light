@@ -1,0 +1,16 @@
+appId: zero.friends.drugblinker
+---
+- launchApp:
+    clearState: true
+- tapOn:
+    id: "permission_allow_btn"
+- tapOn:
+    id: "home_add_supplement_btn"
+- tapOn:
+    id: "search_input"
+- inputText: "ㅌㅇㄹㄴ"
+- assertVisible: "타이레놀정 500mg"
+- tapOn:
+    id: "search_result_add_202100001"
+- assertVisible:
+    id: "home_take_now_btn"
