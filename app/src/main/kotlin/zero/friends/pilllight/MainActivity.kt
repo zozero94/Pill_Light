@@ -1,0 +1,140 @@
+package zero.friends.pilllight
+
+import android.Manifest
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import zero.friends.pilllight.shared.PillLightApp
+
+class MainActivity : ComponentActivity() {
+    private var cameraGrantedState by mutableStateOf(false)
+    private var notificationGrantedState by mutableStateOf(false)
+    private var permissionResultSeq by mutableIntStateOf(0)
+
+    @OptIn(ExperimentalComposeUiApi::class)
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        if (!isTaskRoot &&
+            intent?.action == Intent.ACTION_MAIN &&
+            intent?.hasCategory(Intent.CATEGORY_LAUNCHER) == true
+        ) {
+            finish()
+            return
+        }
+
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
+        )
+        refreshPermissionStates()
+
+        setContent {
+            val permissionLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestMultiplePermissions(),
+            ) { result ->
+                val cameraGranted = result[Manifest.permission.CAMERA] ?: hasCameraPermission()
+                val notifGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    (result[Manifest.permission.POST_NOTIFICATIONS] ?: hasNotificationPermission()) &&
+                        NotificationManagerCompat.from(this).areNotificationsEnabled()
+                } else {
+                    NotificationManagerCompat.from(this).areNotificationsEnabled()
+                }
+                cameraGrantedState = cameraGranted
+                notificationGrantedState = notifGranted
+                permissionResultSeq += 1
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .semantics { testTagsAsResourceId = true },
+            ) {
+                PillLightApp(
+                    appComponent = (application as PillLightApplication).appComponent,
+                    initialCameraGranted = cameraGrantedState,
+                    initialNotificationGranted = notificationGrantedState,
+                    permissionResultSeq = permissionResultSeq,
+                    onRequestPermissions = {
+                        val perms = buildList {
+                            add(Manifest.permission.CAMERA)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                add(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        }
+                        permissionLauncher.launch(perms.toTypedArray())
+                    },
+                    onOpenAppSettings = { openNotificationSettings ->
+                        val fallbackIntent = Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", packageName, null),
+                        ).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        val targetIntent = if (openNotificationSettings) {
+                            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                        } else {
+                            fallbackIntent
+                        }
+                        try {
+                            startActivity(targetIntent)
+                        } catch (_: ActivityNotFoundException) {
+                            runCatching { startActivity(fallbackIntent) }
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshPermissionStates()
+    }
+
+    private fun refreshPermissionStates() {
+        cameraGrantedState = hasCameraPermission()
+        notificationGrantedState = hasNotificationPermission()
+    }
+
+    private fun hasCameraPermission(): Boolean =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+
+    private fun hasNotificationPermission(): Boolean {
+        val notificationsEnabled = NotificationManagerCompat.from(this).areNotificationsEnabled()
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED && notificationsEnabled
+        } else {
+            notificationsEnabled
+        }
+    }
+}

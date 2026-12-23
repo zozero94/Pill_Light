@@ -1,0 +1,103 @@
+package zero.friends.pilllight.shared.di
+
+import me.tatarka.inject.annotations.Component
+import me.tatarka.inject.annotations.Provides
+import zero.friends.pilllight.core.mvi.ClockProvider
+import zero.friends.pilllight.data.di.DataComponent
+import zero.friends.pilllight.data.di.createDataComponent
+import zero.friends.pilllight.domain.repository.AlarmScheduler
+import zero.friends.pilllight.domain.repository.BagScannerRepository
+import zero.friends.pilllight.domain.repository.DrugCatalogRepository
+import zero.friends.pilllight.domain.repository.MedicationRepository
+import zero.friends.pilllight.domain.usecase.EvaluateDurSignalUseCase
+import zero.friends.pilllight.domain.usecase.SearchDrugsByChoseongUseCase
+import zero.friends.pilllight.feature.camera.CameraViewModel
+import zero.friends.pilllight.feature.durresult.DurResultViewModel
+import zero.friends.pilllight.feature.home.HomeViewModel
+import zero.friends.pilllight.feature.medicinesearch.MedicineSearchViewModel
+import zero.friends.pilllight.feature.onboarding.OnboardingViewModel
+import zero.friends.pilllight.shared.bridge.AlarmSchedulerRegistry
+import zero.friends.pilllight.shared.util.PlatformClockProvider
+
+@Component
+abstract class AppComponent(
+    val dataComponent: DataComponent,
+) {
+    @Provides
+    fun provideDrugCatalogRepository(): DrugCatalogRepository = dataComponent.drugCatalogRepository
+
+    @Provides
+    fun provideMedicationRepository(): MedicationRepository = dataComponent.medicationRepository
+
+    @Provides
+    fun provideBagScannerRepository(): BagScannerRepository = dataComponent.bagScannerRepository
+
+    @Provides
+    fun provideAlarmScheduler(): AlarmScheduler = AlarmSchedulerRegistry.delegatingScheduler()
+
+    @Provides
+    fun provideClockProvider(): ClockProvider = PlatformClockProvider
+
+    @Provides
+    fun provideEvaluateDurSignalUseCase(
+        drugCatalogRepository: DrugCatalogRepository,
+    ): EvaluateDurSignalUseCase = EvaluateDurSignalUseCase(drugCatalogRepository)
+
+    @Provides
+    fun provideSearchDrugsByChoseongUseCase(
+        drugCatalogRepository: DrugCatalogRepository,
+    ): SearchDrugsByChoseongUseCase = SearchDrugsByChoseongUseCase(drugCatalogRepository)
+
+    @Provides
+    fun provideOnboardingViewModel(): OnboardingViewModel = OnboardingViewModel()
+
+    @Provides
+    fun provideCameraViewModel(): CameraViewModel = CameraViewModel()
+
+    @Provides
+    fun provideHomeViewModel(
+        medicationRepository: MedicationRepository,
+        alarmScheduler: AlarmScheduler,
+        clockProvider: ClockProvider,
+    ): HomeViewModel = HomeViewModel(
+        medicationRepository = medicationRepository,
+        alarmScheduler = alarmScheduler,
+        clockProvider = clockProvider,
+    )
+
+    @Provides
+    fun provideDurResultViewModel(
+        bagScannerRepository: BagScannerRepository,
+        medicationRepository: MedicationRepository,
+        evaluateDurSignalUseCase: EvaluateDurSignalUseCase,
+        alarmScheduler: AlarmScheduler,
+        clockProvider: ClockProvider,
+    ): DurResultViewModel = DurResultViewModel(
+        bagScannerRepository = bagScannerRepository,
+        medicationRepository = medicationRepository,
+        evaluateDurSignalUseCase = evaluateDurSignalUseCase,
+        alarmScheduler = alarmScheduler,
+        clockProvider = clockProvider,
+    )
+
+    @Provides
+    fun provideMedicineSearchViewModel(
+        searchDrugsByChoseongUseCase: SearchDrugsByChoseongUseCase,
+        medicationRepository: MedicationRepository,
+        clockProvider: ClockProvider,
+    ): MedicineSearchViewModel = MedicineSearchViewModel(
+        searchDrugsUseCase = searchDrugsByChoseongUseCase,
+        medicationRepository = medicationRepository,
+        clockProvider = clockProvider,
+    )
+
+    abstract val onboardingViewModelFactory: () -> OnboardingViewModel
+    abstract val homeViewModelFactory: () -> HomeViewModel
+    abstract val cameraViewModelFactory: () -> CameraViewModel
+    abstract val durResultViewModelFactory: () -> DurResultViewModel
+    abstract val medicineSearchViewModelFactory: () -> MedicineSearchViewModel
+}
+
+expect fun createAppComponent(
+    dataComponent: DataComponent = createDataComponent(),
+): AppComponent
