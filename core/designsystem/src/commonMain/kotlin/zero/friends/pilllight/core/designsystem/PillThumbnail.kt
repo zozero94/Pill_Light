@@ -506,6 +506,21 @@ fun PillImageZoomDialog(
 }
 
 @Composable
+fun YakCapsuleBadgeIcon(
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 18.dp,
+) {
+    Image(
+        painter = painterResource(Res.drawable.pill_fallback_default),
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        modifier = modifier
+            .clip(RoundedCornerShape(cornerRadius))
+            .border(1.dp, YakColors.TrafficHousingBorder, RoundedCornerShape(cornerRadius)),
+    )
+}
+
+@Composable
 fun CapsulePillIcon(
     tint: Color,
     modifier: Modifier = Modifier,

@@ -65,9 +65,9 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
-import zero.friends.pilllight.core.designsystem.CapsulePillIcon
 import zero.friends.pilllight.core.designsystem.PillThumbnail
 import zero.friends.pilllight.core.designsystem.YakBottomNavBar
+import zero.friends.pilllight.core.designsystem.YakCapsuleBadgeIcon
 import zero.friends.pilllight.core.designsystem.YakColors
 import zero.friends.pilllight.core.designsystem.YakMainTab
 import zero.friends.pilllight.core.designsystem.YakTestTags
@@ -717,14 +717,10 @@ private fun EmptyMedicationCard(modifier: Modifier = Modifier) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(64.dp)
-                .background(YakColors.SafeGreenTintSoft, CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            CapsulePillIcon(tint = YakColors.SafeGreenDark, modifier = Modifier.size(30.dp))
-        }
+        YakCapsuleBadgeIcon(
+            modifier = Modifier.size(64.dp),
+            cornerRadius = 18.dp,
+        )
 
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
