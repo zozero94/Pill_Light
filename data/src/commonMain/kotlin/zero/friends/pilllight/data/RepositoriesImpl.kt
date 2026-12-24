@@ -84,6 +84,16 @@ class HybridDrugCatalogRepository(
         return remote
     }
 
+    override suspend fun refreshRemoteDrugs(names: List<String>): List<DrugSummary> {
+        val remote = edgeApi.refreshDrugs(names)
+        if (remote.isNotEmpty()) {
+            val updated = LinkedHashMap(dynamicDrugs)
+            remote.forEach { updated[it.itemSeq] = it }
+            dynamicDrugs = updated
+        }
+        return remote
+    }
+
     override fun recordContraindicationPairs(pairs: Set<Pair<String, String>>) {
         if (pairs.isEmpty()) return
         dynamicContraindications = dynamicContraindications + pairs

@@ -88,6 +88,7 @@ import zero.friends.pilllight.domain.repository.AlarmScheduler
 import zero.friends.pilllight.domain.repository.DrugCatalogRepository
 import zero.friends.pilllight.domain.repository.MedicationRepository
 import zero.friends.pilllight.domain.usecase.DoseScheduleCalculator
+import zero.friends.pilllight.domain.usecase.MedicationDataCleanser
 
 const val TIMELINE_PAGE_SIZE = 20
 const val TIMELINE_PREFETCH_THRESHOLD = 3
@@ -166,6 +167,7 @@ class HomeViewModel(
     private var olderLoadFailed = false
     private var newerLoadFailed = false
     private val attemptedImageBackfillIds = HashSet<String>()
+    private val attemptedCleanseIds = HashSet<String>()
 
     init {
         viewModelScope.launch {
@@ -234,6 +236,53 @@ class HomeViewModel(
             )
         }
         scheduleMissingImageBackfill(list)
+        scheduleLegacyMedicationCleansing(list)
+    }
+
+    private fun scheduleLegacyMedicationCleansing(medications: List<ActiveMedication>) {
+        val candidates = medications
+            .filter { med ->
+                !med.isCompleted &&
+                    MedicationDataCleanser.needsEfficacyCleansing(med.drug) &&
+                    attemptedCleanseIds.add(med.id)
+            }
+            .take(6)
+        if (candidates.isEmpty()) return
+
+        viewModelScope.launch {
+            val locallyCleansed = candidates.map { med ->
+                val cleansed = med.copy(drug = MedicationDataCleanser.cleanseLocally(med.drug))
+                medicationRepository.updateMedication(cleansed)
+                cleansed
+            }
+
+            val catalog = drugCatalogRepository ?: return@launch
+            val refreshed = try {
+                catalog.refreshRemoteDrugs(locallyCleansed.map { it.drug.name })
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                return@launch
+            }
+            if (refreshed.isEmpty()) return@launch
+
+            for (med in locallyCleansed) {
+                val targetStem = extractPreParenStem(med.drug.name)
+                val matched = refreshed.firstOrNull { candidate ->
+                    candidate.itemSeq == med.drug.itemSeq || run {
+                        val candidateStem = extractPreParenStem(candidate.name)
+                        targetStem.length >= 2 &&
+                            candidateStem.length >= 2 &&
+                            (candidateStem.startsWith(targetStem) || targetStem.startsWith(candidateStem))
+                    }
+                } ?: continue
+
+                val mergedDrug = MedicationDataCleanser.mergeRefreshedMetadata(med.drug, matched)
+                if (mergedDrug != med.drug) {
+                    medicationRepository.updateMedication(med.copy(drug = mergedDrug))
+                }
+            }
+        }
     }
 
     private fun scheduleMissingImageBackfill(medications: List<ActiveMedication>) {
