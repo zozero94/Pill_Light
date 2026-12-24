@@ -135,3 +135,37 @@ test("isNonPillDosageForm distinguishes syrups and granules from pills", () => {
   assert.equal(isNonPillDosageForm("셉트린정"), false);
   assert.equal(isNonPillDosageForm("아스피린프로텍트정 100mg"), false);
 });
+
+test("verifyExtractedDrugs preserves grounded bag_guidance and drops hallucinated guidance", () => {
+  const result = verifyExtractedDrugs({
+    is_pharmacy_bag: true,
+    visible_text: [
+      "조제약품 안내",
+      "페니라민정 2mg - 알레르기 비염, 졸음 주의",
+      "트라시논정 4mg - 염증 완화(식후 복용)",
+    ].join("\n"),
+    drugs: [
+      {
+        printed_name: "페니라민정 2mg",
+        evidence_line: "페니라민정 2mg - 알레르기 비염, 졸음 주의",
+        bag_guidance: "알레르기 비염, 졸음 주의",
+        source_section: "PRESCRIBED_LIST",
+        is_uncertain: false,
+      },
+      {
+        printed_name: "트라시논정 4mg",
+        evidence_line: "트라시논정 4mg - 염증 완화(식후 복용)",
+        bag_guidance: "혈압 강하제 (아침 공복)",
+        source_section: "PRESCRIBED_LIST",
+        is_uncertain: false,
+      },
+    ],
+    daily_count: 3,
+    total_days: 3,
+    meal_relation: "식후 30분",
+  });
+
+  assert.deepEqual(result.acceptedNames, ["페니라민정 2mg", "트라시논정 4mg"]);
+  assert.equal(result.acceptedGuidanceByName["페니라민정 2mg"], "알레르기 비염, 졸음 주의");
+  assert.equal(result.acceptedGuidanceByName["트라시논정 4mg"], undefined);
+});

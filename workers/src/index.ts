@@ -304,8 +304,16 @@ async function handleBagParse(
     (name) => resolveAndEnrichDrug(name, env),
   );
 
-  const drugs = enrichedResults.map((r) => r.drug);
   const drugsToCache = enrichedResults.filter((r) => r.shouldCache).map((r) => r.drug);
+  // Apply per-bag printed guidance only to the response (never overwrite shared D1 drug catalog)
+  const drugs = enrichedResults.map((r, idx) => {
+    const rawName = uniqueNames[idx];
+    const bagGuidance = rawName ? verification.acceptedGuidanceByName[rawName] : "";
+    if (bagGuidance) {
+      return { ...r.drug, oneLineEfficacy: bagGuidance };
+    }
+    return r.drug;
+  });
   const pairMap = new Map<string, ContraindicationPairDto>();
   const newPairsToCache: ContraindicationPairDto[] = [];
 
@@ -564,7 +572,7 @@ async function extractPrescriptionWithGemini(
   const prompt =
     "1) 이 사진이 실제로 글자가 읽히는 한국 약국 약봉투·처방전 사진인지 is_pharmacy_bag(boolean)로 판별하세요. 빈 이미지·흐린 사진·약봉투가 아닌 사진이면 반드시 false로 하고 drugs를 빈 배열로 반환하세요.\n" +
     "2) 사진에서 실제로 눈에 보이는 인쇄 글자만 추측 없이 visible_text에 그대로 전사하세요.\n" +
-    "3) 조제된 의약품 목록을 drugs 배열에 추출하세요. 각 항목은 printed_name(용량 mg 포함, 수량 '1정/1캡슐' 제외), evidence_line(해당 약 이름이 적힌 visible_text의 원본 한 줄 그대로), source_section(PRESCRIBED_LIST | CAUTION_NOTE | INGREDIENT_DESC | OTHER), is_uncertain(흐리거나 추측이 섞였으면 true)을 채우세요.\n" +
+    "3) 조제된 의약품 목록을 drugs 배열에 추출하세요. 각 항목은 printed_name(용량 mg 포함, 수량 '1정/1캡슐' 제외), evidence_line(해당 약 이름이 적힌 visible_text의 원본 한 줄 그대로), bag_guidance(해당 약 옆이나 아래에 인쇄된 효능·복약안내 문구 그대로, 없으면 빈 문자열 \"\"), source_section(PRESCRIBED_LIST | CAUTION_NOTE | INGREDIENT_DESC | OTHER), is_uncertain(흐리거나 추측이 섞였으면 true)을 채우세요.\n" +
     "4) 1일 복용 횟수(daily_count, 1~4, 안 보이면 3), 총 투약 일수(total_days, 1~90, 안 보이면 3), 복용 시점(meal_relation, 안 보이면 '식후 30분')을 추출하세요.";
 
   const responseFormat = {
@@ -582,13 +590,14 @@ async function extractPrescriptionWithGemini(
             properties: {
               printed_name: { type: "string" },
               evidence_line: { type: "string" },
+              bag_guidance: { type: "string" },
               source_section: {
                 type: "string",
                 enum: ["PRESCRIBED_LIST", "CAUTION_NOTE", "INGREDIENT_DESC", "OTHER"],
               },
               is_uncertain: { type: "boolean" },
             },
-            required: ["printed_name", "evidence_line", "source_section", "is_uncertain"],
+            required: ["printed_name", "evidence_line", "bag_guidance", "source_section", "is_uncertain"],
           },
         },
         daily_count: { type: "integer" },

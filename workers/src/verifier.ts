@@ -1,6 +1,7 @@
 export interface GeminiGroundedDrugItem {
   printed_name: string;
   evidence_line: string;
+  bag_guidance?: string;
   source_section: "PRESCRIBED_LIST" | "CAUTION_NOTE" | "INGREDIENT_DESC" | "OTHER";
   is_uncertain: boolean;
 }
@@ -16,6 +17,7 @@ export interface GeminiExtractedPrescription {
 
 export interface DrugVerificationResult {
   acceptedNames: string[];
+  acceptedGuidanceByName: Record<string, string>;
   rawCandidateCount: number;
   droppedCautionCount: number;
   droppedUngroundedCount: number;
@@ -45,6 +47,7 @@ export function verifyExtractedDrugs(result: GeminiExtractedPrescription): DrugV
   if (!result.is_pharmacy_bag || compactVisible.length < 6) {
     return {
       acceptedNames: [],
+      acceptedGuidanceByName: {},
       rawCandidateCount,
       droppedCautionCount: 0,
       droppedUngroundedCount: rawCandidateCount,
@@ -54,6 +57,7 @@ export function verifyExtractedDrugs(result: GeminiExtractedPrescription): DrugV
   let droppedCautionCount = 0;
   let droppedUngroundedCount = 0;
   const accepted: string[] = [];
+  const acceptedGuidanceByName: Record<string, string> = {};
   const seenStems = new Set<string>();
 
   for (const item of candidates) {
@@ -93,15 +97,37 @@ export function verifyExtractedDrugs(result: GeminiExtractedPrescription): DrugV
     if (!seenStems.has(stem)) {
       seenStems.add(stem);
       accepted.push(cleanName);
+      const groundedGuidance = sanitizeGroundedGuidance(item.bag_guidance, compactVisible);
+      if (groundedGuidance) {
+        acceptedGuidanceByName[cleanName] = groundedGuidance;
+      }
     }
   }
 
   return {
     acceptedNames: accepted,
+    acceptedGuidanceByName,
     rawCandidateCount,
     droppedCautionCount,
     droppedUngroundedCount,
   };
+}
+
+/**
+ * Accepts printed pharmacy-bag guidance only when its normalized tokens appear in visible_text
+ * so Gemini cannot hallucinate efficacy text that is not actually printed on the bag.
+ */
+export function sanitizeGroundedGuidance(rawGuidance: unknown, compactVisibleText: string): string {
+  if (typeof rawGuidance !== "string") return "";
+  const cleaned = rawGuidance.replace(/\s+/g, " ").trim().slice(0, 80);
+  if (cleaned.length < 2) return "";
+  const tokens = cleaned
+    .split(/[\s,·/|()[\]:;]+/)
+    .map((t) => compactHangulAlnum(t))
+    .filter((t) => t.length >= 2);
+  if (tokens.length === 0) return "";
+  const matched = tokens.filter((t) => compactVisibleText.includes(t));
+  return matched.length >= Math.ceil(tokens.length * 0.5) ? cleaned : "";
 }
 
 export function compactHangulAlnum(text: string): string {
