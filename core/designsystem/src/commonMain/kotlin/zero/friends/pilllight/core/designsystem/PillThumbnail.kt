@@ -1,6 +1,7 @@
 package zero.friends.pilllight.core.designsystem
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -74,6 +75,9 @@ import coil3.compose.rememberAsyncImagePainter
 import coil3.request.ImageRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.jetbrains.compose.resources.painterResource
+import zero.friends.pilllight.core.designsystem.resources.Res
+import zero.friends.pilllight.core.designsystem.resources.pill_fallback_default
 import kotlin.math.min
 
 private const val ANALYSIS_WIDTH = 160
@@ -195,7 +199,12 @@ fun PillThumbnail(
         contentAlignment = Alignment.Center,
     ) {
         if (!imageLoaded) {
-            CapsulePillIcon(tint = tint, modifier = Modifier.size(iconSize))
+            Image(
+                painter = painterResource(Res.drawable.pill_fallback_default),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
         }
 
         if (asyncPainter != null && imageLoaded) {
