@@ -16,3 +16,4 @@ workers/node_modules/
 workers/.wrangler/
 iosApp/build/
 rive/
+*.swp

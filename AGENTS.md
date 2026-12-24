@@ -13,6 +13,7 @@
 - **의미 있는 단위 테스트:** `:domain` 비즈니스 규칙(DUR 판정, 최소 복용 간격 자동 보정, `T₀` 첫 복용 추천/툴팁, 초성 검색)과 `:feature:*` MVI ViewModel 상태·이펙트 전이를 `Fake` 구현체(`:core:testing`)로 검증한다.
 - **Maestro E2E 테스트 자동화:** 모든 인터랙티브 Compose 컴포넌트에 `YakTestTags`의 `Modifier.testTag(...)`를 부여한다. Android 루트에서는 `semantics { testTagsAsResourceId = true }`를 유지한다.
 - 코드 변경 후 검증 명령: `./gradlew testDebugUnitTest :app:assembleDebug`
+- **기기 설치 규칙:** 연결된 Android 기기 중 `SM-S911N`에는 절대 빌드·설치하지 않는다. `./gradlew :app:installDebug` 대신 `SM-S931N` 시리얼만 지정해 `adb -s <SM_S931N> install -r app/build/outputs/apk/debug/app-debug.apk`로 설치한다.
 
 ## 3. UX & 디자인 규칙 (토스 원클릭 기준)
 - **색상 대비:** 노란색(`#FACC15`, `#FEF9C3`) 위 글씨는 반드시 진한 먹색(`#1F2937`)만 사용한다.
