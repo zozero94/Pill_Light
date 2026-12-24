@@ -11,14 +11,19 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -186,6 +191,7 @@ fun OnboardingScreen(
         modifier = modifier
             .fillMaxSize()
             .background(YakColors.CanvasBg)
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
@@ -249,7 +255,7 @@ fun OnboardingScreen(
                             .background(YakColors.SafeGreenTintSoft, CircleShape),
                         contentAlignment = Alignment.Center,
                     ) {
-                        YakCameraIcon(tint = YakColors.SafeGreenDark, modifier = Modifier.size(22.dp))
+                        YakCameraIcon(tint = YakColors.OnSafeGreenTint, modifier = Modifier.size(22.dp))
                     }
 
                     Column(modifier = Modifier.weight(1f)) {
@@ -270,7 +276,7 @@ fun OnboardingScreen(
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
                                     lineHeight = 1.35.em,
-                                    color = YakColors.SafeGreen,
+                                    color = YakColors.OnSafeGreenTint,
                                     modifier = Modifier.clearAndSetSemantics {
                                         text = AnnotatedString("허용됨")
                                     },
@@ -296,7 +302,7 @@ fun OnboardingScreen(
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 lineHeight = 1.38.em,
-                                color = YakColors.SafeGreenDark,
+                                color = YakColors.OnSafeGreenTint,
                                 letterSpacing = (-0.2).sp,
                                 modifier = Modifier.clearAndSetSemantics {
                                     text = AnnotatedString("원본 사진은 서버에 저장되지 않아요")
@@ -350,7 +356,7 @@ fun OnboardingScreen(
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
                                     lineHeight = 1.35.em,
-                                    color = YakColors.SafeGreen,
+                                    color = YakColors.OnSafeGreenTint,
                                     modifier = Modifier.clearAndSetSemantics {
                                         text = AnnotatedString("허용됨")
                                     },
@@ -471,7 +477,7 @@ fun OnboardingScreen(
                         Text(
                             text = confirmLabel,
                             fontWeight = FontWeight.Bold,
-                            color = YakColors.SafeGreen,
+                            color = YakColors.OnSafeGreenTint,
                         )
                     }
                 },

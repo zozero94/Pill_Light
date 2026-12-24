@@ -677,7 +677,7 @@ private fun DurResultTopHeader(
                     text = "+ 상비약 추가",
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = YakColors.SafeGreenDark,
+                    color = YakColors.OnSafeGreenTint,
                 )
             }
         }
@@ -1169,7 +1169,7 @@ private fun FirstDoseSelectionCard(
                             text = opt.subtitle,
                             fontSize = 11.sp,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (selected) YakColors.SafeGreenDark else YakColors.TextMuted,
+                            color = if (selected) YakColors.OnSafeGreenTint else YakColors.TextMuted,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             textAlign = TextAlign.Center,
@@ -1192,7 +1192,7 @@ private fun FirstDoseSelectionCard(
                         text = "첫 복용: ${plan.firstDoseLabel} → 완주: ${plan.completionLabel}",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = YakColors.SafeGreen,
+                        color = YakColors.OnSafeGreenTint,
                         textAlign = TextAlign.Center,
                     )
                 }
@@ -1342,11 +1342,9 @@ private fun ScannedDrugCard(
             imageUrl = drug.pillImageUrl,
             contentDescription = drug.name,
             drugName = drug.name,
-            tint = YakColors.SafeGreen,
             containerColor = YakColors.SafeGreenTintSoft,
             modifier = Modifier.size(52.dp),
             cornerRadius = 14.dp,
-            iconSize = 22.dp,
         )
         Column(
             modifier = Modifier.weight(1f),

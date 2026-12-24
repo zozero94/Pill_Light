@@ -17,6 +17,7 @@ import androidx.compose.material.Button
 import androidx.compose.material.ButtonDefaults
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -31,18 +32,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 
+@Immutable
+data class YakEmptyCardAction(
+    val label: String,
+    val onClick: () -> Unit,
+    val testTag: String? = null,
+    val showCameraIcon: Boolean = false,
+)
+
 @Composable
 fun YakEmptyStateCard(
     title: String,
     subtitle: String,
     modifier: Modifier = Modifier,
-    primaryActionLabel: String? = null,
-    onPrimaryAction: (() -> Unit)? = null,
-    primaryActionTestTag: String? = null,
-    showPrimaryCameraIcon: Boolean = true,
-    secondaryActionLabel: String? = null,
-    onSecondaryAction: (() -> Unit)? = null,
-    secondaryActionTestTag: String? = null,
+    primaryAction: YakEmptyCardAction? = null,
+    secondaryAction: YakEmptyCardAction? = null,
 ) {
     Column(
         modifier = modifier
@@ -81,22 +85,20 @@ fun YakEmptyStateCard(
             )
         }
 
-        val hasPrimary = !primaryActionLabel.isNullOrBlank() && onPrimaryAction != null
-        val hasSecondary = !secondaryActionLabel.isNullOrBlank() && onSecondaryAction != null
-        if (hasPrimary || hasSecondary) {
+        if (primaryAction != null || secondaryAction != null) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (hasPrimary) {
+                if (primaryAction != null) {
                     Button(
-                        onClick = onPrimaryAction!!,
+                        onClick = primaryAction.onClick,
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 52.dp)
                             .then(
-                                if (primaryActionTestTag != null) {
-                                    Modifier.testTag(primaryActionTestTag)
+                                if (primaryAction.testTag != null) {
+                                    Modifier.testTag(primaryAction.testTag)
                                 } else {
                                     Modifier
                                 },
@@ -113,33 +115,35 @@ fun YakEmptyStateCard(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            if (showPrimaryCameraIcon) {
+                            if (primaryAction.showCameraIcon) {
                                 YakCameraIcon(
                                     tint = Color.White,
                                     modifier = Modifier.size(19.dp),
                                 )
                             }
                             Text(
-                                text = primaryActionLabel!!,
+                                text = primaryAction.label,
                                 fontSize = 15.5.sp,
                                 fontWeight = FontWeight.Bold,
+                                lineHeight = 1.32.em,
+                                textAlign = TextAlign.Center,
                             )
                         }
                     }
                 }
 
-                if (hasSecondary) {
+                if (secondaryAction != null) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 46.dp)
+                            .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(YakColors.SafeGreenTint)
-                            .clickable(role = Role.Button, onClick = onSecondaryAction!!)
+                            .clickable(role = Role.Button, onClick = secondaryAction.onClick)
                             .padding(horizontal = 16.dp, vertical = 12.dp)
                             .then(
-                                if (secondaryActionTestTag != null) {
-                                    Modifier.testTag(secondaryActionTestTag)
+                                if (secondaryAction.testTag != null) {
+                                    Modifier.testTag(secondaryAction.testTag)
                                 } else {
                                     Modifier
                                 },
@@ -147,10 +151,12 @@ fun YakEmptyStateCard(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = secondaryActionLabel!!,
+                            text = secondaryAction.label,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,
-                            color = YakColors.SafeGreenDark,
+                            lineHeight = 1.32.em,
+                            textAlign = TextAlign.Center,
+                            color = YakColors.OnSafeGreenTint,
                         )
                     }
                 }

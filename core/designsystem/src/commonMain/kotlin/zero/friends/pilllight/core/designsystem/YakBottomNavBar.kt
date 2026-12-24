@@ -113,7 +113,7 @@ private fun YakBottomNavTabItem(
                 role = Role.Tab,
                 onClick = onClick,
             )
-            .padding(horizontal = 8.dp, vertical = 8.dp)
+            .padding(horizontal = 4.dp, vertical = 8.dp)
             .testTag(testTag),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -125,7 +125,7 @@ private fun YakBottomNavTabItem(
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             color = contentTint,
             textAlign = TextAlign.Center,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
     }

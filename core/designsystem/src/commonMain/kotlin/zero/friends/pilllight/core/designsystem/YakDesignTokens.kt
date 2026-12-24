@@ -26,6 +26,7 @@ data class YakColorPalette(
     val safeGreenTint: Color,
     val safeGreenTintSoft: Color,
     val safeGreenDark: Color,
+    val onSafeGreenTint: Color,
     val warnYellow: Color,
     val warnYellowTint: Color,
     val onYellowDark: Color,
@@ -34,6 +35,8 @@ data class YakColorPalette(
     val streakBadgeInk: Color,
     val dangerRed: Color,
     val dangerRedTint: Color,
+    val onDangerRedTint: Color,
+    val modalScrim: Color,
     val trafficHousing: Color,
     val trafficHousingBorder: Color,
     val pillHousingDark: Color,
@@ -61,6 +64,7 @@ val LightYakColors = YakColorPalette(
     safeGreenTint = Color(0xFFDCFCE7),
     safeGreenTintSoft = Color(0xFFD5FCE0),
     safeGreenDark = Color(0xFF006B2C),
+    onSafeGreenTint = Color(0xFF006B2C),
     warnYellow = Color(0xFFFACC15),
     warnYellowTint = Color(0xFFFEF9C3),
     onYellowDark = Color(0xFF1F2937),
@@ -69,6 +73,8 @@ val LightYakColors = YakColorPalette(
     streakBadgeInk = Color(0xFF231B00),
     dangerRed = Color(0xFFDC2626), // WCAG AA 4.83:1 with white text
     dangerRedTint = Color(0xFFFEE2E2),
+    onDangerRedTint = Color(0xFFB91C1C),
+    modalScrim = Color(0x73141B2B),
     trafficHousing = Color(0xFF191F28),
     trafficHousingBorder = Color.Transparent,
     pillHousingDark = Color(0xFF293040),
@@ -94,11 +100,12 @@ val DarkYakColors = YakColorPalette(
     pastCardSurface = Color(0xFF141A22),
     pastIconBoxBg = Color(0xFF202A37),
     softSurfaceChip = Color(0xFF202A37),
-    safeGreen = Color(0xFF16A34A),
+    safeGreen = Color(0xFF15803D), // WCAG AA 5.02:1 with white text
     safeGreenBright = Color(0xFF22C55E),
     safeGreenTint = Color(0xFF133122),
     safeGreenTintSoft = Color(0xFF133122),
-    safeGreenDark = Color(0xFF16A34A),
+    safeGreenDark = Color(0xFF15803D),
+    onSafeGreenTint = Color(0xFF4ADE80), // WCAG AA 8.09:1 on SafeGreenTint (#133122)
     warnYellow = Color(0xFFFACC15),
     warnYellowTint = Color(0xFF332B10),
     onYellowDark = Color(0xFF1F2937),
@@ -107,6 +114,8 @@ val DarkYakColors = YakColorPalette(
     streakBadgeInk = Color(0xFF1F2937),
     dangerRed = Color(0xFFEF4444),
     dangerRedTint = Color(0xFF38191D),
+    onDangerRedTint = Color(0xFFFCA5A5), // WCAG AA 7.80:1 on DangerRedTint (#38191D)
+    modalScrim = Color(0xA6000000),
     trafficHousing = Color(0xFF11161E),
     trafficHousingBorder = Color(0xFF2E3A4B),
     pillHousingDark = Color(0xFF11161E),
@@ -181,6 +190,7 @@ object YakColors {
     val SafeGreenTint: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.safeGreenTint
     val SafeGreenTintSoft: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.safeGreenTintSoft
     val SafeGreenDark: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.safeGreenDark
+    val OnSafeGreenTint: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.onSafeGreenTint
     val WarnYellow: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.warnYellow
     val WarnYellowTint: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.warnYellowTint
     val OnYellowDark: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.onYellowDark
@@ -189,6 +199,8 @@ object YakColors {
     val StreakBadgeInk: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.streakBadgeInk
     val DangerRed: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.dangerRed
     val DangerRedTint: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.dangerRedTint
+    val OnDangerRedTint: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.onDangerRedTint
+    val ModalScrim: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.modalScrim
     val TrafficHousing: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.trafficHousing
     val TrafficHousingBorder: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.trafficHousingBorder
     val PillHousingDark: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.pillHousingDark
@@ -212,7 +224,7 @@ object YakTestTags {
     const val HOME_SCAN_BTN = "home_scan_btn"
     const val HOME_ADD_SUPPLEMENT_BTN = "home_add_supplement_btn"
     const val HOME_SETTINGS_BTN = "home_settings_btn"
-    const val HOME_EXPAND_DRUGS_BTN = "home_expand_drugs_btn"
+    const val HOME_EXPAND_DRUGS_BTN_PREFIX = "home_expand_drugs_btn_"
     const val NAV_TAB_HOME = "nav_tab_home"
     const val NAV_TAB_CAMERA = "nav_tab_camera"
     const val NAV_TAB_MY_BAGS = "nav_tab_my_bags"
@@ -239,6 +251,8 @@ object YakTestTags {
     const val SEARCH_INPUT = "search_input"
     const val SEARCH_RESULT_ADD_PREFIX = "search_result_add_"
     const val SEARCH_CLOSE_BTN = "search_close_btn"
+    const val SEARCH_ALARM_DAILY_BTN = "search_alarm_daily_btn"
+    const val SEARCH_ALARM_PRN_BTN = "search_alarm_prn_btn"
 
     const val PILL_THUMBNAIL_ZOOM_BTN = "pill_thumbnail_zoom_btn"
     const val PILL_ZOOM_DIALOG = "pill_zoom_dialog"

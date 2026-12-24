@@ -43,5 +43,10 @@ kotlin {
             implementation(libs.compose.multiplatform.material)
             implementation(libs.compose.multiplatform.ui)
         }
+        commonTest.dependencies {
+            implementation(kotlin("test"))
+            implementation(libs.kotlin.coroutines.test)
+            implementation(project(":core:testing"))
+        }
     }
 }

@@ -406,13 +406,100 @@ class HomeViewModelTest {
 
     @Test
     fun visibleDrugsForHomeCardCapsAtThreeUntilExpanded() {
+        assertEquals(0, hiddenDrugCountForHomeCard(0))
+        assertEquals(emptyList(), visibleDrugsForHomeCard(emptyList(), expanded = false))
+
         val threeDrugs = (1..3).map { HomeDrugItem(name = "약$it") }
         assertEquals(0, hiddenDrugCountForHomeCard(threeDrugs.size))
         assertEquals(threeDrugs, visibleDrugsForHomeCard(threeDrugs, expanded = false))
+
+        val fourDrugs = (1..4).map { HomeDrugItem(name = "약$it") }
+        assertEquals(1, hiddenDrugCountForHomeCard(fourDrugs.size))
+        assertEquals(fourDrugs.take(HOME_COLLAPSED_DRUG_LIMIT), visibleDrugsForHomeCard(fourDrugs, expanded = false))
+        assertEquals(fourDrugs, visibleDrugsForHomeCard(fourDrugs, expanded = true))
 
         val fiveDrugs = (1..5).map { HomeDrugItem(name = "약$it") }
         assertEquals(2, hiddenDrugCountForHomeCard(fiveDrugs.size))
         assertEquals(fiveDrugs.take(HOME_COLLAPSED_DRUG_LIMIT), visibleDrugsForHomeCard(fiveDrugs, expanded = false))
         assertEquals(fiveDrugs, visibleDrugsForHomeCard(fiveDrugs, expanded = true))
+    }
+
+    @Test
+    fun mergedMultiBagSlotOrdersRepresentativeDrugsAndShowsTotalCountCta() = runTest(dispatcher) {
+        val slot = 12 * 60L + 30L
+        val medRepo = FakeMedicationRepository()
+        val coldMeds = listOf(
+            ActiveMedication(
+                id = "rx-cold-1",
+                prescriptionId = "rx-cold",
+                drug = DrugSummary("c1", "감기약A"),
+                remainingDoses = 3,
+                totalDoses = 3,
+                dailyCount = 3,
+                nextAlarmEpochMinute = slot,
+            ),
+            ActiveMedication(
+                id = "rx-cold-2",
+                prescriptionId = "rx-cold",
+                drug = DrugSummary("c2", "감기약B"),
+                remainingDoses = 3,
+                totalDoses = 3,
+                dailyCount = 3,
+                nextAlarmEpochMinute = slot,
+            ),
+            ActiveMedication(
+                id = "rx-cold-3",
+                prescriptionId = "rx-cold",
+                drug = DrugSummary("c3", "감기약C"),
+                remainingDoses = 3,
+                totalDoses = 3,
+                dailyCount = 3,
+                nextAlarmEpochMinute = slot,
+            ),
+        )
+        val vitamin = ActiveMedication(
+            id = "rx-vit-1",
+            prescriptionId = "rx-vit",
+            drug = DrugSummary("v1", "비타민D"),
+            remainingDoses = 30,
+            totalDoses = 30,
+            dailyCount = 1,
+            nextAlarmEpochMinute = slot,
+        )
+        medRepo.registerPrescriptionSchedule(coldMeds, listOf(slot))
+        medRepo.registerPrescriptionSchedule(listOf(vitamin), listOf(slot))
+
+        val vm = HomeViewModel(
+            medicationRepository = medRepo,
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(epochMinutes = slot - 10, hour = 12, minute = 20),
+        )
+        advanceUntilIdle()
+
+        val activeCard = vm.state.value.doseCards.single()
+        assertEquals("이번 약 4종 모두 먹었어요 ✓", activeCard.ctaLabel)
+        val collapsedTopThreeNames = visibleDrugsForHomeCard(activeCard.drugs, expanded = false).map { it.name }
+        assertEquals(3, collapsedTopThreeNames.size)
+        assertTrue("비타민D" in collapsedTopThreeNames)
+        assertTrue("감기약A" in collapsedTopThreeNames)
+    }
+
+    @Test
+    fun navigationIntentsEmitMatchingEffects() = runTest(dispatcher) {
+        val vm = HomeViewModel(
+            medicationRepository = FakeMedicationRepository(),
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(),
+        )
+        advanceUntilIdle()
+
+        vm.onIntent(HomeIntent.OpenCamera)
+        assertEquals(HomeEffect.NavigateToCamera, vm.effect.first())
+
+        vm.onIntent(HomeIntent.OpenQuickAdd)
+        assertEquals(HomeEffect.NavigateToQuickAdd, vm.effect.first())
+
+        vm.onIntent(HomeIntent.OpenSettings)
+        assertEquals(HomeEffect.NavigateToSettings, vm.effect.first())
     }
 }

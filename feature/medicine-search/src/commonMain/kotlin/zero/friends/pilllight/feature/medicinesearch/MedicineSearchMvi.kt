@@ -14,7 +14,8 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.OutlinedTextField
@@ -26,8 +27,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -199,7 +198,9 @@ fun MedicineSearchScreen(
         }
 
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .selectableGroup(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Box(
@@ -216,15 +217,20 @@ fun MedicineSearchScreen(
                         color = if (state.alarmEnabled) YakColors.SafeGreen else YakColors.BorderSubtle,
                         shape = RoundedCornerShape(12.dp),
                     )
-                    .clickable(role = Role.Button) { onIntent(MedicineSearchIntent.SelectAlarmMode(true)) }
-                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                    .selectable(
+                        selected = state.alarmEnabled,
+                        role = Role.RadioButton,
+                        onClick = { onIntent(MedicineSearchIntent.SelectAlarmMode(true)) },
+                    )
+                    .padding(horizontal = 10.dp, vertical = 10.dp)
+                    .testTag(YakTestTags.SEARCH_ALARM_DAILY_BTN),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = "⏰ 매일 아침 알람",
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
-                    color = if (state.alarmEnabled) YakColors.SafeGreenDark else YakColors.TextSecondary,
+                    color = if (state.alarmEnabled) YakColors.OnSafeGreenTint else YakColors.TextSecondary,
                 )
             }
 
@@ -242,15 +248,20 @@ fun MedicineSearchScreen(
                         color = if (!state.alarmEnabled) YakColors.SafeGreen else YakColors.BorderSubtle,
                         shape = RoundedCornerShape(12.dp),
                     )
-                    .clickable(role = Role.Button) { onIntent(MedicineSearchIntent.SelectAlarmMode(false)) }
-                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                    .selectable(
+                        selected = !state.alarmEnabled,
+                        role = Role.RadioButton,
+                        onClick = { onIntent(MedicineSearchIntent.SelectAlarmMode(false)) },
+                    )
+                    .padding(horizontal = 10.dp, vertical = 10.dp)
+                    .testTag(YakTestTags.SEARCH_ALARM_PRN_BTN),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = "🔕 알람 없음 (필요시)",
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
-                    color = if (!state.alarmEnabled) YakColors.SafeGreenDark else YakColors.TextSecondary,
+                    color = if (!state.alarmEnabled) YakColors.OnSafeGreenTint else YakColors.TextSecondary,
                 )
             }
         }
@@ -288,12 +299,30 @@ fun MedicineSearchScreen(
                     }
                     Box(
                         modifier = Modifier
-                            .background(YakColors.SafeGreenTint, RoundedCornerShape(999.dp))
-                            .clickable { onIntent(MedicineSearchIntent.AddDrug(drug)) }
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = "${drug.name} 추가",
+                            ) { onIntent(MedicineSearchIntent.AddDrug(drug)) }
+                            .padding(vertical = 6.dp)
                             .testTag("${YakTestTags.SEARCH_RESULT_ADD_PREFIX}${drug.itemSeq}"),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Text("+ 추가", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = YakColors.SafeGreen)
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(YakColors.SafeGreenTint)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "+ 추가",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = YakColors.OnSafeGreenTint,
+                            )
+                        }
                     }
                 }
             }

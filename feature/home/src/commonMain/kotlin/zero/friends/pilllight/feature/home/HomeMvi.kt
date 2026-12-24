@@ -9,14 +9,19 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -30,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -45,6 +51,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -64,6 +71,7 @@ import zero.friends.pilllight.core.designsystem.YakBottomNavBar
 import zero.friends.pilllight.core.designsystem.YakCheckIcon
 import zero.friends.pilllight.core.designsystem.YakCollapsingTopBarContainer
 import zero.friends.pilllight.core.designsystem.YakColors
+import zero.friends.pilllight.core.designsystem.YakEmptyCardAction
 import zero.friends.pilllight.core.designsystem.YakEmptyStateCard
 import zero.friends.pilllight.core.designsystem.YakMainTab
 import zero.friends.pilllight.core.designsystem.YakMainTopBar
@@ -209,7 +217,7 @@ class HomeViewModel(
         val window = medicationRepository.loadInitialTimelineWindow(pageSize = TIMELINE_PAGE_SIZE)
         if (generation != windowGeneration) return
         loadedSlots = window.slots
-        val cards = buildCardsFromSlots(loadedSlots)
+        val cards = buildCardsFromSlots(loadedSlots, list)
         val defaultIdx = resolveDefaultCardIndex(cards)
         val focusId = cards.getOrNull(defaultIdx)?.id
         updateState {
@@ -295,7 +303,7 @@ class HomeViewModel(
                 if (generation != windowGeneration) return@launch
                 val merged = mergeSlotsChronologically(olderWindow.slots, loadedSlots)
                 loadedSlots = merged
-                val cards = buildCardsFromSlots(merged)
+                val cards = buildCardsFromSlots(merged, currentState.activeMedications)
                 val defaultIdx = resolveDefaultCardIndex(cards)
                 updateState {
                     copy(
@@ -335,7 +343,7 @@ class HomeViewModel(
                 if (generation != windowGeneration) return@launch
                 val merged = mergeSlotsChronologically(loadedSlots, newerWindow.slots)
                 loadedSlots = merged
-                val cards = buildCardsFromSlots(merged)
+                val cards = buildCardsFromSlots(merged, currentState.activeMedications)
                 val defaultIdx = resolveDefaultCardIndex(cards)
                 updateState {
                     copy(
@@ -414,7 +422,10 @@ class HomeViewModel(
         return if (activeIdx >= 0) activeIdx else cards.lastIndex
     }
 
-    private fun buildCardsFromSlots(slots: List<DoseTimelineSlot>): List<HomeDoseCard> {
+    private fun buildCardsFromSlots(
+        slots: List<DoseTimelineSlot>,
+        activeMedications: List<ActiveMedication>,
+    ): List<HomeDoseCard> {
         if (slots.isEmpty()) return emptyList()
         val nowMin = clockProvider.nowEpochMinutes()
         val localHm = clockProvider.currentHourMinute()
@@ -429,7 +440,8 @@ class HomeViewModel(
             val pendingSchedules = slot.schedules.filter { it.status == DoseScheduleStatus.PENDING }
             val visibleSchedules = if (pendingSchedules.isNotEmpty()) pendingSchedules else slot.schedules
             val primarySchedule = visibleSchedules.first()
-            val distinctRxCount = visibleSchedules.map { it.prescriptionId }.distinct().size
+            val distinctRxIds = visibleSchedules.map { it.prescriptionId }.distinct()
+            val distinctRxCount = distinctRxIds.size
             val totalDoses = primarySchedule.totalDoses.coerceAtLeast(1)
             val remainingAtSlot = if (slot.isAllTaken) {
                 0
@@ -483,7 +495,11 @@ class HomeViewModel(
 
             val ctaLabel = when (status) {
                 DoseCardStatus.PAST -> "복용 완료 ✓"
-                DoseCardStatus.ACTIVE -> "방금 1포 먹었어요 ✓"
+                DoseCardStatus.ACTIVE -> if (distinctRxCount > 1) {
+                    "이번 약 ${slot.drugs.size}종 모두 먹었어요 ✓"
+                } else {
+                    "방금 1포 먹었어요 ✓"
+                }
                 DoseCardStatus.UPCOMING -> "다음 복용 시간에 알림이 울려요"
             }
 
@@ -492,7 +508,11 @@ class HomeViewModel(
                 status = status,
                 title = title,
                 subtitle = subtitle,
-                drugs = slot.drugs.map { HomeDrugItem(name = it.name, pillImageUrl = it.pillImageUrl) },
+                drugs = orderSlotDrugsAcrossPrescriptions(
+                    slot = slot,
+                    prescriptionOrder = distinctRxIds,
+                    activeMedications = activeMedications,
+                ),
                 ctaLabel = ctaLabel,
                 remainingDoses = remainingAtSlot,
                 totalDoses = totalDoses,
@@ -500,6 +520,47 @@ class HomeViewModel(
             )
         }
     }
+}
+
+internal fun orderSlotDrugsAcrossPrescriptions(
+    slot: DoseTimelineSlot,
+    prescriptionOrder: List<String>,
+    activeMedications: List<ActiveMedication>,
+): List<HomeDrugItem> {
+    val defaultItems = slot.drugs.map { HomeDrugItem(name = it.name, pillImageUrl = it.pillImageUrl) }
+    if (prescriptionOrder.size <= 1 || slot.drugs.size <= HOME_COLLAPSED_DRUG_LIMIT) {
+        return defaultItems
+    }
+    val medsByRx = activeMedications.groupBy { it.prescriptionId }
+    val slotByItemSeq = slot.drugs.associateBy { it.itemSeq }
+    val usedItemSeqs = HashSet<String>(slot.drugs.size)
+    val queues = prescriptionOrder.mapNotNull { rxId ->
+        val rxItems = medsByRx[rxId].orEmpty().mapNotNull { med ->
+            val drug = slotByItemSeq[med.drug.itemSeq] ?: return@mapNotNull null
+            if (!usedItemSeqs.add(drug.itemSeq)) return@mapNotNull null
+            HomeDrugItem(name = drug.name, pillImageUrl = drug.pillImageUrl)
+        }
+        if (rxItems.isNotEmpty()) ArrayDeque(rxItems) else null
+    }
+    if (queues.size <= 1) return defaultItems
+
+    val ordered = ArrayList<HomeDrugItem>(slot.drugs.size)
+    var progressed = true
+    while (progressed) {
+        progressed = false
+        for (queue in queues) {
+            if (queue.isNotEmpty()) {
+                ordered += queue.removeFirst()
+                progressed = true
+            }
+        }
+    }
+    for (drug in slot.drugs) {
+        if (usedItemSeqs.add(drug.itemSeq)) {
+            ordered += HomeDrugItem(name = drug.name, pillImageUrl = drug.pillImageUrl)
+        }
+    }
+    return ordered
 }
 
 private val BACKFILL_DOSAGE_REGEX = Regex(
@@ -521,7 +582,7 @@ internal fun visibleDrugsForHomeCard(
 ): List<HomeDrugItem> = if (expanded || drugs.size <= HOME_COLLAPSED_DRUG_LIMIT) {
     drugs
 } else {
-    drugs.take(HOME_COLLAPSED_DRUG_LIMIT)
+    drugs.subList(0, HOME_COLLAPSED_DRUG_LIMIT)
 }
 
 @Composable
@@ -537,6 +598,7 @@ fun HomeScreen(
         modifier = modifier
             .fillMaxSize()
             .background(YakColors.CanvasBg)
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
             .navigationBarsPadding(),
     ) {
         YakCollapsingTopBarContainer(
@@ -553,7 +615,6 @@ fun HomeScreen(
                     if (!state.isEmpty && state.streakDays > 0) {
                         Box(
                             modifier = Modifier
-                                .weight(1f, fill = false)
                                 .background(YakColors.StreakBadgeBg, RoundedCornerShape(999.dp))
                                 .padding(horizontal = 12.dp, vertical = 6.dp),
                         ) {
@@ -562,7 +623,7 @@ fun HomeScreen(
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = YakColors.StreakBadgeInk,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.clearAndSetSemantics {
                                     contentDescription = "${state.streakDays}일 연속 복약 중"
@@ -572,13 +633,13 @@ fun HomeScreen(
                     }
                 }
             },
-        ) {
-            // Scrollable body: Top Weekly Calendar -> Empty Card (with scan CTA) OR Dose Cards Pager
+        ) { topBarPadding ->
+            // Scrollable body: Top Weekly Calendar -> Empty Card (with scan + quick-add CTA) OR Dose Cards Pager
             Column(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .fillMaxWidth()
                     .verticalScroll(scrollState)
-                    .padding(top = 4.dp, bottom = 16.dp),
+                    .padding(top = topBarPadding + 4.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 // Compact Weekly Streak Strip (월~일) moved to top above the dose card
@@ -590,13 +651,25 @@ fun HomeScreen(
                 )
 
                 if (state.isEmpty) {
+                    val hasPrnMedications = state.activeMedications.isNotEmpty()
                     YakEmptyStateCard(
-                        title = "아직 등록된 약이 없어요",
-                        subtitle = "약봉투를 촬영하면 성분 충돌 검사와\n복약 알림을 바로 시작할 수 있어요",
-                        primaryActionLabel = "약봉투 1초 촬영하기",
-                        onPrimaryAction = { onIntent(HomeIntent.OpenCamera) },
-                        primaryActionTestTag = YakTestTags.HOME_SCAN_BTN,
-                        showPrimaryCameraIcon = true,
+                        title = if (hasPrnMedications) "예정된 복약 알림이 없어요" else "아직 등록된 약이 없어요",
+                        subtitle = if (hasPrnMedications) {
+                            "등록한 필요시 복용 상비약 ${state.activeMedications.size}종은\n'내 약봉투' 탭에서 관리하고 있어요"
+                        } else {
+                            "약봉투를 촬영하면 성분 충돌 검사와\n복약 알림을 바로 시작할 수 있어요"
+                        },
+                        primaryAction = YakEmptyCardAction(
+                            label = "약봉투 1초 촬영하기",
+                            onClick = { onIntent(HomeIntent.OpenCamera) },
+                            testTag = YakTestTags.HOME_SCAN_BTN,
+                            showCameraIcon = true,
+                        ),
+                        secondaryAction = YakEmptyCardAction(
+                            label = "+ 상비약·영양제 초성으로 추가",
+                            onClick = { onIntent(HomeIntent.OpenQuickAdd) },
+                            testTag = YakTestTags.HOME_ADD_SUPPLEMENT_BTN,
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 20.dp),
@@ -708,6 +781,7 @@ private fun DoseCardsPager(
             val card = cards.getOrNull(page) ?: return@HorizontalPager
             DoseSchedulePagerCard(
                 card = card,
+                isCurrentSettledPage = page == pagerState.settledPage,
                 shiftNotice = if (card.status == DoseCardStatus.ACTIVE) shiftNotice else null,
                 onTakeClick = { onTakeCard(card.id) },
                 modifier = Modifier.fillMaxWidth(),
@@ -732,6 +806,7 @@ private fun DoseCardsPager(
 @Composable
 private fun DoseSchedulePagerCard(
     card: HomeDoseCard,
+    isCurrentSettledPage: Boolean,
     shiftNotice: String?,
     onTakeClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -746,11 +821,20 @@ private fun DoseSchedulePagerCard(
     val subColor = YakColors.TextSecondary
     val rowBg = if (isPast) YakColors.PastIconBoxBg else YakColors.CardInnerRowBg
     val iconBoxBg = if (isPast) YakColors.CardWhite else YakColors.SafeGreenTintSoft
-    val iconTint = if (isPast) YakColors.TextSecondary else YakColors.SafeGreenDark
     val drugTextColor = if (isPast) YakColors.TextSecondary else YakColors.TextPrimary
     var isDrugsExpanded by rememberSaveable(card.id) { mutableStateOf(false) }
+
+    LaunchedEffect(isCurrentSettledPage) {
+        if (!isCurrentSettledPage && isDrugsExpanded) {
+            isDrugsExpanded = false
+        }
+    }
+
+    val effectiveExpanded = isDrugsExpanded && isCurrentSettledPage
     val hiddenCount = hiddenDrugCountForHomeCard(card.drugs.size)
-    val visibleDrugs = visibleDrugsForHomeCard(card.drugs, isDrugsExpanded)
+    val visibleDrugs = remember(card.drugs, effectiveExpanded) {
+        visibleDrugsForHomeCard(card.drugs, effectiveExpanded)
+    }
 
     Column(
         modifier = modifier
@@ -836,7 +920,8 @@ private fun DoseSchedulePagerCard(
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
                 lineHeight = 1.4.em,
-                color = YakColors.SafeGreenDark,
+                color = YakColors.OnSafeGreenTint,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             )
         }
 
@@ -852,7 +937,7 @@ private fun DoseSchedulePagerCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .animateContentSize(),
+                    .then(if (hiddenCount > 0) Modifier.animateContentSize() else Modifier),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (hiddenCount > 0) {
@@ -869,20 +954,28 @@ private fun DoseSchedulePagerCard(
                         )
                         Box(
                             modifier = Modifier
-                                .heightIn(min = 36.dp)
+                                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                                 .clip(RoundedCornerShape(8.dp))
+                                .testTag("${YakTestTags.HOME_EXPAND_DRUGS_BTN_PREFIX}${card.id}")
                                 .clickable(role = Role.Button) {
                                     isDrugsExpanded = !isDrugsExpanded
                                 }
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                                .testTag("${YakTestTags.HOME_EXPAND_DRUGS_BTN}_${card.id}"),
+                                .clearAndSetSemantics {
+                                    role = Role.Button
+                                    contentDescription = if (effectiveExpanded) {
+                                        "약 목록 접기"
+                                    } else {
+                                        "약 ${hiddenCount}종 더 보기"
+                                    }
+                                }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = if (isDrugsExpanded) "접기 ▴" else "+ ${hiddenCount}종 더 보기 ▾",
+                                text = if (effectiveExpanded) "접기 ▴" else "+ ${hiddenCount}종 더 보기 ▾",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = YakColors.SafeGreen,
+                                color = YakColors.OnSafeGreenTint,
                             )
                         }
                     }
@@ -903,7 +996,6 @@ private fun DoseSchedulePagerCard(
                             imageUrl = drug.pillImageUrl,
                             contentDescription = drug.name,
                             drugName = drug.name,
-                            tint = iconTint,
                             containerColor = iconBoxBg,
                             modifier = Modifier.size(36.dp),
                             cornerRadius = 8.dp,
