@@ -38,6 +38,7 @@ object YakTestTags {
     const val HOME_ADD_SUPPLEMENT_BTN = "home_add_supplement_btn"
     const val NAV_TAB_HOME = "nav_tab_home"
     const val NAV_TAB_CAMERA = "nav_tab_camera"
+    const val NAV_TAB_MY_BAGS = "nav_tab_my_bags"
 
     const val CAMERA_SHUTTER_BTN = "camera_shutter_btn"
     const val CAMERA_CLOSE_BTN = "camera_close_btn"

@@ -1,7 +1,27 @@
 package zero.friends.pilllight.shared
 
 import androidx.compose.animation.Crossfade
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.Button
+import androidx.compose.material.ButtonDefaults
 import androidx.compose.material.MaterialTheme
+import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -13,11 +33,28 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.ImageLoader
 import coil3.compose.setSingletonImageLoaderFactory
 import coil3.request.crossfade
 import kotlin.time.TimeSource
+import zero.friends.pilllight.core.designsystem.CapsulePillIcon
+import zero.friends.pilllight.core.designsystem.YakBottomNavBar
+import zero.friends.pilllight.core.designsystem.YakColors
+import zero.friends.pilllight.core.designsystem.YakMainTab
 import zero.friends.pilllight.core.designsystem.YakSplashScreen
 import zero.friends.pilllight.feature.camera.CameraEffect
 import zero.friends.pilllight.feature.camera.CameraIntent
@@ -44,12 +81,14 @@ private enum class AppRootRoute(val analyticsName: String) {
     SPLASH("splash"),
     ONBOARDING("onboarding"),
     HOME("home"),
+    MY_BAGS("my_bags"),
     CAMERA("camera"),
     DUR_RESULT("dur_result"),
 }
 
 private enum class MainSubRoute {
     HOME,
+    MY_BAGS,
     CAMERA,
     DUR_RESULT,
 }
@@ -166,6 +205,7 @@ fun PillLightApp(
         !(onboardingState.allRequiredGranted || onboardingState.skippedPermissions) -> AppRootRoute.ONBOARDING
         else -> when (mainSubRoute) {
             MainSubRoute.HOME -> AppRootRoute.HOME
+            MainSubRoute.MY_BAGS -> AppRootRoute.MY_BAGS
             MainSubRoute.CAMERA -> AppRootRoute.CAMERA
             MainSubRoute.DUR_RESULT -> AppRootRoute.DUR_RESULT
         }
@@ -228,6 +268,11 @@ fun PillLightApp(
                                     mainSubRouteName = MainSubRoute.CAMERA.name
                                 }
 
+                                HomeEffect.NavigateToMyBags -> {
+                                    AnalyticsRegistry.current().logEvent("home_open_my_bags")
+                                    mainSubRouteName = MainSubRoute.MY_BAGS.name
+                                }
+
                                 is HomeEffect.ShowDoseTakenFeedback -> {
                                     AnalyticsRegistry.current().logEvent(
                                         name = "home_dose_taken",
@@ -250,6 +295,25 @@ fun PillLightApp(
                         onIntent = homeVm::onIntent,
                         bannerSlot = { adModifier ->
                             BannerAdSlotRegistry.current().HomeBannerSlot(adModifier)
+                        },
+                    )
+                }
+
+                AppRootRoute.MY_BAGS -> {
+                    backHandler(route == currentRoute) {
+                        mainSubRouteName = MainSubRoute.HOME.name
+                    }
+                    MyBagsShellScreen(
+                        onSelectTab = { tab ->
+                            when (tab) {
+                                YakMainTab.HOME -> mainSubRouteName = MainSubRoute.HOME.name
+                                YakMainTab.CAMERA -> {
+                                    AnalyticsRegistry.current().logEvent("my_bags_open_camera")
+                                    scanSessionId += 1
+                                    mainSubRouteName = MainSubRoute.CAMERA.name
+                                }
+                                YakMainTab.MY_BAGS -> Unit
+                            }
                         },
                     )
                 }
@@ -480,5 +544,123 @@ fun PillLightApp(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun MyBagsShellScreen(
+    onSelectTab: (YakMainTab) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(YakColors.CanvasBg)
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                modifier = Modifier
+                    .clearAndSetSemantics { contentDescription = "약신호등" }
+                    .background(YakColors.TrafficHousing, RoundedCornerShape(999.dp))
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(10.dp).background(YakColors.DotRed, CircleShape))
+                Box(Modifier.size(10.dp).background(YakColors.DotYellow, CircleShape))
+                Box(Modifier.size(10.dp).background(YakColors.DotGreen, CircleShape))
+            }
+
+            Text(
+                text = "내 약봉투",
+                fontSize = 17.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = YakColors.TextPrimary,
+                modifier = Modifier.semantics { heading() },
+            )
+
+            Spacer(Modifier.size(48.dp))
+        }
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(YakColors.CardWhite)
+                    .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(20.dp))
+                    .padding(horizontal = 24.dp, vertical = 28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .background(YakColors.SafeGreenTintSoft, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CapsulePillIcon(tint = YakColors.SafeGreenDark, modifier = Modifier.size(30.dp))
+                }
+
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "내 약봉투",
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = YakColors.TextPrimary,
+                        textAlign = TextAlign.Center,
+                    )
+                    Text(
+                        text = "처방받은 약봉투와 상비약 묶음을\n한곳에서 관리하는 화면을 준비하고 있어요",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        lineHeight = 1.5.em,
+                        color = YakColors.TextSecondary,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+
+                Button(
+                    onClick = { onSelectTab(YakMainTab.CAMERA) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                    elevation = ButtonDefaults.elevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        backgroundColor = YakColors.SafeGreenDark,
+                        contentColor = Color.White,
+                    ),
+                ) {
+                    Text(
+                        text = "약봉투 1초 촬영하기",
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
+
+        YakBottomNavBar(
+            selectedTab = YakMainTab.MY_BAGS,
+            onSelectTab = onSelectTab,
+        )
     }
 }

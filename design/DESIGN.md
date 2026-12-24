@@ -44,7 +44,7 @@
 
 ## 4. Layout, Ad & Safety Rules (MVP)
 
-- **Navigation:** 2 tabs only (`홈·알리미`, `약봉투 찍기`) or focused home screen with prominent scan CTA.
+- **Navigation:** 3 tabs (`홈·알리미`, `약봉투 찍기`, `내 약봉투`) on main reminder/bag screens; fullscreen capture and DUR result screens omit the bottom bar.
 - **Hero Motion Slot:** Top-center `240x110dp` horizontal frame reserved for Lottie (`Compottie`) traffic-light and streak animations (`lottie/splash/yak_signal_splash.json` for splash).
 - **Banner Ad Placement:** Fixed bottom `320x50` banner **only** on the daily reminder screen. **Strictly omitted** on the camera capture screen to prevent accidental taps.
 - **Medical Disclaimer Footer:** Persistent subtle footer on DUR result screens:

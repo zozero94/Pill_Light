@@ -331,4 +331,19 @@ class HomeViewModelTest {
         // Only rx-shift should be rescheduled to 20:00; rx-keep stays untouched!
         assertEquals(listOf("rx-shift" to 20 * 60L), alarmScheduler.rescheduledAlarms)
     }
+
+    @Test
+    fun openMyBagsEmitsNavigateToMyBagsEffect() = runTest(dispatcher) {
+        val vm = HomeViewModel(
+            medicationRepository = FakeMedicationRepository(),
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(),
+        )
+        advanceUntilIdle()
+
+        vm.onIntent(HomeIntent.OpenMyBags)
+        advanceUntilIdle()
+
+        assertEquals(HomeEffect.NavigateToMyBags, vm.effect.first())
+    }
 }

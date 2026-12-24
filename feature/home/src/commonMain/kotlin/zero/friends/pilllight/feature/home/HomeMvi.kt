@@ -67,7 +67,9 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import zero.friends.pilllight.core.designsystem.CapsulePillIcon
 import zero.friends.pilllight.core.designsystem.PillThumbnail
+import zero.friends.pilllight.core.designsystem.YakBottomNavBar
 import zero.friends.pilllight.core.designsystem.YakColors
+import zero.friends.pilllight.core.designsystem.YakMainTab
 import zero.friends.pilllight.core.designsystem.YakTestTags
 import zero.friends.pilllight.core.model.ActiveMedication
 import zero.friends.pilllight.core.model.DoseScheduleStatus
@@ -130,12 +132,14 @@ sealed interface HomeIntent : UiIntent {
     data object LoadOlderPage : HomeIntent
     data object LoadNewerPage : HomeIntent
     data object OpenCamera : HomeIntent
+    data object OpenMyBags : HomeIntent
     data object OpenQuickAdd : HomeIntent
     data object OpenSettings : HomeIntent
 }
 
 sealed interface HomeEffect : UiEffect {
     data object NavigateToCamera : HomeEffect
+    data object NavigateToMyBags : HomeEffect
     data object NavigateToQuickAdd : HomeEffect
     data object NavigateToSettings : HomeEffect
     data class ShowDoseTakenFeedback(val shiftedAlarm: Boolean) : HomeEffect
@@ -188,6 +192,7 @@ class HomeViewModel(
             HomeIntent.LoadOlderPage -> loadOlderPage()
             HomeIntent.LoadNewerPage -> loadNewerPage()
             HomeIntent.OpenCamera -> sendEffect(HomeEffect.NavigateToCamera)
+            HomeIntent.OpenMyBags -> sendEffect(HomeEffect.NavigateToMyBags)
             HomeIntent.OpenQuickAdd -> sendEffect(HomeEffect.NavigateToQuickAdd)
             HomeIntent.OpenSettings -> sendEffect(HomeEffect.NavigateToSettings)
         }
@@ -631,69 +636,17 @@ fun HomeScreen(
             bannerSlot(Modifier.fillMaxWidth())
         }
 
-        // BottomNavBar (Strict 2 tabs: 홈·알리미 / 약봉투 찍기)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .selectableGroup()
-                .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
-                .background(YakColors.CardWhite)
-                .border(1.dp, YakColors.DividerSubtle, RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(YakColors.SafeGreen)
-                    .selectable(selected = true, role = Role.Tab, onClick = {})
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
-                    .testTag(YakTestTags.NAV_TAB_HOME),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                HomeFilledIcon(tint = Color.White, modifier = Modifier.size(20.dp))
-                Text(
-                    text = "홈·알리미",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .selectable(
-                        selected = false,
-                        role = Role.Tab,
-                        onClick = { onIntent(HomeIntent.OpenCamera) },
-                    )
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
-                    .testTag(YakTestTags.NAV_TAB_CAMERA),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                HomeCameraIcon(tint = YakColors.TextSecondary, modifier = Modifier.size(20.dp))
-                Text(
-                    text = "약봉투 찍기",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = YakColors.TextSecondary,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
+        // BottomNavBar (3 tabs: 홈·알리미 / 약봉투 찍기 / 내 약봉투)
+        YakBottomNavBar(
+            selectedTab = YakMainTab.HOME,
+            onSelectTab = { tab ->
+                when (tab) {
+                    YakMainTab.HOME -> Unit
+                    YakMainTab.CAMERA -> onIntent(HomeIntent.OpenCamera)
+                    YakMainTab.MY_BAGS -> onIntent(HomeIntent.OpenMyBags)
+                }
+            },
+        )
     }
 }
 
