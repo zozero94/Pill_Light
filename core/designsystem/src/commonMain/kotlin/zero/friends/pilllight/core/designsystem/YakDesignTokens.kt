@@ -41,6 +41,9 @@ object YakTestTags {
 
     const val CAMERA_SHUTTER_BTN = "camera_shutter_btn"
     const val CAMERA_CLOSE_BTN = "camera_close_btn"
+    const val CAMERA_FLASH_BTN = "camera_flash_btn"
+    const val CAMERA_GALLERY_BTN = "camera_gallery_btn"
+    const val CAMERA_PERMISSION_BTN = "camera_permission_btn"
 
     const val DUR_ROULETTE_STAGE = "dur_roulette_stage"
     const val DUR_SIGNAL_HEADLINE = "dur_signal_headline"

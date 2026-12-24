@@ -11,6 +11,7 @@ import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -107,6 +108,9 @@ class MainActivity : ComponentActivity() {
                         } catch (_: ActivityNotFoundException) {
                             runCatching { startActivity(fallbackIntent) }
                         }
+                    },
+                    backHandler = { enabled, onBack ->
+                        BackHandler(enabled = enabled, onBack = onBack)
                     },
                 )
             }

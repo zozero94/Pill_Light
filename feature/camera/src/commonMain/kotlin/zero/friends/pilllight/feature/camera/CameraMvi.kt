@@ -1,5 +1,7 @@
 package zero.friends.pilllight.feature.camera
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -7,20 +9,45 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.Button
+import androidx.compose.material.ButtonDefaults
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import zero.friends.pilllight.core.designsystem.YakColors
@@ -31,82 +58,666 @@ import zero.friends.pilllight.core.mvi.UiIntent
 import zero.friends.pilllight.core.mvi.UiState
 
 data class CameraUiState(
+    val cameraPermissionGranted: Boolean = true,
     val flashEnabled: Boolean = false,
+    val isCapturing: Boolean = false,
+    val captureTrigger: Int = 0,
+    val errorMessage: String? = null,
 ) : UiState
 
 sealed interface CameraIntent : UiIntent {
+    data class SyncCameraPermission(val granted: Boolean) : CameraIntent
     data object CaptureBag : CameraIntent
+    data class OnImageCaptured(val imageBytes: ByteArray) : CameraIntent {
+        override fun equals(other: Any?): Boolean =
+            other is OnImageCaptured && imageBytes.contentEquals(other.imageBytes)
+
+        override fun hashCode(): Int = imageBytes.contentHashCode()
+    }
+
+    data class OnGalleryImagePicked(val imageBytes: ByteArray) : CameraIntent {
+        override fun equals(other: Any?): Boolean =
+            other is OnGalleryImagePicked && imageBytes.contentEquals(other.imageBytes)
+
+        override fun hashCode(): Int = imageBytes.contentHashCode()
+    }
+
+    data class OnCaptureError(val message: String) : CameraIntent
+    data object DismissError : CameraIntent
     data object ToggleFlash : CameraIntent
+    data object OpenGallery : CameraIntent
+    data object RequestCameraPermission : CameraIntent
     data object Close : CameraIntent
 }
 
 sealed interface CameraEffect : UiEffect {
-    data object NavigateToDurResult : CameraEffect
+    data class NavigateToDurResult(val capturedImageBytes: ByteArray? = null) : CameraEffect {
+        override fun equals(other: Any?): Boolean =
+            other is NavigateToDurResult && (
+                (capturedImageBytes == null && other.capturedImageBytes == null) ||
+                    (capturedImageBytes != null && other.capturedImageBytes != null &&
+                        capturedImageBytes.contentEquals(other.capturedImageBytes))
+                )
+
+        override fun hashCode(): Int = capturedImageBytes?.contentHashCode() ?: 0
+    }
+
+    data object LaunchGalleryPicker : CameraEffect
+    data object RequestCameraPermission : CameraEffect
     data object NavigateBack : CameraEffect
 }
 
 class CameraViewModel : MviViewModel<CameraUiState, CameraIntent, CameraEffect>(CameraUiState()) {
     override fun onIntent(intent: CameraIntent) {
         when (intent) {
-            CameraIntent.CaptureBag -> sendEffect(CameraEffect.NavigateToDurResult)
-            CameraIntent.ToggleFlash -> updateState { copy(flashEnabled = !flashEnabled) }
-            CameraIntent.Close -> sendEffect(CameraEffect.NavigateBack)
+            is CameraIntent.SyncCameraPermission -> {
+                updateState {
+                    copy(
+                        cameraPermissionGranted = intent.granted,
+                        flashEnabled = if (intent.granted) flashEnabled else false,
+                        isCapturing = if (intent.granted) isCapturing else false,
+                    )
+                }
+            }
+
+            CameraIntent.CaptureBag -> {
+                if (!currentState.cameraPermissionGranted) {
+                    sendEffect(CameraEffect.RequestCameraPermission)
+                    return
+                }
+                if (currentState.isCapturing) return
+                updateState {
+                    copy(
+                        isCapturing = true,
+                        captureTrigger = captureTrigger + 1,
+                        errorMessage = null,
+                    )
+                }
+            }
+
+            is CameraIntent.OnImageCaptured -> {
+                if (intent.imageBytes.isEmpty()) {
+                    updateState {
+                        copy(
+                            isCapturing = false,
+                            errorMessage = "사진을 읽지 못했어요. 다시 촬영해 주세요.",
+                        )
+                    }
+                } else {
+                    updateState { copy(isCapturing = false, errorMessage = null) }
+                    sendEffect(CameraEffect.NavigateToDurResult(intent.imageBytes))
+                }
+            }
+
+            is CameraIntent.OnGalleryImagePicked -> {
+                if (intent.imageBytes.isEmpty()) {
+                    updateState {
+                        copy(
+                            isCapturing = false,
+                            errorMessage = "선택한 사진을 불러오지 못했어요.",
+                        )
+                    }
+                } else {
+                    updateState { copy(isCapturing = false, errorMessage = null) }
+                    sendEffect(CameraEffect.NavigateToDurResult(intent.imageBytes))
+                }
+            }
+
+            is CameraIntent.OnCaptureError -> {
+                updateState { copy(isCapturing = false, errorMessage = intent.message) }
+            }
+
+            CameraIntent.DismissError -> {
+                updateState { copy(errorMessage = null) }
+            }
+
+            CameraIntent.ToggleFlash -> {
+                if (!currentState.cameraPermissionGranted) return
+                updateState { copy(flashEnabled = !flashEnabled) }
+            }
+
+            CameraIntent.OpenGallery -> {
+                if (currentState.isCapturing) return
+                updateState { copy(errorMessage = null) }
+                sendEffect(CameraEffect.LaunchGalleryPicker)
+            }
+
+            CameraIntent.RequestCameraPermission -> {
+                sendEffect(CameraEffect.RequestCameraPermission)
+            }
+
+            CameraIntent.Close -> {
+                updateState { copy(isCapturing = false, flashEnabled = false, errorMessage = null) }
+                sendEffect(CameraEffect.NavigateBack)
+            }
         }
     }
 }
 
-/** Strictly NO banner ad and NO bottom navigation bar on camera screen. */
+/**
+ * Stitch 02_camera_capture ("약봉투 1초 촬영하기").
+ * Strictly NO banner ad and NO bottom navigation bar on the camera screen.
+ */
 @Composable
 fun CameraScreen(
+    state: CameraUiState,
     onIntent: (CameraIntent) -> Unit,
+    previewSlot: @Composable (
+        flashEnabled: Boolean,
+        captureTrigger: Int,
+        onCaptured: (ByteArray) -> Unit,
+        onError: (String) -> Unit,
+        modifier: Modifier,
+    ) -> Unit = { _, _, _, _, _ -> },
     modifier: Modifier = Modifier,
 ) {
-    Column(
+    val captureFlashAlpha by animateFloatAsState(
+        targetValue = if (state.isCapturing) 0.22f else 0f,
+        animationSpec = tween(durationMillis = 150),
+        label = "capture_flash_alpha",
+    )
+
+    Box(
         modifier = modifier
             .fillMaxSize()
-            .background(YakColors.TrafficHousing)
-            .padding(20.dp),
-        verticalArrangement = Arrangement.SpaceBetween,
-        horizontalAlignment = Alignment.CenterHorizontally,
+            .background(YakColors.TextPrimary),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "✕",
-                color = Color.White,
-                fontSize = 20.sp,
-                modifier = Modifier
-                    .clickable { onIntent(CameraIntent.Close) }
-                    .testTag(YakTestTags.CAMERA_CLOSE_BTN),
-            )
-            Text("🔒 원본 사진은 서버에 저장되지 않아요", color = Color.White, fontSize = 12.sp)
-            Text("⚡", color = Color.White, fontSize = 18.sp)
-        }
-
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("약 이름이 적힌 약봉투 앞면을 네모 안에 맞춰주세요", color = Color.White, fontSize = 14.sp)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(0.85f)
-                    .height(340.dp)
-                    .border(3.dp, YakColors.SafeGreenBright, RoundedCornerShape(24.dp)),
+        // Layer 1: Live platform camera preview (CameraX on Android, fallback on iOS/tests)
+        if (state.cameraPermissionGranted) {
+            previewSlot(
+                state.flashEnabled,
+                state.captureTrigger,
+                { bytes -> onIntent(CameraIntent.OnImageCaptured(bytes)) },
+                { message -> onIntent(CameraIntent.OnCaptureError(message)) },
+                Modifier.fillMaxSize(),
             )
         }
 
+        // Layer 2: Subtle dark translucent scrim for crisp contrast on any lighting
         Box(
             modifier = Modifier
-                .size(76.dp)
-                .background(Color.White, CircleShape)
-                .padding(6.dp)
-                .background(YakColors.SafeGreen, CircleShape)
-                .clickable { onIntent(CameraIntent.CaptureBag) }
-                .testTag(YakTestTags.CAMERA_SHUTTER_BTN),
-            contentAlignment = Alignment.Center,
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colorStops = arrayOf(
+                            0.0f to YakColors.TextPrimary.copy(alpha = 0.88f),
+                            0.25f to YakColors.PillHousingDark.copy(alpha = 0.20f),
+                            0.72f to YakColors.PillHousingDark.copy(alpha = 0.24f),
+                            1.0f to YakColors.TextPrimary.copy(alpha = 0.94f),
+                        ),
+                    ),
+                ),
+        )
+
+        // Layer 3: Interactive overlay controls
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding(),
+            verticalArrangement = Arrangement.SpaceBetween,
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text("촬영", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            // Top Minimal Overlay Bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button) { onIntent(CameraIntent.Close) }
+                        .semantics { contentDescription = "닫기" }
+                        .testTag(YakTestTags.CAMERA_CLOSE_BTN),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CloseIcon(modifier = Modifier.size(22.dp))
+                }
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .padding(horizontal = 8.dp)
+                        .background(
+                            color = YakColors.TextPrimary.copy(alpha = 0.65f),
+                            shape = RoundedCornerShape(999.dp),
+                        )
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "🔒 원본 사진은 서버에 저장되지 않아요",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .clickable(
+                            enabled = state.cameraPermissionGranted,
+                            role = Role.Button,
+                        ) { onIntent(CameraIntent.ToggleFlash) }
+                        .semantics {
+                            contentDescription = if (state.flashEnabled) "플래시 끄기" else "플래시 켜기"
+                        }
+                        .testTag(YakTestTags.CAMERA_FLASH_BTN),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    FlashToggleIcon(
+                        enabled = state.flashEnabled,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+            }
+
+            // Center Viewfinder Guide or Permission Fallback
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (state.cameraPermissionGranted) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Text(
+                            text = "약 이름이 적힌 약봉투 앞면을 네모 안에 맞춰주세요",
+                            color = Color.White.copy(alpha = 0.95f),
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(bottom = 20.dp),
+                        )
+                        PharmacyEnvelopeGuideFrame(
+                            modifier = Modifier
+                                .widthIn(max = 300.dp)
+                                .fillMaxWidth(0.84f)
+                                .aspectRatio(3f / 4f),
+                        )
+                    }
+                } else {
+                    CameraPermissionPromptCard(
+                        onAllowClick = { onIntent(CameraIntent.RequestCameraPermission) },
+                    )
+                }
+            }
+
+            // Optional non-blocking error toast above bottom controls
+            state.errorMessage?.let { errorMsg ->
+                Box(
+                    modifier = Modifier
+                        .padding(horizontal = 24.dp, vertical = 6.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(YakColors.DangerRed.copy(alpha = 0.92f))
+                        .clickable { onIntent(CameraIntent.DismissError) }
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                ) {
+                    Text(
+                        text = errorMsg,
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
+
+            // Bottom Uncluttered Camera Control Bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 32.dp)
+                    .padding(top = 16.dp, bottom = 32.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // Left: Gallery Album Button
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(YakColors.PillHousingDark.copy(alpha = 0.80f))
+                        .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
+                        .clickable(
+                            enabled = !state.isCapturing,
+                            role = Role.Button,
+                        ) { onIntent(CameraIntent.OpenGallery) }
+                        .semantics { contentDescription = "앨범에서 선택" }
+                        .testTag(YakTestTags.CAMERA_GALLERY_BTN),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    GalleryPhotoIcon(modifier = Modifier.size(24.dp))
+                }
+
+                // Center: Tactile Circular White-and-Green Shutter Button
+                Box(
+                    modifier = Modifier
+                        .size(80.dp)
+                        .clip(CircleShape)
+                        .background(Color.White)
+                        .clickable(
+                            enabled = !state.isCapturing,
+                            role = Role.Button,
+                        ) { onIntent(CameraIntent.CaptureBag) }
+                        .semantics { contentDescription = "약봉투 촬영" }
+                        .testTag(YakTestTags.CAMERA_SHUTTER_BTN)
+                        .padding(6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(CircleShape)
+                            .background(
+                                if (state.isCapturing) YakColors.SafeGreenDark else YakColors.SafeGreen,
+                            )
+                            .border(4.dp, Color.White, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(54.dp)
+                                .clip(CircleShape)
+                                .background(YakColors.DotGreen.copy(alpha = 0.20f)),
+                        )
+                    }
+                }
+
+                // Right: Visual symmetry spacer
+                Spacer(modifier = Modifier.size(48.dp))
+            }
+        }
+
+        // Layer 4: Subtle Capture Flash Feedback
+        if (captureFlashAlpha > 0.01f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.White.copy(alpha = captureFlashAlpha)),
+            )
         }
     }
+}
+
+@Composable
+private fun PharmacyEnvelopeGuideFrame(modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color.White.copy(alpha = 0.05f))
+            .border(3.dp, YakColors.DotGreen, RoundedCornerShape(16.dp)),
+        contentAlignment = Alignment.Center,
+    ) {
+        // Dashed Korean pharmacy paper envelope (약봉투) outline
+        Box(
+            modifier = Modifier
+                .fillMaxSize(0.80f)
+                .drawWithCache {
+                    val dash = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), 0f)
+                    val stroke = Stroke(width = 1.2.dp.toPx(), pathEffect = dash)
+                    val corner = 12.dp.toPx()
+                    val strokeColor = Color.White.copy(alpha = 0.35f)
+                    onDrawBehind {
+                        drawRoundRect(
+                            color = strokeColor,
+                            cornerRadius = CornerRadius(corner, corner),
+                            style = stroke,
+                        )
+                    }
+                }
+                .padding(20.dp),
+        ) {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                // Top flap / hospital header bars
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .width(64.dp)
+                            .height(10.dp)
+                            .background(Color.White.copy(alpha = 0.20f), RoundedCornerShape(999.dp)),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(112.dp)
+                            .height(8.dp)
+                            .background(Color.White.copy(alpha = 0.15f), RoundedCornerShape(999.dp)),
+                    )
+                }
+
+                // Center medication table bars
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(12.dp)
+                            .background(Color.White.copy(alpha = 0.15f), RoundedCornerShape(4.dp)),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.83f)
+                            .height(12.dp)
+                            .background(Color.White.copy(alpha = 0.15f), RoundedCornerShape(4.dp)),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.66f)
+                            .height(12.dp)
+                            .background(Color.White.copy(alpha = 0.15f), RoundedCornerShape(4.dp)),
+                    )
+                }
+
+                // Bottom-right pharmacy stamp dashed circle
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .drawWithCache {
+                                val dash = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
+                                val stroke = Stroke(width = 1.2.dp.toPx(), pathEffect = dash)
+                                val circleColor = Color.White.copy(alpha = 0.25f)
+                                onDrawBehind {
+                                    drawCircle(
+                                        color = circleColor,
+                                        style = stroke,
+                                    )
+                                }
+                            },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CameraPermissionPromptCard(
+    onAllowClick: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(YakColors.PillHousingDark.copy(alpha = 0.92f))
+            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(20.dp))
+            .padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = "카메라 권한이 필요해요",
+            color = Color.White,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center,
+        )
+        Text(
+            text = "약봉투를 촬영하려면 카메라 접근을 허용해 주세요.\n왼쪽 아래 앨범 버튼으로 저장된 사진을 고를 수도 있어요.",
+            color = Color.White.copy(alpha = 0.80f),
+            fontSize = 13.sp,
+            lineHeight = 19.sp,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Button(
+            onClick = onAllowClick,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag(YakTestTags.CAMERA_PERMISSION_BTN),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(
+                backgroundColor = YakColors.SafeGreen,
+                contentColor = Color.White,
+            ),
+        ) {
+            Text(
+                text = "카메라 권한 허용하기",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+    }
+}
+
+@Composable
+private fun CloseIcon(modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier.drawWithCache {
+            val stroke = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
+            val inset = size.minDimension * 0.2f
+            onDrawBehind {
+                drawLine(
+                    color = Color.White,
+                    start = Offset(inset, inset),
+                    end = Offset(size.width - inset, size.height - inset),
+                    strokeWidth = stroke.width,
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    color = Color.White,
+                    start = Offset(size.width - inset, inset),
+                    end = Offset(inset, size.height - inset),
+                    strokeWidth = stroke.width,
+                    cap = StrokeCap.Round,
+                )
+            }
+        },
+    )
+}
+
+@Composable
+private fun FlashToggleIcon(
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val tint = if (enabled) YakColors.DotYellow else Color.White
+    Box(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val boltPath = Path().apply {
+                moveTo(w * 0.56f, h * 0.12f)
+                lineTo(w * 0.28f, h * 0.54f)
+                lineTo(w * 0.50f, h * 0.54f)
+                lineTo(w * 0.44f, h * 0.88f)
+                lineTo(w * 0.74f, h * 0.44f)
+                lineTo(w * 0.52f, h * 0.44f)
+                close()
+            }
+            val stroke = Stroke(
+                width = 1.9.dp.toPx(),
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round,
+            )
+            onDrawBehind {
+                if (enabled) {
+                    drawPath(path = boltPath, color = tint)
+                } else {
+                    drawPath(path = boltPath, color = tint, style = stroke)
+                    drawLine(
+                        color = tint,
+                        start = Offset(w * 0.16f, h * 0.16f),
+                        end = Offset(w * 0.84f, h * 0.84f),
+                        strokeWidth = stroke.width,
+                        cap = StrokeCap.Round,
+                    )
+                }
+            }
+        },
+    )
+}
+
+@Composable
+private fun GalleryPhotoIcon(modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val stroke = Stroke(
+                width = 1.8.dp.toPx(),
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round,
+            )
+            val corner = CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx())
+            val mountainPath = Path().apply {
+                moveTo(w * 0.30f, h * 0.64f)
+                lineTo(w * 0.46f, h * 0.46f)
+                lineTo(w * 0.58f, h * 0.58f)
+                lineTo(w * 0.68f, h * 0.48f)
+                lineTo(w * 0.82f, h * 0.64f)
+            }
+            onDrawBehind {
+                // Back stacked card outline
+                drawLine(
+                    color = Color.White,
+                    start = Offset(w * 0.14f, h * 0.30f),
+                    end = Offset(w * 0.14f, h * 0.82f),
+                    strokeWidth = stroke.width,
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    color = Color.White,
+                    start = Offset(w * 0.14f, h * 0.82f),
+                    end = Offset(w * 0.72f, h * 0.82f),
+                    strokeWidth = stroke.width,
+                    cap = StrokeCap.Round,
+                )
+                // Front photo card
+                drawRoundRect(
+                    color = Color.White,
+                    topLeft = Offset(w * 0.26f, h * 0.16f),
+                    size = Size(w * 0.60f, h * 0.54f),
+                    cornerRadius = corner,
+                    style = stroke,
+                )
+                // Sun dot
+                drawCircle(
+                    color = Color.White,
+                    radius = w * 0.055f,
+                    center = Offset(w * 0.42f, h * 0.33f),
+                )
+                // Mountain silhouette
+                drawPath(path = mountainPath, color = Color.White, style = stroke)
+            }
+        },
+    )
 }

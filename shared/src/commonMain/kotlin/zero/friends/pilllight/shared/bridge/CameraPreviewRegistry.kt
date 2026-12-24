@@ -1,0 +1,65 @@
+package zero.friends.pilllight.shared.bridge
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+
+interface CameraPreviewProvider {
+    @Composable
+    fun CameraPreview(
+        flashEnabled: Boolean,
+        captureTrigger: Int,
+        onCaptured: (ByteArray) -> Unit,
+        onError: (String) -> Unit,
+        modifier: Modifier,
+    )
+
+    @Composable
+    fun rememberGalleryLauncher(
+        onPicked: (ByteArray) -> Unit,
+        onError: (String) -> Unit,
+    ): () -> Unit
+}
+
+object NoOpCameraPreviewProvider : CameraPreviewProvider {
+    @Composable
+    override fun CameraPreview(
+        flashEnabled: Boolean,
+        captureTrigger: Int,
+        onCaptured: (ByteArray) -> Unit,
+        onError: (String) -> Unit,
+        modifier: Modifier,
+    ) {
+        LaunchedEffect(captureTrigger) {
+            if (captureTrigger > 0) {
+                // Fallback for previews/tests/non-camera environments
+                onCaptured(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte()))
+            }
+        }
+    }
+
+    @Composable
+    override fun rememberGalleryLauncher(
+        onPicked: (ByteArray) -> Unit,
+        onError: (String) -> Unit,
+    ): () -> Unit = {
+        onError("이 기기에서는 앨범 선택을 아직 지원하지 않아요.")
+    }
+}
+
+object CameraPreviewRegistry {
+    private var delegate by mutableStateOf<CameraPreviewProvider>(NoOpCameraPreviewProvider)
+
+    fun install(provider: CameraPreviewProvider) {
+        delegate = provider
+    }
+
+    fun reset() {
+        delegate = NoOpCameraPreviewProvider
+    }
+
+    fun current(): CameraPreviewProvider = delegate
+}
