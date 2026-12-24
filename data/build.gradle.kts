@@ -48,6 +48,18 @@ kotlin {
             implementation(libs.kotlin.inject.runtime)
             implementation(libs.androidx.room.runtime)
             implementation(libs.androidx.sqlite.bundled)
+            implementation(libs.ktor.client.core)
+        }
+        if (!isIosOnly) {
+            androidMain.dependencies {
+                implementation(libs.ktor.client.okhttp)
+            }
+        }
+        iosArm64Main.dependencies {
+            implementation(libs.ktor.client.darwin)
+        }
+        iosSimulatorArm64Main.dependencies {
+            implementation(libs.ktor.client.darwin)
         }
         commonTest.dependencies {
             implementation(kotlin("test"))

@@ -1,0 +1,148 @@
+package zero.friends.pilllight.data.remote
+
+import kotlinx.coroutines.test.runTest
+import zero.friends.pilllight.data.EdgeBagScannerRepository
+import zero.friends.pilllight.data.HybridDrugCatalogRepository
+import zero.friends.pilllight.data.LocalDemoBagScannerRepository
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+
+class EdgeBagScannerRepositoryTest {
+
+    private class FakeTransport(
+        private val postHandler: (String, String, Map<String, String>) -> EdgeHttpResponse,
+        private val getHandler: (String, Map<String, String>) -> EdgeHttpResponse = { _, _ ->
+            EdgeHttpResponse(200, """{"items":[]}""")
+        },
+    ) : EdgeTransport {
+        var postCalls = 0
+        override suspend fun postJson(
+            path: String,
+            body: String,
+            headers: Map<String, String>,
+        ): EdgeHttpResponse {
+            postCalls += 1
+            return postHandler(path, body, headers)
+        }
+
+        override suspend fun get(path: String, queryParams: Map<String, String>): EdgeHttpResponse =
+            getHandler(path, queryParams)
+    }
+
+    @Test
+    fun `real staged image calls edge api, clears staged bytes, and records mfds contraindications`() = runTest {
+        val transport = FakeTransport(
+            postHandler = { path, _, headers ->
+                assertEquals("/v1/bag/parse", path)
+                assertTrue(!headers["X-Device-Id"].isNullOrBlank())
+                EdgeHttpResponse(
+                    statusCode = 200,
+                    body = """
+                        {
+                          "drugs": [
+                            {
+                              "itemSeq": "202000123",
+                              "name": "이부프로펜정 400mg",
+                              "ingredientCode": "M040001",
+                              "ingredientName": "이부프로펜",
+                              "efficacyGroup": "소염진통",
+                              "oneLineEfficacy": "해열·진통·소염제",
+                              "cautionTag": "식후 복용",
+                              "isExtendedRelease": false,
+                              "pillImageUrl": "https://nedrug.mfds.go.kr/pill.jpg",
+                              "catalogRevision": "20261201"
+                            }
+                          ],
+                          "dailyCount": 3,
+                          "totalDays": 5,
+                          "mealRelation": "식후 30분",
+                          "contraindicationPairs": [
+                            { "codeA": "M040001", "codeB": "M099999", "reason": "병용금기" }
+                          ]
+                        }
+                    """.trimIndent(),
+                )
+            },
+        )
+        val api = PillLightEdgeApi(transport = transport, deviceIdProvider = { "test-device-1" })
+        val catalog = HybridDrugCatalogRepository(edgeApi = api)
+        val repo = EdgeBagScannerRepository(
+            edgeApi = api,
+            catalogRepository = catalog,
+            demoFallback = LocalDemoBagScannerRepository(catalog),
+        )
+
+        repo.stageCapturedBag(byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8))
+        val scanned = repo.scanLatestCapturedBag()
+
+        assertEquals(1, transport.postCalls)
+        assertEquals(1, scanned.drugs.size)
+        assertEquals("이부프로펜정 400mg", scanned.drugs.first().name)
+        assertEquals("https://nedrug.mfds.go.kr/pill.jpg", scanned.drugs.first().pillImageUrl)
+        assertEquals(5, scanned.totalDays)
+        assertTrue(("M040001" to "M099999") in catalog.getContraindicationPairs())
+
+        // Second call without new staged bytes falls back to demo instead of re-sending cleared image
+        val second = repo.scanLatestCapturedBag()
+        assertEquals(1, transport.postCalls)
+        assertEquals(2, second.drugs.size)
+    }
+
+    @Test
+    fun `four-byte noop preview marker uses offline demo fallback`() = runTest {
+        val transport = FakeTransport(
+            postHandler = { _, _, _ -> error("Should not hit network for NoOp preview marker") },
+        )
+        val api = PillLightEdgeApi(transport = transport)
+        val catalog = HybridDrugCatalogRepository(edgeApi = api)
+        val repo = EdgeBagScannerRepository(
+            edgeApi = api,
+            catalogRepository = catalog,
+            demoFallback = LocalDemoBagScannerRepository(catalog),
+        )
+
+        repo.stageCapturedBag(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte()))
+        val scanned = repo.scanLatestCapturedBag()
+
+        assertEquals(0, transport.postCalls)
+        assertEquals(2, scanned.drugs.size)
+    }
+
+    @Test
+    fun `422 and 429 responses surface user-friendly Korean BagScanException`() = runTest {
+        val transport422 = FakeTransport(
+            postHandler = { _, _, _ ->
+                EdgeHttpResponse(
+                    statusCode = 422,
+                    body = """{"error":"no_drugs_detected","message":"약봉투에서 약 이름을 찾지 못했어요."}""",
+                )
+            },
+        )
+        val api422 = PillLightEdgeApi(transport = transport422)
+        val catalog = HybridDrugCatalogRepository(edgeApi = api422)
+        val repo422 = EdgeBagScannerRepository(api422, catalog, LocalDemoBagScannerRepository(catalog))
+        repo422.stageCapturedBag(ByteArray(32) { 1 })
+
+        val ex422 = assertFailsWith<BagScanException> { repo422.scanLatestCapturedBag() }
+        assertEquals("no_drugs_detected", ex422.errorCode)
+        assertTrue(ex422.userMessage.contains("약 이름"))
+
+        val transport429 = FakeTransport(
+            postHandler = { _, _, _ ->
+                EdgeHttpResponse(
+                    statusCode = 429,
+                    body = """{"error":"daily_quota_exceeded","message":"오늘 무료 스캔 한도를 모두 사용했어요."}""",
+                )
+            },
+        )
+        val api429 = PillLightEdgeApi(transport = transport429)
+        val repo429 = EdgeBagScannerRepository(api429, catalog, LocalDemoBagScannerRepository(catalog))
+        repo429.stageCapturedBag(ByteArray(32) { 2 })
+
+        val ex429 = assertFailsWith<BagScanException> { repo429.scanLatestCapturedBag() }
+        assertEquals("daily_quota_exceeded", ex429.errorCode)
+        assertTrue(ex429.userMessage.contains("한도"))
+    }
+}

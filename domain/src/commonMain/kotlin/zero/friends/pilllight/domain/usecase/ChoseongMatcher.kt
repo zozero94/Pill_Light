@@ -1,5 +1,6 @@
 package zero.friends.pilllight.domain.usecase
 
+import kotlinx.coroutines.CancellationException
 import zero.friends.pilllight.core.model.DrugSummary
 import zero.friends.pilllight.domain.repository.DrugCatalogRepository
 
@@ -68,9 +69,29 @@ class SearchDrugsByChoseongUseCase(
     private val drugCatalogRepository: DrugCatalogRepository,
 ) {
     suspend operator fun invoke(query: String): List<DrugSummary> {
+        val normalized = query.trim()
         val all = drugCatalogRepository.getAllDrugs()
-        return all
-            .filter { ChoseongMatcher.matches(it.name, query) || ChoseongMatcher.matches(it.ingredientName, query) }
-            .sortedWith(compareBy({ ChoseongMatcher.rankMatch(it.name, query) }, { it.name }))
+        val localMatches = all
+            .filter { ChoseongMatcher.matches(it.name, normalized) || ChoseongMatcher.matches(it.ingredientName, normalized) }
+            .sortedWith(compareBy({ ChoseongMatcher.rankMatch(it.name, normalized) }, { it.name }))
+
+        if (normalized.length < 2 || localMatches.size >= 5) {
+            return localMatches
+        }
+
+        val remoteMatches = try {
+            drugCatalogRepository.searchRemoteDrugs(normalized)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            emptyList()
+        }
+
+        if (remoteMatches.isEmpty()) return localMatches
+        val seen = HashSet<String>(localMatches.size + remoteMatches.size)
+        return buildList {
+            localMatches.forEach { if (seen.add(it.itemSeq)) add(it) }
+            remoteMatches.forEach { if (seen.add(it.itemSeq)) add(it) }
+        }
     }
 }

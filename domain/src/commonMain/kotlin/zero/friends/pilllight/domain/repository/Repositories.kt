@@ -9,6 +9,8 @@ import zero.friends.pilllight.core.model.ScannedPrescription
 interface DrugCatalogRepository {
     suspend fun getAllDrugs(): List<DrugSummary>
     suspend fun getContraindicationPairs(): Set<Pair<String, String>>
+    suspend fun searchRemoteDrugs(query: String): List<DrugSummary> = emptyList()
+    fun recordContraindicationPairs(pairs: Set<Pair<String, String>>) = Unit
 }
 
 interface MedicationRepository {
@@ -22,6 +24,7 @@ interface MedicationRepository {
 }
 
 interface BagScannerRepository {
+    fun stageCapturedBag(imageBytes: ByteArray, mimeType: String = "image/jpeg") = Unit
     suspend fun scanLatestCapturedBag(): ScannedPrescription
 }
 

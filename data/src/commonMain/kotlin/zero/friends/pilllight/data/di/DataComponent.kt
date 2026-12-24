@@ -2,9 +2,11 @@ package zero.friends.pilllight.data.di
 
 import me.tatarka.inject.annotations.Component
 import me.tatarka.inject.annotations.Provides
+import zero.friends.pilllight.data.EdgeBagScannerRepository
+import zero.friends.pilllight.data.HybridDrugCatalogRepository
 import zero.friends.pilllight.data.LocalDemoBagScannerRepository
 import zero.friends.pilllight.data.RoomMedicationRepository
-import zero.friends.pilllight.data.SeededDrugCatalogRepository
+import zero.friends.pilllight.data.remote.PillLightEdgeApi
 import zero.friends.pilllight.data.source.PillLightDatabase
 import zero.friends.pilllight.data.source.dao.MedicationDao
 import zero.friends.pilllight.data.source.getDatabaseBuilder
@@ -19,8 +21,12 @@ abstract class DataComponent {
         getRoomDatabase(getDatabaseBuilder())
     }
 
+    val edgeApi: PillLightEdgeApi by lazy {
+        PillLightEdgeApi()
+    }
+
     val drugCatalogRepository: DrugCatalogRepository by lazy {
-        SeededDrugCatalogRepository()
+        HybridDrugCatalogRepository(edgeApi = edgeApi)
     }
 
     val medicationRepository: MedicationRepository by lazy {
@@ -28,7 +34,11 @@ abstract class DataComponent {
     }
 
     val bagScannerRepository: BagScannerRepository by lazy {
-        LocalDemoBagScannerRepository(drugCatalogRepository)
+        EdgeBagScannerRepository(
+            edgeApi = edgeApi,
+            catalogRepository = drugCatalogRepository,
+            demoFallback = LocalDemoBagScannerRepository(drugCatalogRepository),
+        )
     }
 
     @Provides

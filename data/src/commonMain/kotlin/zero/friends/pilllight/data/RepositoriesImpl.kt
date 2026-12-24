@@ -6,12 +6,14 @@ import zero.friends.pilllight.core.model.ActiveMedication
 import zero.friends.pilllight.core.model.DoseAlarmPlan
 import zero.friends.pilllight.core.model.DrugSummary
 import zero.friends.pilllight.core.model.ScannedPrescription
+import zero.friends.pilllight.data.remote.PillLightEdgeApi
 import zero.friends.pilllight.data.source.dao.MedicationDao
 import zero.friends.pilllight.data.source.entity.toEntity
 import zero.friends.pilllight.domain.repository.AlarmScheduler
 import zero.friends.pilllight.domain.repository.BagScannerRepository
 import zero.friends.pilllight.domain.repository.DrugCatalogRepository
 import zero.friends.pilllight.domain.repository.MedicationRepository
+import kotlin.concurrent.Volatile
 
 class SeededDrugCatalogRepository : DrugCatalogRepository {
     private val drugs = listOf(
@@ -33,6 +35,46 @@ class SeededDrugCatalogRepository : DrugCatalogRepository {
 
     override suspend fun getAllDrugs(): List<DrugSummary> = drugs
     override suspend fun getContraindicationPairs(): Set<Pair<String, String>> = contraindications
+}
+
+class HybridDrugCatalogRepository(
+    private val edgeApi: PillLightEdgeApi,
+    private val seeded: SeededDrugCatalogRepository = SeededDrugCatalogRepository(),
+) : DrugCatalogRepository {
+
+    @Volatile
+    private var dynamicContraindications: Set<Pair<String, String>> = emptySet()
+
+    @Volatile
+    private var dynamicDrugs: Map<String, DrugSummary> = emptyMap()
+
+    override suspend fun getAllDrugs(): List<DrugSummary> {
+        val base = seeded.getAllDrugs()
+        val extra = dynamicDrugs
+        if (extra.isEmpty()) return base
+        val merged = LinkedHashMap<String, DrugSummary>(base.size + extra.size)
+        base.forEach { merged[it.itemSeq] = it }
+        extra.values.forEach { merged[it.itemSeq] = it }
+        return merged.values.toList()
+    }
+
+    override suspend fun getContraindicationPairs(): Set<Pair<String, String>> =
+        seeded.getContraindicationPairs() + dynamicContraindications
+
+    override suspend fun searchRemoteDrugs(query: String): List<DrugSummary> {
+        val remote = edgeApi.searchDrugs(query)
+        if (remote.isNotEmpty()) {
+            val updated = LinkedHashMap(dynamicDrugs)
+            remote.forEach { updated[it.itemSeq] = it }
+            dynamicDrugs = updated
+        }
+        return remote
+    }
+
+    override fun recordContraindicationPairs(pairs: Set<Pair<String, String>>) {
+        if (pairs.isEmpty()) return
+        dynamicContraindications = dynamicContraindications + pairs
+    }
 }
 
 class RoomMedicationRepository(
@@ -76,6 +118,65 @@ class LocalDemoBagScannerRepository(
             mealRelation = "식후 30분",
         )
     }
+}
+
+class EdgeBagScannerRepository(
+    private val edgeApi: PillLightEdgeApi,
+    private val catalogRepository: DrugCatalogRepository,
+    private val demoFallback: LocalDemoBagScannerRepository,
+) : BagScannerRepository {
+
+    private data class StagedCapture(
+        val bytes: ByteArray,
+        val mimeType: String,
+    )
+
+    @Volatile
+    private var stagedCapture: StagedCapture? = null
+
+    override fun stageCapturedBag(imageBytes: ByteArray, mimeType: String) {
+        stagedCapture = StagedCapture(bytes = imageBytes, mimeType = mimeType)
+    }
+
+    override suspend fun scanLatestCapturedBag(): ScannedPrescription {
+        // Consume and immediately clear staged bytes so prescription images never linger in RAM
+        val capture = stagedCapture
+        stagedCapture = null
+
+        if (capture == null || isNoOpPreviewMarker(capture.bytes)) {
+            return demoFallback.scanLatestCapturedBag()
+        }
+
+        val parsed = edgeApi.parseBagImage(
+            imageBytes = capture.bytes,
+            mimeType = capture.mimeType,
+        )
+
+        val pairs = parsed.contraindicationPairs
+            .mapNotNull { dto ->
+                val a = dto.codeA.trim()
+                val b = dto.codeB.trim()
+                if (a.isNotEmpty() && b.isNotEmpty()) a to b else null
+            }
+            .toSet()
+        if (pairs.isNotEmpty()) {
+            catalogRepository.recordContraindicationPairs(pairs)
+        }
+
+        return ScannedPrescription(
+            drugs = parsed.drugs,
+            dailyCount = parsed.dailyCount.coerceIn(1, 4),
+            totalDays = parsed.totalDays.coerceIn(1, 90),
+            mealRelation = parsed.mealRelation.ifBlank { "식후 30분" },
+        )
+    }
+
+    private fun isNoOpPreviewMarker(bytes: ByteArray): Boolean =
+        bytes.size == 4 &&
+            bytes[0] == 0xFF.toByte() &&
+            bytes[1] == 0xD8.toByte() &&
+            bytes[2] == 0xFF.toByte() &&
+            bytes[3] == 0xD9.toByte()
 }
 
 class NoOpAlarmScheduler : AlarmScheduler {
