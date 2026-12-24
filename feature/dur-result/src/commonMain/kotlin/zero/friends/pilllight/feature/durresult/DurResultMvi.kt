@@ -31,9 +31,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -59,6 +61,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -66,6 +70,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import zero.friends.pilllight.core.designsystem.DurRouletteLottie
 import zero.friends.pilllight.core.designsystem.DurRoulettePhase
@@ -111,6 +116,7 @@ data class DurResultUiState(
     val hasConflicts: Boolean get() = durResult.alerts.isNotEmpty()
     val hasDanger: Boolean get() = durResult.alerts.any { it.severity == DurSignal.DANGER }
     val hasWarn: Boolean get() = durResult.alerts.any { it.severity == DurSignal.WARN }
+    val unverifiedDrugCount: Int get() = prescription?.drugs?.count { !it.isMfdsVerified } ?: 0
 
     private val conflictingNewDrugKeys: Set<String>
         get() = buildSet {
@@ -179,10 +185,17 @@ class DurResultViewModel(
     private val clockProvider: ClockProvider,
 ) : MviViewModel<DurResultUiState, DurResultIntent, DurResultEffect>(DurResultUiState()) {
 
+    private var hasStartedAnalysis = false
+    private var reevaluateJob: Job? = null
+
     override fun onIntent(intent: DurResultIntent) {
         when (intent) {
             DurResultIntent.StartAnalysis -> analyzeCapturedBag()
-            DurResultIntent.OnRouletteAnimationFinished -> updateState { copy(isRouletteSpinning = false) }
+            DurResultIntent.OnRouletteAnimationFinished -> {
+                if (currentState.prescription != null || currentState.errorMessage != null) {
+                    updateState { copy(isRouletteSpinning = false) }
+                }
+            }
             is DurResultIntent.SelectFirstDoseSlot -> selectSlot(intent.slot)
             DurResultIntent.DismissTooltip -> {
                 if (currentState.isTooltipVisible) {
@@ -193,6 +206,7 @@ class DurResultViewModel(
             is DurResultIntent.RemoveRecognizedDrug -> removeRecognizedDrug(intent.itemSeq)
 
             DurResultIntent.RetryCapture -> {
+                hasStartedAnalysis = false
                 sendEffect(DurResultEffect.NavigateBackToCamera)
             }
 
@@ -212,11 +226,15 @@ class DurResultViewModel(
     }
 
     private fun analyzeCapturedBag() {
+        if (hasStartedAnalysis) return
+        hasStartedAnalysis = true
         updateState { copy(isRouletteSpinning = true, isTooltipVisible = false, errorMessage = null) }
         viewModelScope.launch {
             try {
                 val scanned = bagScannerRepository.scanLatestCapturedBag()
-                val existing = medicationRepository.getActiveMedications().map { it.drug }
+                val existing = medicationRepository.getActiveMedications()
+                    .filter { it.remainingDoses > 0 }
+                    .map { it.drug }
                 val dur = evaluateDurSignalUseCase(scanned.drugs, existing)
                 val (hour, minute) = clockProvider.currentHourMinute()
                 val recommendation = DoseScheduleCalculator.recommendFirstDose(hour, minute)
@@ -225,6 +243,7 @@ class DurResultViewModel(
                     nowEpochMinute = clockProvider.nowEpochMinutes(),
                     dailyCount = scanned.dailyCount,
                     totalDoses = scanned.totalDoses,
+                    localHourMinute = hour to minute,
                 )
                 updateState {
                     copy(
@@ -242,14 +261,11 @@ class DurResultViewModel(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
-                val errorCode = (t as? BagScanError)?.errorCode
+                val scanError = t as? BagScanError
+                val errorCode = scanError?.errorCode
                     ?: t::class.simpleName?.lowercase()
                     ?: "unknown_error"
-                val isSystemFailure = errorCode !in setOf(
-                    "no_drugs_detected",
-                    "daily_quota_exceeded",
-                    "missing_image",
-                )
+                val isSystemFailure = scanError?.isSystemFailure ?: true
                 updateState {
                     copy(
                         isRouletteSpinning = false,
@@ -272,10 +288,14 @@ class DurResultViewModel(
         val prescription = currentState.prescription ?: return
         val removed = prescription.drugs.firstOrNull { it.itemSeq == itemSeq } ?: return
         val remaining = prescription.drugs.filterNot { it.itemSeq == itemSeq }
-        val wasMfdsMatched = !removed.itemSeq.startsWith("ocr_")
+        val wasMfdsMatched = removed.isMfdsVerified
         val hadConflictBefore = currentState.hasConflicts
 
+        reevaluateJob?.cancel()
+
         if (remaining.isEmpty()) {
+            hasStartedAnalysis = false
+            updateState { copy(prescription = null, isTooltipVisible = false) }
             sendEffect(
                 DurResultEffect.WrongDrugRemoved(
                     remainingCount = 0,
@@ -287,19 +307,27 @@ class DurResultViewModel(
             return
         }
 
-        viewModelScope.launch {
-            val existing = medicationRepository.getActiveMedications().map { it.drug }
-            val updatedDur = evaluateDurSignalUseCase(remaining, existing)
+        // Update prescription synchronously so rapid consecutive taps never resurrect removed drugs
+        val updatedPrescription = prescription.copy(drugs = remaining)
+        updateState {
+            copy(
+                prescription = updatedPrescription,
+                isTooltipVisible = false,
+            )
+        }
+
+        reevaluateJob = viewModelScope.launch {
+            val existing = medicationRepository.getActiveMedications()
+                .filter { it.remainingDoses > 0 }
+                .map { it.drug }
+            val latestDrugs = currentState.prescription?.drugs ?: return@launch
+            val updatedDur = evaluateDurSignalUseCase(latestDrugs, existing)
             updateState {
-                copy(
-                    prescription = prescription.copy(drugs = remaining),
-                    durResult = updatedDur,
-                    isTooltipVisible = false,
-                )
+                copy(durResult = updatedDur)
             }
             sendEffect(
                 DurResultEffect.WrongDrugRemoved(
-                    remainingCount = remaining.size,
+                    remainingCount = latestDrugs.size,
                     wasMfdsMatched = wasMfdsMatched,
                     resolvedConflict = hadConflictBefore && updatedDur.alerts.isEmpty(),
                 ),
@@ -314,6 +342,7 @@ class DurResultViewModel(
             nowEpochMinute = clockProvider.nowEpochMinutes(),
             dailyCount = prescription.dailyCount,
             totalDoses = prescription.totalDoses,
+            localHourMinute = clockProvider.currentHourMinute(),
         )
         updateState { copy(selectedSlot = slot, alarmPlan = updatedPlan, isTooltipVisible = false) }
     }
@@ -338,17 +367,24 @@ class DurResultViewModel(
                 nextRxSeq += 1
                 val prescriptionId = "rx-${clockProvider.nowEpochMinutes()}-$nextRxSeq"
                 val firstAlarm = plan.alarmEpochMinutes.firstOrNull() ?: clockProvider.nowEpochMinutes()
+                val mealRelation = currentState.prescription?.mealRelation?.ifBlank { "식후 30분" } ?: "식후 30분"
                 val newMedications = targetDrugs.mapIndexed { idx, drug ->
                     ActiveMedication(
                         id = "$prescriptionId-$idx",
+                        prescriptionId = prescriptionId,
                         drug = drug,
                         remainingDoses = plan.totalDoses,
                         totalDoses = plan.totalDoses,
                         dailyCount = plan.dailyCount,
                         nextAlarmEpochMinute = firstAlarm,
+                        mealRelation = mealRelation,
                     )
                 }
-                medicationRepository.addMedications(newMedications)
+                medicationRepository.registerPrescriptionSchedule(
+                    medications = newMedications,
+                    alarmEpochMinutes = plan.alarmEpochMinutes,
+                    mealRelation = mealRelation,
+                )
                 alarmScheduler.schedulePlan(prescriptionId, plan)
                 sendEffect(DurResultEffect.AlarmsRegistered(totalDoses = plan.totalDoses))
             } catch (ce: CancellationException) {
@@ -427,28 +463,30 @@ fun DurResultScreen(
             ) {
                 Spacer(modifier = Modifier.height(heroTopSpacer))
 
-                // Shared Traffic Light Hero (glides smoothly from center -> top)
-                Box(
-                    modifier = Modifier
-                        .width(lottieWidth)
-                        .aspectRatio(LOTTIE_ASPECT_RATIO)
-                        .clickable(enabled = state.isRouletteSpinning) {
-                            onIntent(DurResultIntent.OnRouletteAnimationFinished)
-                        }
-                        .testTag(YakTestTags.DUR_ROULETTE_STAGE),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (!state.isRouletteSpinning && state.hasDanger && state.hasWarn) {
-                        DualConflictTrafficHousing(modifier = Modifier.fillMaxSize())
-                    } else {
-                        DurRouletteLottie(
-                            phase = roulettePhase,
-                            isSpinning = state.isRouletteSpinning,
-                            onResultAnimationFinished = {
+                // Shared Traffic Light Hero (glides smoothly from center -> top; hidden on scan error)
+                if (state.errorMessage == null) {
+                    Box(
+                        modifier = Modifier
+                            .width(lottieWidth)
+                            .aspectRatio(LOTTIE_ASPECT_RATIO)
+                            .clickable(enabled = state.isRouletteSpinning && state.prescription != null) {
                                 onIntent(DurResultIntent.OnRouletteAnimationFinished)
-                            },
-                            modifier = Modifier.fillMaxSize(),
-                        )
+                            }
+                            .testTag(YakTestTags.DUR_ROULETTE_STAGE),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (!state.isRouletteSpinning && state.hasDanger && state.hasWarn) {
+                            DualConflictTrafficHousing(modifier = Modifier.fillMaxSize())
+                        } else {
+                            DurRouletteLottie(
+                                phase = roulettePhase,
+                                isSpinning = state.isRouletteSpinning,
+                                onResultAnimationFinished = {
+                                    onIntent(DurResultIntent.OnRouletteAnimationFinished)
+                                },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
                     }
                 }
 
@@ -580,6 +618,7 @@ fun DurResultScreen(
 @Composable
 private fun DurResultTopHeader(
     onQuickAddClick: () -> Unit,
+    showQuickAdd: Boolean = false,
 ) {
     Row(
         modifier = Modifier
@@ -611,21 +650,23 @@ private fun DurResultTopHeader(
             )
         }
 
-        Box(
-            modifier = Modifier
-                .heightIn(min = 40.dp)
-                .clip(RoundedCornerShape(999.dp))
-                .clickable(role = Role.Button) { onQuickAddClick() }
-                .padding(horizontal = 12.dp, vertical = 8.dp)
-                .testTag(YakTestTags.DUR_QUICK_ADD_BTN),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = "+ 상비약 추가",
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = YakColors.SafeGreenDark,
-            )
+        if (showQuickAdd) {
+            Box(
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable(role = Role.Button) { onQuickAddClick() }
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .testTag(YakTestTags.DUR_QUICK_ADD_BTN),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "+ 상비약 추가",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = YakColors.SafeGreenDark,
+                )
+            }
         }
     }
 }
@@ -770,7 +811,8 @@ private fun DurScanErrorCard(
             onClick = onRetryClick,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp),
+                .heightIn(min = 52.dp)
+                .testTag(YakTestTags.DUR_RETRY_CAPTURE_BTN),
             shape = RoundedCornerShape(14.dp),
             colors = ButtonDefaults.buttonColors(
                 backgroundColor = YakColors.SafeGreen,
@@ -784,10 +826,10 @@ private fun DurScanErrorCard(
 
 @Composable
 private fun DurHeadlineBlock(state: DurResultUiState) {
-    val headline = if (state.hasConflicts) {
-        "잠깐! 확인이 필요한 약이 ${state.conflictingDrugCount}개 있어요"
-    } else {
-        "안심하고 함께 드셔도 돼요"
+    val headline = when {
+        state.hasConflicts -> "잠깐! 확인이 필요한 약이 ${state.conflictingDrugCount}개 있어요"
+        state.unverifiedDrugCount > 0 -> "등록된 약과 확인된 충돌은 없어요"
+        else -> "안심하고 함께 드셔도 돼요"
     }
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -802,8 +844,13 @@ private fun DurHeadlineBlock(state: DurResultUiState) {
             modifier = Modifier.testTag(YakTestTags.DUR_SIGNAL_HEADLINE),
         )
         if (!state.hasConflicts) {
+            val subtitle = if (state.unverifiedDrugCount > 0) {
+                "식약처 미매칭 약품(${state.unverifiedDrugCount}종)은 약봉투 복약안내나 약사에게 한 번 더 확인해 주세요"
+            } else {
+                "먹고 있는 상비약·영양제와 부딪히는 성분이 없어요"
+            }
             Text(
-                text = "먹고 있는 상비약·영양제와 부딪히는 성분이 없어요",
+                text = subtitle,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Medium,
                 color = YakColors.TextSecondary,
@@ -1078,6 +1125,7 @@ private fun FirstDoseSelectionCard(
                     Column(
                         modifier = Modifier
                             .weight(1f)
+                            .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(if (selected) YakColors.SafeGreenTint else Color(0xFFF3F4F6))
                             .border(
@@ -1085,26 +1133,33 @@ private fun FirstDoseSelectionCard(
                                 color = if (selected) YakColors.SafeGreen else YakColors.BorderSubtle,
                                 shape = RoundedCornerShape(14.dp),
                             )
-                            .clickable { onSelectSlot(opt.slot) }
+                            .selectable(
+                                selected = selected,
+                                role = Role.RadioButton,
+                                onClick = { onSelectSlot(opt.slot) },
+                            )
                             .padding(vertical = 10.dp, horizontal = 6.dp)
                             .testTag("${YakTestTags.DUR_SLOT_CHIP_PREFIX}${opt.slot.name}"),
                         horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
                     ) {
                         Text(
                             text = opt.title,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
                             color = if (selected) YakColors.TextPrimary else YakColors.TextSecondary,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
                         )
                         Text(
                             text = opt.subtitle,
                             fontSize = 11.sp,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                             color = if (selected) YakColors.SafeGreenDark else YakColors.TextMuted,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
                         )
                     }
                 }
@@ -1148,7 +1203,7 @@ private fun DurBottomActionBar(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(
-            text = "식약처 공공데이터 기반 참고 정보이며, 정확한 복약 지도는 의사·약사와 상담하세요.",
+            text = "본 앱은 의료기기가 아니며 AI 인식 및 식약처 공공데이터 기반 참고 정보입니다. 정확한 복약 지도는 의사·약사와 상담하세요.",
             fontSize = 11.sp,
             color = YakColors.TextMuted,
             textAlign = TextAlign.Center,
@@ -1166,7 +1221,7 @@ private fun DurBottomActionBar(
                     onClick = onConfirmRegisterAlarms,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(56.dp)
+                        .heightIn(min = 56.dp)
                         .testTag(YakTestTags.DUR_REGISTER_ALARMS_BTN),
                     shape = RoundedCornerShape(16.dp),
                     colors = ButtonDefaults.buttonColors(
@@ -1174,7 +1229,7 @@ private fun DurBottomActionBar(
                         contentColor = Color.White,
                     ),
                 ) {
-                    Text(ctaLabel, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text(ctaLabel, fontSize = 16.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
                 }
             }
 
@@ -1183,7 +1238,7 @@ private fun DurBottomActionBar(
                     onClick = onConfirmRegisterAlarms,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(56.dp)
+                        .heightIn(min = 56.dp)
                         .testTag(YakTestTags.DUR_REGISTER_ALARMS_BTN),
                     shape = RoundedCornerShape(16.dp),
                     colors = ButtonDefaults.buttonColors(
@@ -1191,12 +1246,17 @@ private fun DurBottomActionBar(
                         contentColor = Color.White,
                     ),
                 ) {
-                    Text("충돌 약 빼고 안전한 약만 알람 켜기", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "충돌 약 빼고 안전한 약만 알람 켜기",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                    )
                 }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 44.dp)
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .clickable(role = Role.Button) { onDismissWithoutAlarms() }
                         .testTag(YakTestTags.DUR_DISMISS_WITHOUT_ALARM_BTN),
@@ -1216,7 +1276,7 @@ private fun DurBottomActionBar(
                     onClick = onDismissWithoutAlarms,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(56.dp)
+                        .heightIn(min = 56.dp)
                         .testTag(YakTestTags.DUR_DISMISS_WITHOUT_ALARM_BTN),
                     shape = RoundedCornerShape(16.dp),
                     colors = ButtonDefaults.buttonColors(
@@ -1224,7 +1284,7 @@ private fun DurBottomActionBar(
                         contentColor = Color.White,
                     ),
                 ) {
-                    Text("알람 켜지 않고 닫기", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text("알람 켜지 않고 닫기", fontSize = 16.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
                 }
             }
         }
@@ -1317,10 +1377,12 @@ private fun ScannedDrugCard(
         }
         Box(
             modifier = Modifier
+                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .background(Color(0xFFF3F4F6))
                 .clickable(role = Role.Button) { onRemoveClick() }
-                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .semantics { contentDescription = "${drug.name} 목록에서 제외" }
+                .padding(horizontal = 12.dp, vertical = 10.dp)
                 .testTag("${YakTestTags.DUR_REMOVE_DRUG_BTN_PREFIX}${drug.itemSeq}"),
             contentAlignment = Alignment.Center,
         ) {

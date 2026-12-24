@@ -83,17 +83,23 @@ class MedicineSearchViewModel(
                     val minutesPerDay = 24 * 60L
                     val todayLocalStart = nowMin - (localHour * 60L + localMinute)
                     val tomorrowMorning = todayLocalStart + minutesPerDay + 8 * 60L
-                    medicationRepository.addMedications(
-                        listOf(
+                    val rxId = "home-${intent.drug.itemSeq}-$nowMin-$nextAddSeq"
+                    val alarms = (0 until 10).map { day -> tomorrowMorning + day * minutesPerDay }
+                    medicationRepository.registerPrescriptionSchedule(
+                        medications = listOf(
                             ActiveMedication(
-                                id = "home-${intent.drug.itemSeq}-$nowMin-$nextAddSeq",
+                                id = rxId,
+                                prescriptionId = rxId,
                                 drug = intent.drug,
                                 remainingDoses = 10,
                                 totalDoses = 10,
                                 dailyCount = 1,
                                 nextAlarmEpochMinute = tomorrowMorning,
+                                mealRelation = "식후 30분",
                             ),
                         ),
+                        alarmEpochMinutes = alarms,
+                        mealRelation = "식후 30분",
                     )
                     sendEffect(MedicineSearchEffect.DrugAdded(intent.drug.name))
                 }
