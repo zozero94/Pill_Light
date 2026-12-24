@@ -10,6 +10,7 @@ import zero.friends.pilllight.core.model.DoseScheduleStatus
     tableName = "dose_schedule",
     indices = [
         Index(value = ["scheduledEpochMinute"]),
+        Index(value = ["status", "scheduledEpochMinute"]),
         Index(value = ["prescriptionId", "status", "scheduledEpochMinute"]),
     ],
 )

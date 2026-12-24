@@ -103,9 +103,17 @@ object DoseScheduleCalculator {
             (nowEpochMinute / MINUTES_PER_DAY) * MINUTES_PER_DAY
         }
 
-        val dailyOffsets = when (safeDaily) {
-            1 -> listOf(MORNING_MINUTE_OF_DAY)
-            2 -> listOf(MORNING_MINUTE_OF_DAY, DINNER_MINUTE_OF_DAY)
+        val dailyOffsets = when {
+            safeDaily == 1 && firstSlot == FirstDoseSlot.TODAY_DINNER -> listOf(DINNER_MINUTE_OF_DAY)
+            safeDaily == 1 && firstSlot == FirstDoseSlot.IMMEDIATE_CURRENT_MEAL -> listOf(
+                when {
+                    localMinuteOfDay < 11 * 60 -> MORNING_MINUTE_OF_DAY
+                    localMinuteOfDay < 16 * 60 -> LUNCH_MINUTE_OF_DAY
+                    else -> DINNER_MINUTE_OF_DAY
+                },
+            )
+            safeDaily == 1 -> listOf(MORNING_MINUTE_OF_DAY)
+            safeDaily == 2 -> listOf(MORNING_MINUTE_OF_DAY, DINNER_MINUTE_OF_DAY)
             else -> listOf(MORNING_MINUTE_OF_DAY, LUNCH_MINUTE_OF_DAY, DINNER_MINUTE_OF_DAY)
         }
 
@@ -119,11 +127,7 @@ object DoseScheduleCalculator {
                     minuteOfDay < 16 * 60 -> 1
                     else -> 2
                 }
-                val label = when {
-                    minuteOfDay < 11 * 60 -> "오늘 아침(1포)"
-                    minuteOfDay < 16 * 60 -> "오늘 점심(1포)"
-                    else -> "오늘 저녁(1포)"
-                }
+                val label = "오늘 ${mealNameForMinute(minuteOfDay)}(1포)"
                 Triple(0, slotIdx, label)
             }
 
@@ -148,20 +152,9 @@ object DoseScheduleCalculator {
             }
         }
 
-        val lastAlarm = alarms.last()
-        val lastOffset = lastAlarm - dayStart
-        val lastDayDelta = floor(lastOffset.toDouble() / MINUTES_PER_DAY.toDouble()).toInt()
-        val lastMinuteOfDay = ((lastOffset % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY
-        val lastMealName = when {
-            lastMinuteOfDay < 11 * 60 -> "아침"
-            lastMinuteOfDay < 16 * 60 -> "점심"
-            else -> "저녁"
-        }
-        val dayPrefix = when (lastDayDelta) {
-            0 -> "오늘"
-            1 -> "내일"
-            else -> "${lastDayDelta}일 뒤"
-        }
+        val lastDayTime = resolveLocalDayTime(alarms.last(), dayStart)
+        val lastMealName = mealNameForMinute(lastDayTime.minuteOfDay)
+        val dayPrefix = formatRelativeDayPrefix(lastDayTime.dayDelta)
 
         return DoseAlarmPlan(
             firstSlot = firstSlot,
@@ -179,22 +172,10 @@ object DoseScheduleCalculator {
         localHourMinute: Pair<Int, Int>,
     ): String {
         val todayStart = nowEpochMinute - (localHourMinute.first * 60L + localHourMinute.second)
-        val offset = slotEpochMinute - todayStart
-        val dayDelta = floor(offset.toDouble() / MINUTES_PER_DAY.toDouble()).toInt()
-        val minuteOfDay = ((offset % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY
-        val dayPrefix = when {
-            dayDelta == 0 -> "오늘"
-            dayDelta == 1 -> "내일"
-            dayDelta == -1 -> "어제"
-            dayDelta > 1 -> "${dayDelta}일 뒤"
-            else -> "${-dayDelta}일 전"
-        }
-        val mealLabel = when {
-            minuteOfDay < 11 * 60 -> "아침"
-            minuteOfDay < 16 * 60 -> "점심"
-            else -> "저녁"
-        }
-        val clockText = formatKoreanTime((minuteOfDay / 60).toInt(), (minuteOfDay % 60).toInt())
+        val local = resolveLocalDayTime(slotEpochMinute, todayStart)
+        val dayPrefix = formatRelativeDayPrefix(local.dayDelta)
+        val mealLabel = mealNameForMinute(local.minuteOfDay)
+        val clockText = formatKoreanTime((local.minuteOfDay / 60).toInt(), (local.minuteOfDay % 60).toInt())
         return "$dayPrefix $mealLabel · $clockText"
     }
 
@@ -204,18 +185,16 @@ object DoseScheduleCalculator {
         localHourMinute: Pair<Int, Int>,
     ): String {
         val todayStart = nowEpochMinute - (localHourMinute.first * 60L + localHourMinute.second)
-        val offset = takenEpochMinute - todayStart
-        val dayDelta = floor(offset.toDouble() / MINUTES_PER_DAY.toDouble()).toInt()
-        val minuteOfDay = ((offset % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY
-        val dayPrefix = when {
-            dayDelta == 0 -> "오늘"
-            dayDelta == 1 -> "내일"
-            dayDelta == -1 -> "어제"
-            dayDelta > 1 -> "${dayDelta}일 뒤"
-            else -> "${-dayDelta}일 전"
-        }
-        val clockText = formatKoreanTime((minuteOfDay / 60).toInt(), (minuteOfDay % 60).toInt())
+        val local = resolveLocalDayTime(takenEpochMinute, todayStart)
+        val dayPrefix = formatRelativeDayPrefix(local.dayDelta)
+        val clockText = formatKoreanTime((local.minuteOfDay / 60).toInt(), (local.minuteOfDay % 60).toInt())
         return "$dayPrefix $clockText 복용 완료"
+    }
+
+    fun minIntervalMinutesFor(dailyCount: Int): Long = when {
+        dailyCount >= 3 -> 300L
+        dailyCount == 2 -> 480L
+        else -> 1080L
     }
 
     /**
@@ -229,13 +208,32 @@ object DoseScheduleCalculator {
         scheduledNextEpochMinute: Long,
         dailyCount: Int,
     ): Long {
-        val minIntervalMinutes = when {
-            dailyCount >= 3 -> 300L
-            dailyCount == 2 -> 480L
-            else -> 1080L
-        }
-        val earliestSafeMinute = takenAtEpochMinute + minIntervalMinutes
+        val earliestSafeMinute = takenAtEpochMinute + minIntervalMinutesFor(dailyCount)
         return maxOf(scheduledNextEpochMinute, earliestSafeMinute)
+    }
+
+    private fun resolveLocalDayTime(
+        targetEpochMinute: Long,
+        todayStartEpochMinute: Long,
+    ): LocalDayTime {
+        val offset = targetEpochMinute - todayStartEpochMinute
+        val dayDelta = floor(offset.toDouble() / MINUTES_PER_DAY.toDouble()).toInt()
+        val minuteOfDay = ((offset % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY
+        return LocalDayTime(dayDelta = dayDelta, minuteOfDay = minuteOfDay)
+    }
+
+    private fun formatRelativeDayPrefix(dayDelta: Int): String = when {
+        dayDelta == 0 -> "오늘"
+        dayDelta == 1 -> "내일"
+        dayDelta == -1 -> "어제"
+        dayDelta > 1 -> "${dayDelta}일 뒤"
+        else -> "${-dayDelta}일 전"
+    }
+
+    private fun mealNameForMinute(minuteOfDay: Long): String = when {
+        minuteOfDay < 11 * 60 -> "아침"
+        minuteOfDay < 16 * 60 -> "점심"
+        else -> "저녁"
     }
 
     private fun formatKoreanTime(hour: Int, minute: Int): String {
@@ -249,5 +247,6 @@ object DoseScheduleCalculator {
         return "$period $displayHour:$paddedMin"
     }
 
+    private data class LocalDayTime(val dayDelta: Int, val minuteOfDay: Long)
     private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 }

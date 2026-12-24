@@ -23,7 +23,7 @@ object AlarmSchedulerRegistry {
         override suspend fun schedulePlan(prescriptionId: String, plan: DoseAlarmPlan) =
             current().schedulePlan(prescriptionId, plan)
 
-        override suspend fun rescheduleNextAlarm(medicationId: String, newEpochMinute: Long) =
-            current().rescheduleNextAlarm(medicationId, newEpochMinute)
+        override suspend fun rescheduleNextAlarm(prescriptionId: String, newEpochMinute: Long) =
+            current().rescheduleNextAlarm(prescriptionId, newEpochMinute)
     }
 }

@@ -69,6 +69,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewModelScope
+import kotlin.concurrent.Volatile
+import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -348,7 +350,6 @@ class DurResultViewModel(
     }
 
     private var isRegistering = false
-    private var nextRxSeq = 0L
 
     private fun registerAlarms() {
         val plan = currentState.alarmPlan ?: return
@@ -364,8 +365,9 @@ class DurResultViewModel(
         isRegistering = true
         viewModelScope.launch {
             try {
-                nextRxSeq += 1
-                val prescriptionId = "rx-${clockProvider.nowEpochMinutes()}-$nextRxSeq"
+                val seq = ++processPrescriptionSeq
+                val suffix = Random.nextInt(1000, 10000)
+                val prescriptionId = "rx-${clockProvider.nowEpochMinutes()}-$seq-$suffix"
                 val firstAlarm = plan.alarmEpochMinutes.firstOrNull() ?: clockProvider.nowEpochMinutes()
                 val mealRelation = currentState.prescription?.mealRelation?.ifBlank { "식후 30분" } ?: "식후 30분"
                 val newMedications = targetDrugs.mapIndexed { idx, drug ->
@@ -393,6 +395,11 @@ class DurResultViewModel(
                 isRegistering = false
             }
         }
+    }
+
+    private companion object {
+        @Volatile
+        var processPrescriptionSeq: Long = 0L
     }
 }
 

@@ -141,10 +141,12 @@ data class DoseTimelineWindow(
 )
 
 data class TakeDoseOutcome(
-    val shiftedAlarm: Boolean,
-    val adjustedNextEpochMinute: Long?,
-    val affectedPrescriptionIds: List<String>,
-)
+    val shiftedAlarms: Map<String, Long> = emptyMap(),
+    val takenScheduleCount: Int = 0,
+) {
+    val shiftedAlarm: Boolean
+        get() = shiftedAlarms.isNotEmpty()
+}
 
 open class BagScanError(
     val errorCode: String,

@@ -44,6 +44,16 @@ class RoomMedicationRepositoryTest {
             }
         }
 
+        override suspend fun updateMedications(items: List<ActiveMedicationEntity>) {
+            this.items.update { current ->
+                current.toMutableMap().apply {
+                    items.forEach { item ->
+                        if (item.id in this) put(item.id, item)
+                    }
+                }
+            }
+        }
+
         override fun observeTimelineVersion(): Flow<Long> =
             schedules.map { map ->
                 map.size * 31L +
@@ -99,15 +109,15 @@ class RoomMedicationRepositoryTest {
                 .filter { it.scheduledEpochMinute == slotMinute && it.status == DoseScheduleStatus.PENDING.name }
                 .sortedBy { it.id }
 
-        override suspend fun findNextPendingSchedule(prescriptionId: String): DoseScheduleEntity? =
+        override suspend fun getPendingSchedulesForPrescription(prescriptionId: String): List<DoseScheduleEntity> =
             schedules.value.values
                 .filter { it.prescriptionId == prescriptionId && it.status == DoseScheduleStatus.PENDING.name }
-                .minByOrNull { it.scheduledEpochMinute }
+                .sortedWith(compareBy({ it.scheduledEpochMinute }, { it.doseNumber }, { it.id }))
 
         override suspend fun getMedicationsForPrescriptions(prescriptionIds: List<String>): List<ActiveMedicationEntity> {
             val set = prescriptionIds.toSet()
             return items.value.values
-                .filter { it.prescriptionId in set || it.id in set }
+                .filter { it.prescriptionId in set || (it.prescriptionId.isEmpty() && it.id in set) }
                 .sortedBy { it.id }
         }
 
@@ -117,9 +127,13 @@ class RoomMedicationRepositoryTest {
             }
         }
 
-        override suspend fun updateSchedule(item: DoseScheduleEntity) {
+        override suspend fun updateSchedules(items: List<DoseScheduleEntity>) {
             schedules.update { current ->
-                if (item.id in current) current + (item.id to item) else current
+                current.toMutableMap().apply {
+                    items.forEach { item ->
+                        if (item.id in this) put(item.id, item)
+                    }
+                }
             }
         }
 
@@ -260,5 +274,119 @@ class RoomMedicationRepositoryTest {
         val catalog = SeededDrugCatalogRepository()
         assertTrue(catalog.getAllDrugs().isNotEmpty())
         assertTrue(("INGR_IBUP" to "INGR_ASPI") in catalog.getContraindicationPairs())
+    }
+
+    @Test
+    fun takeTimelineSlotCascadeShiftsSubsequentPendingDosesAndSyncsExactRemainingDoses() = runTest {
+        val repo = RoomMedicationRepository(FakeMedicationDao())
+        val drug = DrugSummary("1", "항생제", "C1", "아목시실린", "항생제", "염증 완화")
+        // 1일 3회 (최소 간격 5h = 300m): 12:30, 18:30, 22:00
+        val slot1 = 12 * 60L + 30L
+        val slot2 = 18 * 60L + 30L
+        val slot3 = 22 * 60L
+        repo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = "rx-cascade-0",
+                    prescriptionId = "rx-cascade",
+                    drug = drug,
+                    remainingDoses = 3,
+                    totalDoses = 3,
+                    dailyCount = 3,
+                    nextAlarmEpochMinute = slot1,
+                ),
+            ),
+            alarmEpochMinutes = listOf(slot1, slot2, slot3),
+        )
+
+        // Take slot1 very late at 16:00 -> slot2 shifts 18:30 -> 21:00, and slot3 cascades 22:00 -> 26:00 (02:00)
+        val outcome = repo.takeTimelineSlot(scheduledEpochMinute = slot1, takenAtEpochMinute = 16 * 60L)
+        assertEquals(1, outcome.takenScheduleCount)
+        assertTrue(outcome.shiftedAlarm)
+        assertEquals(mapOf("rx-cascade" to 21 * 60L), outcome.shiftedAlarms)
+
+        val window = repo.loadInitialTimelineWindow(pageSize = 20)
+        val pendingMinutes = window.slots.filterNot { it.isAllTaken }.map { it.scheduledEpochMinute }
+        assertEquals(listOf(21 * 60L, 26 * 60L), pendingMinutes)
+
+        val meds = repo.getActiveMedications()
+        assertEquals(2, meds.single().remainingDoses)
+        assertEquals(21 * 60L, meds.single().nextAlarmEpochMinute)
+    }
+
+    @Test
+    fun mixedTakenAndPendingSlotExposesOnlyPendingDrugs() = runTest {
+        val repo = RoomMedicationRepository(FakeMedicationDao())
+        val takenDrug = DrugSummary("1", "이미먹은약", "C1", "성분1", "감기", "완화")
+        val pendingDrug = DrugSummary("2", "아직안먹은약", "C2", "성분2", "영양제", "보조")
+        val sharedSlot = 12 * 60L + 30L
+
+        // rx-taken already completed (remainingDoses = 0) at sharedSlot
+        repo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = "rx-taken-0",
+                    prescriptionId = "rx-taken",
+                    drug = takenDrug,
+                    remainingDoses = 0,
+                    totalDoses = 1,
+                    dailyCount = 1,
+                    nextAlarmEpochMinute = sharedSlot,
+                ),
+            ),
+            alarmEpochMinutes = listOf(sharedSlot),
+        )
+        // rx-pending still pending at the exact same sharedSlot
+        repo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = "rx-pending-0",
+                    prescriptionId = "rx-pending",
+                    drug = pendingDrug,
+                    remainingDoses = 1,
+                    totalDoses = 1,
+                    dailyCount = 1,
+                    nextAlarmEpochMinute = sharedSlot,
+                ),
+            ),
+            alarmEpochMinutes = listOf(sharedSlot),
+        )
+
+        val window = repo.loadInitialTimelineWindow(pageSize = 20)
+        val slot = window.slots.single()
+        assertFalse(slot.isAllTaken)
+        assertEquals(listOf("아직안먹은약"), slot.drugs.map { it.name })
+    }
+
+    @Test
+    fun completedTimelineWithOverTwentySlotsPagesOlderHistoryCorrectly() = runTest {
+        val repo = RoomMedicationRepository(FakeMedicationDao())
+        val drug = DrugSummary("1", "완료약", "C1", "성분1", "감기", "완화")
+        val alarms25 = (0 until 25).map { idx -> 50_000L + idx * 360L }
+
+        repo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = "rx-done-0",
+                    prescriptionId = "rx-done",
+                    drug = drug,
+                    remainingDoses = 0,
+                    totalDoses = 25,
+                    dailyCount = 3,
+                    nextAlarmEpochMinute = alarms25.last(),
+                ),
+            ),
+            alarmEpochMinutes = alarms25,
+        )
+
+        val initial = repo.loadInitialTimelineWindow(pageSize = 20)
+        assertEquals(20, initial.slots.size)
+        assertTrue(initial.hasMoreOlder)
+        assertFalse(initial.hasMoreNewer)
+        assertTrue(initial.slots.all { it.isAllTaken })
+
+        val older = repo.loadOlderTimelinePage(beforeEpochMinute = initial.slots.first().scheduledEpochMinute, limit = 20)
+        assertEquals(5, older.slots.size)
+        assertFalse(older.hasMoreOlder)
     }
 }

@@ -21,6 +21,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewModelScope
+import kotlin.concurrent.Volatile
+import kotlin.random.Random
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import zero.friends.pilllight.core.designsystem.YakColors
@@ -58,7 +60,6 @@ class MedicineSearchViewModel(
 ) : MviViewModel<MedicineSearchUiState, MedicineSearchIntent, MedicineSearchEffect>(MedicineSearchUiState()) {
 
     private var searchJob: Job? = null
-    private var nextAddSeq = 0L
 
     init {
         onIntent(MedicineSearchIntent.QueryChanged(""))
@@ -77,13 +78,14 @@ class MedicineSearchViewModel(
 
             is MedicineSearchIntent.AddDrug -> {
                 viewModelScope.launch {
-                    nextAddSeq += 1
+                    val seq = ++processAddSeq
+                    val suffix = Random.nextInt(1000, 10000)
                     val nowMin = clockProvider.nowEpochMinutes()
                     val (localHour, localMinute) = clockProvider.currentHourMinute()
                     val minutesPerDay = 24 * 60L
                     val todayLocalStart = nowMin - (localHour * 60L + localMinute)
                     val tomorrowMorning = todayLocalStart + minutesPerDay + 8 * 60L
-                    val rxId = "home-${intent.drug.itemSeq}-$nowMin-$nextAddSeq"
+                    val rxId = "home-${intent.drug.itemSeq}-$nowMin-$seq-$suffix"
                     val alarms = (0 until 10).map { day -> tomorrowMorning + day * minutesPerDay }
                     medicationRepository.registerPrescriptionSchedule(
                         medications = listOf(
@@ -107,6 +109,11 @@ class MedicineSearchViewModel(
 
             MedicineSearchIntent.Close -> sendEffect(MedicineSearchEffect.Dismiss)
         }
+    }
+
+    private companion object {
+        @Volatile
+        var processAddSeq: Long = 0L
     }
 }
 

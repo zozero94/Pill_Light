@@ -49,5 +49,5 @@ interface BagScannerRepository {
 
 interface AlarmScheduler {
     suspend fun schedulePlan(prescriptionId: String, plan: DoseAlarmPlan)
-    suspend fun rescheduleNextAlarm(medicationId: String, newEpochMinute: Long)
+    suspend fun rescheduleNextAlarm(prescriptionId: String, newEpochMinute: Long)
 }

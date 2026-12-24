@@ -37,8 +37,8 @@ class FakeAlarmScheduler : AlarmScheduler {
         scheduledPlans += prescriptionId to plan
     }
 
-    override suspend fun rescheduleNextAlarm(medicationId: String, newEpochMinute: Long) {
-        rescheduledAlarms += medicationId to newEpochMinute
+    override suspend fun rescheduleNextAlarm(prescriptionId: String, newEpochMinute: Long) {
+        rescheduledAlarms += prescriptionId to newEpochMinute
     }
 }
 
@@ -55,7 +55,7 @@ class FakeMedicationRepository(
     streak: Int = 3,
     initialSchedules: List<DoseScheduleRecord> = emptyList(),
 ) : MedicationRepository {
-    private val flow = MutableStateFlow(initial)
+    private val flow = MutableStateFlow(initial.sortedBy { it.nextAlarmEpochMinute })
     private val schedulesFlow = MutableStateFlow(
         if (initialSchedules.isNotEmpty()) initialSchedules else synthesizeSchedules(initial),
     )
@@ -73,7 +73,7 @@ class FakeMedicationRepository(
             val byId = LinkedHashMap<String, ActiveMedication>(existing.size + medications.size)
             existing.forEach { byId[it.id] = it }
             medications.forEach { byId[it.id] = it }
-            byId.values.toList()
+            byId.values.sortedBy { it.nextAlarmEpochMinute }
         }
         upsertSchedules(synthesizeSchedules(medications))
     }
@@ -94,7 +94,7 @@ class FakeMedicationRepository(
             val byId = LinkedHashMap<String, ActiveMedication>(existing.size + normalized.size)
             existing.forEach { byId[it.id] = it }
             normalized.forEach { byId[it.id] = it }
-            byId.values.toList()
+            byId.values.sortedBy { it.nextAlarmEpochMinute }
         }
         val alarms = alarmEpochMinutes.ifEmpty { listOf(normalized.first().nextAlarmEpochMinute) }
         val records = mutableListOf<DoseScheduleRecord>()
@@ -120,7 +120,7 @@ class FakeMedicationRepository(
     }
 
     override suspend fun loadInitialTimelineWindow(pageSize: Int): DoseTimelineWindow {
-        val safePageSize = pageSize.coerceAtLeast(1)
+        val safePageSize = pageSize.coerceIn(1, 100)
         val allSchedules = schedulesFlow.value
         val distinctMinutes = allSchedules.map { it.scheduledEpochMinute }.distinct().sorted()
         if (distinctMinutes.isEmpty()) {
@@ -157,7 +157,7 @@ class FakeMedicationRepository(
     }
 
     override suspend fun loadOlderTimelinePage(beforeEpochMinute: Long, limit: Int): DoseTimelineWindow {
-        val safeLimit = limit.coerceAtLeast(1)
+        val safeLimit = limit.coerceIn(1, 100)
         val olderAll = schedulesFlow.value
             .map { it.scheduledEpochMinute }
             .distinct()
@@ -172,7 +172,7 @@ class FakeMedicationRepository(
     }
 
     override suspend fun loadNewerTimelinePage(afterEpochMinute: Long, limit: Int): DoseTimelineWindow {
-        val safeLimit = limit.coerceAtLeast(1)
+        val safeLimit = limit.coerceIn(1, 100)
         val newerAll = schedulesFlow.value
             .map { it.scheduledEpochMinute }
             .distinct()
@@ -194,12 +194,11 @@ class FakeMedicationRepository(
             it.scheduledEpochMinute == scheduledEpochMinute && it.status == DoseScheduleStatus.PENDING
         }
         if (pendingAtSlot.isEmpty()) {
-            return TakeDoseOutcome(false, null, emptyList())
+            return TakeDoseOutcome()
         }
         val pendingIds = pendingAtSlot.map { it.id }.toSet()
         val affectedRxIds = pendingAtSlot.map { it.prescriptionId }.distinct()
-        var anyShifted = false
-        var earliestAdjustedNext: Long? = null
+        val shiftedAlarms = LinkedHashMap<String, Long>()
 
         val updatedSchedules = schedulesFlow.value.map { row ->
             if (row.id in pendingIds) {
@@ -210,27 +209,36 @@ class FakeMedicationRepository(
         }.toMutableList()
 
         val nextMinuteByRx = mutableMapOf<String, Long>()
+        val remainingCountByRx = mutableMapOf<String, Int>()
         for (rxId in affectedRxIds) {
-            val nextIdx = updatedSchedules.withIndex()
+            val pendingIndices = updatedSchedules.withIndex()
                 .filter { it.value.prescriptionId == rxId && it.value.status == DoseScheduleStatus.PENDING }
-                .minByOrNull { it.value.scheduledEpochMinute }
-                ?.index
-            if (nextIdx != null) {
-                val nextRow = updatedSchedules[nextIdx]
+                .sortedWith(compareBy({ it.value.scheduledEpochMinute }, { it.value.doseNumber }, { it.value.id }))
+                .map { it.index }
+
+            remainingCountByRx[rxId] = pendingIndices.size
+            var nextAlarmMinute = scheduledEpochMinute
+            var prevTime = takenAtEpochMinute
+
+            pendingIndices.forEachIndexed { idx, listIdx ->
+                val row = updatedSchedules[listIdx]
                 val adjusted = DoseScheduleCalculator.shiftNextAlarmIfTooClose(
-                    takenAtEpochMinute = takenAtEpochMinute,
-                    scheduledNextEpochMinute = nextRow.scheduledEpochMinute,
-                    dailyCount = nextRow.dailyCount,
+                    takenAtEpochMinute = prevTime,
+                    scheduledNextEpochMinute = row.scheduledEpochMinute,
+                    dailyCount = row.dailyCount,
                 )
-                if (adjusted > nextRow.scheduledEpochMinute) {
-                    anyShifted = true
-                    updatedSchedules[nextIdx] = nextRow.copy(scheduledEpochMinute = adjusted)
-                    earliestAdjustedNext = earliestAdjustedNext?.let { minOf(it, adjusted) } ?: adjusted
+                if (idx == 0) {
+                    nextAlarmMinute = adjusted
                 }
-                nextMinuteByRx[rxId] = adjusted
-            } else {
-                nextMinuteByRx[rxId] = scheduledEpochMinute
+                if (adjusted > row.scheduledEpochMinute) {
+                    updatedSchedules[listIdx] = row.copy(scheduledEpochMinute = adjusted)
+                    if (idx == 0) {
+                        shiftedAlarms[rxId] = adjusted
+                    }
+                }
+                prevTime = adjusted
             }
+            nextMinuteByRx[rxId] = nextAlarmMinute
         }
 
         schedulesFlow.value = updatedSchedules
@@ -239,20 +247,26 @@ class FakeMedicationRepository(
                 val rxId = med.effectivePrescriptionId
                 if (rxId in affectedRxIds) {
                     med.copy(
-                        remainingDoses = (med.remainingDoses - 1).coerceAtLeast(0),
+                        remainingDoses = remainingCountByRx[rxId] ?: 0,
                         nextAlarmEpochMinute = nextMinuteByRx[rxId] ?: med.nextAlarmEpochMinute,
                     )
                 } else {
                     med
                 }
-            }
+            }.sortedBy { it.nextAlarmEpochMinute }
         }
         timelineVersionFlow.update { it + 1 }
-        return TakeDoseOutcome(anyShifted, earliestAdjustedNext, affectedRxIds)
+        return TakeDoseOutcome(
+            shiftedAlarms = shiftedAlarms,
+            takenScheduleCount = pendingAtSlot.size,
+        )
     }
 
     override suspend fun updateMedication(medication: ActiveMedication) {
-        flow.update { list -> list.map { if (it.id == medication.id) medication else it } }
+        flow.update { list ->
+            list.map { if (it.id == medication.id) medication else it }
+                .sortedBy { it.nextAlarmEpochMinute }
+        }
     }
 
     override suspend fun getStreakDays(): Int = streakFlow.value
@@ -277,11 +291,13 @@ class FakeMedicationRepository(
         val byMinute = schedulesFlow.value.groupBy { it.scheduledEpochMinute }
         val medsByRx = flow.value.groupBy { it.effectivePrescriptionId }
         return slotMinutes.mapNotNull { minute ->
-            val rows = byMinute[minute].orEmpty().sortedBy { it.doseNumber }
+            val rows = byMinute[minute].orEmpty().sortedWith(compareBy({ it.doseNumber }, { it.id }))
             if (rows.isEmpty()) return@mapNotNull null
+            val pendingRows = rows.filter { it.status == DoseScheduleStatus.PENDING }
+            val visibleRows = if (pendingRows.isNotEmpty()) pendingRows else rows
             val seen = HashSet<String>()
             val drugs = mutableListOf<DrugSummary>()
-            for (row in rows) {
+            for (row in visibleRows) {
                 for (med in medsByRx[row.prescriptionId].orEmpty()) {
                     val key = "${med.drug.itemSeq}|${med.drug.name}"
                     if (seen.add(key)) drugs += med.drug
@@ -296,7 +312,7 @@ class FakeMedicationRepository(
         val out = mutableListOf<DoseScheduleRecord>()
         for ((rxId, group) in grouped) {
             val sample = group.first()
-            val safeTotal = sample.totalDoses.coerceAtLeast(1)
+            val safeTotal = sample.totalDoses.coerceIn(1, 180)
             val safeRemaining = sample.remainingDoses.coerceIn(0, safeTotal)
             val completedCount = safeTotal - safeRemaining
             val interval = when {

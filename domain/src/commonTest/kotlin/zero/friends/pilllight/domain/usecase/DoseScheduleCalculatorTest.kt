@@ -141,4 +141,70 @@ class DoseScheduleCalculatorTest {
         val shiftedBid = DoseScheduleCalculator.shiftNextAlarmIfTooClose(13 * 60L, dinnerAt1830, dailyCount = 2)
         assertEquals(21 * 60L, shiftedBid)
     }
+
+    @Test
+    fun onceDailyWithTodayDinnerSchedulesDinnerTimeAndDailySpacing() {
+        val nowAt1500 = 15 * 60L
+        val plan = DoseScheduleCalculator.buildAlarmPlan(
+            firstSlot = FirstDoseSlot.TODAY_DINNER,
+            nowEpochMinute = nowAt1500,
+            dailyCount = 1,
+            totalDoses = 3,
+            localHourMinute = 15 to 0,
+        )
+        assertEquals("오늘 저녁(1포)", plan.firstDoseLabel)
+        assertEquals(
+            listOf(
+                18 * 60L + 30L,
+                24 * 60L + 18 * 60L + 30L,
+                48 * 60L + 18 * 60L + 30L,
+            ),
+            plan.alarmEpochMinutes,
+        )
+        assertEquals("2일 뒤 저녁(3포)", plan.completionLabel)
+    }
+
+    @Test
+    fun buildAlarmPlanWithKstLocalHourMinuteAnchorsToLocalMidnight() {
+        // UTC 20:00 == KST (UTC+9) next day 05:00 -> dayStart must be now - 5*60
+        val utcNow = 20 * 60L
+        val plan = DoseScheduleCalculator.buildAlarmPlan(
+            firstSlot = FirstDoseSlot.TODAY_DINNER,
+            nowEpochMinute = utcNow,
+            dailyCount = 3,
+            totalDoses = 2,
+            localHourMinute = 5 to 0,
+        )
+        val localMidnight = utcNow - 5 * 60L
+        assertEquals(localMidnight + 18 * 60L + 30L, plan.alarmEpochMinutes[0])
+        assertEquals(localMidnight + 24 * 60L + 8 * 60L, plan.alarmEpochMinutes[1])
+    }
+
+    @Test
+    fun formatSlotScheduleLabelAndTakenTimeLabelCoverRelativeDays() {
+        val nowMin = 10_000L
+        val localHm = 12 to 30
+        val todayStart = nowMin - (12 * 60L + 30L)
+
+        assertEquals(
+            "오늘 점심 · 오후 12:30",
+            DoseScheduleCalculator.formatSlotScheduleLabel(todayStart + 12 * 60L + 30L, nowMin, localHm),
+        )
+        assertEquals(
+            "어제 저녁 · 오후 6:30",
+            DoseScheduleCalculator.formatSlotScheduleLabel(todayStart - 24 * 60L + 18 * 60L + 30L, nowMin, localHm),
+        )
+        assertEquals(
+            "내일 아침 · 오전 8:00",
+            DoseScheduleCalculator.formatSlotScheduleLabel(todayStart + 24 * 60L + 8 * 60L, nowMin, localHm),
+        )
+        assertEquals(
+            "2일 전 오전 8:00 복용 완료",
+            DoseScheduleCalculator.formatTakenTimeLabel(todayStart - 48 * 60L + 8 * 60L, nowMin, localHm),
+        )
+        assertEquals(
+            "오늘 오후 12:30 복용 완료",
+            DoseScheduleCalculator.formatTakenTimeLabel(todayStart + 12 * 60L + 30L, nowMin, localHm),
+        )
+    }
 }

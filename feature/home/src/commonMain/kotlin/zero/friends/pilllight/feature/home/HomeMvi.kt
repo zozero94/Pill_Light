@@ -31,6 +31,9 @@ import androidx.compose.material.ButtonDefaults
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,10 +45,12 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -55,13 +60,17 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import zero.friends.pilllight.core.designsystem.CapsulePillIcon
 import zero.friends.pilllight.core.designsystem.PillThumbnail
 import zero.friends.pilllight.core.designsystem.YakColors
 import zero.friends.pilllight.core.designsystem.YakTestTags
 import zero.friends.pilllight.core.model.ActiveMedication
+import zero.friends.pilllight.core.model.DoseScheduleStatus
 import zero.friends.pilllight.core.model.DoseTimelineSlot
 import zero.friends.pilllight.core.mvi.ClockProvider
 import zero.friends.pilllight.core.mvi.MviViewModel
@@ -140,6 +149,11 @@ class HomeViewModel(
 
     private var isSubmittingDose = false
     private var loadedSlots: List<DoseTimelineSlot> = emptyList()
+    private var olderPageJob: Job? = null
+    private var newerPageJob: Job? = null
+    private var windowGeneration: Long = 0L
+    private var olderLoadFailed = false
+    private var newerLoadFailed = false
 
     init {
         viewModelScope.launch {
@@ -147,7 +161,7 @@ class HomeViewModel(
                 medicationRepository.observeActiveMedications(),
                 medicationRepository.observeTimelineChanges(),
                 medicationRepository.observeStreakDays(),
-            ) { list, _, streak -> list to streak }.collect { (list, streak) ->
+            ) { list, _, streak -> list to streak }.collectLatest { (list, streak) ->
                 reloadInitialWindow(list, streak)
             }
         }
@@ -180,7 +194,15 @@ class HomeViewModel(
     }
 
     private suspend fun reloadInitialWindow(list: List<ActiveMedication>, streak: Int) {
+        olderPageJob?.cancel()
+        newerPageJob?.cancel()
+        windowGeneration += 1L
+        val generation = windowGeneration
+        olderLoadFailed = false
+        newerLoadFailed = false
+
         val window = medicationRepository.loadInitialTimelineWindow(pageSize = TIMELINE_PAGE_SIZE)
+        if (generation != windowGeneration) return
         loadedSlots = window.slots
         val cards = buildCardsFromSlots(loadedSlots)
         val defaultIdx = resolveDefaultCardIndex(cards)
@@ -202,16 +224,19 @@ class HomeViewModel(
 
     private fun loadOlderPage() {
         val stateSnapshot = currentState
-        if (stateSnapshot.isLoadingOlder || !stateSnapshot.hasMoreOlder) return
+        if (stateSnapshot.isLoadingOlder || !stateSnapshot.hasMoreOlder || olderLoadFailed) return
         val oldestMinute = loadedSlots.firstOrNull()?.scheduledEpochMinute ?: return
+        val generation = windowGeneration
 
         updateState { copy(isLoadingOlder = true) }
-        viewModelScope.launch {
+        olderPageJob?.cancel()
+        olderPageJob = viewModelScope.launch {
             try {
                 val olderWindow = medicationRepository.loadOlderTimelinePage(
                     beforeEpochMinute = oldestMinute,
                     limit = TIMELINE_PAGE_SIZE,
                 )
+                if (generation != windowGeneration) return@launch
                 val merged = mergeSlotsChronologically(olderWindow.slots, loadedSlots)
                 loadedSlots = merged
                 val cards = buildCardsFromSlots(merged)
@@ -229,23 +254,29 @@ class HomeViewModel(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Throwable) {
-                updateState { copy(isLoadingOlder = false) }
+                if (generation == windowGeneration) {
+                    olderLoadFailed = true
+                    updateState { copy(isLoadingOlder = false) }
+                }
             }
         }
     }
 
     private fun loadNewerPage() {
         val stateSnapshot = currentState
-        if (stateSnapshot.isLoadingNewer || !stateSnapshot.hasMoreNewer) return
+        if (stateSnapshot.isLoadingNewer || !stateSnapshot.hasMoreNewer || newerLoadFailed) return
         val newestMinute = loadedSlots.lastOrNull()?.scheduledEpochMinute ?: return
+        val generation = windowGeneration
 
         updateState { copy(isLoadingNewer = true) }
-        viewModelScope.launch {
+        newerPageJob?.cancel()
+        newerPageJob = viewModelScope.launch {
             try {
                 val newerWindow = medicationRepository.loadNewerTimelinePage(
                     afterEpochMinute = newestMinute,
                     limit = TIMELINE_PAGE_SIZE,
                 )
+                if (generation != windowGeneration) return@launch
                 val merged = mergeSlotsChronologically(loadedSlots, newerWindow.slots)
                 loadedSlots = merged
                 val cards = buildCardsFromSlots(merged)
@@ -262,7 +293,10 @@ class HomeViewModel(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Throwable) {
-                updateState { copy(isLoadingNewer = false) }
+                if (generation == windowGeneration) {
+                    newerLoadFailed = true
+                    updateState { copy(isLoadingNewer = false) }
+                }
             }
         }
     }
@@ -284,16 +318,12 @@ class HomeViewModel(
                     scheduledEpochMinute = activeCard.scheduledEpochMinute,
                     takenAtEpochMinute = nowMin,
                 )
-                if (outcome.affectedPrescriptionIds.isEmpty()) return@launch
+                if (outcome.takenScheduleCount == 0) return@launch
 
-                if (outcome.shiftedAlarm && outcome.adjustedNextEpochMinute != null) {
-                    outcome.affectedPrescriptionIds.forEach { rxId ->
-                        alarmScheduler.rescheduleNextAlarm(rxId, outcome.adjustedNextEpochMinute!!)
-                    }
+                outcome.shiftedAlarms.forEach { (rxId, adjustedMinute) ->
+                    alarmScheduler.rescheduleNextAlarm(rxId, adjustedMinute)
                 }
-                val newStreak = medicationRepository.incrementStreakDays()
-                val meds = medicationRepository.getActiveMedications()
-                reloadInitialWindow(meds, newStreak)
+                medicationRepository.incrementStreakDays()
                 updateState {
                     copy(
                         lastShiftNotice = if (outcome.shiftedAlarm) {
@@ -340,7 +370,10 @@ class HomeViewModel(
                 idx == firstPendingIndex -> DoseCardStatus.ACTIVE
                 else -> DoseCardStatus.UPCOMING
             }
-            val primarySchedule = slot.schedules.first()
+            val pendingSchedules = slot.schedules.filter { it.status == DoseScheduleStatus.PENDING }
+            val visibleSchedules = if (pendingSchedules.isNotEmpty()) pendingSchedules else slot.schedules
+            val primarySchedule = visibleSchedules.first()
+            val distinctRxCount = visibleSchedules.map { it.prescriptionId }.distinct().size
             val totalDoses = primarySchedule.totalDoses.coerceAtLeast(1)
             val remainingAtSlot = if (slot.isAllTaken) {
                 0
@@ -370,10 +403,26 @@ class HomeViewModel(
                 DoseCardStatus.PAST -> {
                     val takenMin = slot.latestTakenAtEpochMinute ?: slot.scheduledEpochMinute
                     val takenLabel = DoseScheduleCalculator.formatTakenTimeLabel(takenMin, nowMin, localHm)
-                    "$takenLabel · ${primarySchedule.doseNumber}/${totalDoses}포"
+                    if (distinctRxCount > 1) {
+                        "$takenLabel · 총 ${slot.drugs.size}종"
+                    } else {
+                        "$takenLabel · ${primarySchedule.doseNumber}/${totalDoses}포"
+                    }
                 }
-                DoseCardStatus.ACTIVE -> "$slotTimeLabel · $mealRelation · 남은 약 ${remainingAtSlot}포 / ${totalDoses}포"
-                DoseCardStatus.UPCOMING -> "$slotTimeLabel · $mealRelation · ${primarySchedule.doseNumber}/${totalDoses}포"
+                DoseCardStatus.ACTIVE -> {
+                    if (distinctRxCount > 1) {
+                        "$slotTimeLabel · $mealRelation · 총 ${slot.drugs.size}종"
+                    } else {
+                        "$slotTimeLabel · $mealRelation · 남은 약 ${remainingAtSlot}포 / ${totalDoses}포"
+                    }
+                }
+                DoseCardStatus.UPCOMING -> {
+                    if (distinctRxCount > 1) {
+                        "$slotTimeLabel · $mealRelation · 총 ${slot.drugs.size}종"
+                    } else {
+                        "$slotTimeLabel · $mealRelation · ${primarySchedule.doseNumber}/${totalDoses}포"
+                    }
+                }
             }
 
             val ctaLabel = when (status) {
@@ -720,38 +769,61 @@ private fun DoseCardsPager(
         }
     }
 
+    val currentHasMoreOlder by rememberUpdatedState(hasMoreOlder)
+    val currentHasMoreNewer by rememberUpdatedState(hasMoreNewer)
+    val currentIsLoadingOlder by rememberUpdatedState(isLoadingOlder)
+    val currentIsLoadingNewer by rememberUpdatedState(isLoadingNewer)
+    val currentOnLoadOlder by rememberUpdatedState(onLoadOlder)
+    val currentOnLoadNewer by rememberUpdatedState(onLoadNewer)
+
     // Bidirectional 20-card prefetch when nearing either end of the loaded window
-    LaunchedEffect(
-        pagerState.currentPage,
-        cards.size,
-        hasMoreOlder,
-        hasMoreNewer,
-        isLoadingOlder,
-        isLoadingNewer,
-    ) {
-        if (cards.isEmpty()) return@LaunchedEffect
-        if (hasMoreOlder && !isLoadingOlder && pagerState.currentPage <= TIMELINE_PREFETCH_THRESHOLD) {
-            onLoadOlder()
-        }
-        if (hasMoreNewer && !isLoadingNewer && pagerState.currentPage >= cards.lastIndex - TIMELINE_PREFETCH_THRESHOLD) {
-            onLoadNewer()
-        }
+    LaunchedEffect(pagerState, focusTargetCardId) {
+        snapshotFlow { pagerState.currentPage to pagerState.pageCount }
+            .distinctUntilChanged()
+            .collect { (page, count) ->
+                if (count == 0) return@collect
+                if (currentHasMoreOlder && !currentIsLoadingOlder && page <= TIMELINE_PREFETCH_THRESHOLD) {
+                    currentOnLoadOlder()
+                }
+                if (currentHasMoreNewer && !currentIsLoadingNewer && page >= count - 1 - TIMELINE_PREFETCH_THRESHOLD) {
+                    currentOnLoadNewer()
+                }
+            }
     }
 
-    HorizontalPager(
-        state = pagerState,
-        contentPadding = PaddingValues(horizontal = 24.dp),
-        pageSpacing = 12.dp,
-        key = { index -> cards.getOrNull(index)?.id ?: "idx-$index" },
+    Column(
         modifier = Modifier.fillMaxWidth(),
-    ) { page ->
-        val card = cards.getOrNull(page) ?: return@HorizontalPager
-        DoseSchedulePagerCard(
-            card = card,
-            shiftNotice = if (card.status == DoseCardStatus.ACTIVE) shiftNotice else null,
-            onTakeClick = { onTakeCard(card.id) },
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        HorizontalPager(
+            state = pagerState,
+            contentPadding = PaddingValues(horizontal = 24.dp),
+            pageSpacing = 12.dp,
+            verticalAlignment = Alignment.Top,
+            key = { index -> cards.getOrNull(index)?.id ?: "idx-$index" },
             modifier = Modifier.fillMaxWidth(),
-        )
+        ) { page ->
+            val card = cards.getOrNull(page) ?: return@HorizontalPager
+            DoseSchedulePagerCard(
+                card = card,
+                shiftNotice = if (card.status == DoseCardStatus.ACTIVE) shiftNotice else null,
+                onTakeClick = { onTakeCard(card.id) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        if (isLoadingOlder || isLoadingNewer) {
+            Text(
+                text = if (isLoadingOlder) "이전 복약 기록 불러오는 중..." else "다음 복약 일정 불러오는 중...",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = YakColors.TextSecondary,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
     }
 }
 
@@ -825,7 +897,7 @@ private fun DoseSchedulePagerCard(
                         drugName = drug.name,
                         tint = iconTint,
                         containerColor = iconBoxBg,
-                        modifier = Modifier.size(40.dp),
+                        modifier = Modifier.size(48.dp),
                         cornerRadius = 10.dp,
                     )
                     Text(

@@ -237,4 +237,98 @@ class HomeViewModelTest {
         assertEquals(0, vm.state.value.doseCards.size)
         assertEquals(0, vm.state.value.defaultCardIndex)
     }
+
+    @Test
+    fun completedMedicationWithOverTwentySlotsLoadsInitialTwentyAndPagesOlder() = runTest(dispatcher) {
+        val medRepo = FakeMedicationRepository(streak = 10)
+        val alarms25 = (0 until 25).map { idx -> 50_000L + idx * 360L }
+        medRepo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = "rx-done-25",
+                    prescriptionId = "rx-done-25",
+                    drug = DrugSummary("1", "완료감기약", "C1", "성분1", "감기", "완화"),
+                    remainingDoses = 0,
+                    totalDoses = 25,
+                    dailyCount = 3,
+                    nextAlarmEpochMinute = alarms25.last(),
+                ),
+            ),
+            alarmEpochMinutes = alarms25,
+        )
+
+        val vm = HomeViewModel(
+            medicationRepository = medRepo,
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(epochMinutes = alarms25.last() + 60L, hour = 19, minute = 30),
+        )
+        advanceUntilIdle()
+
+        assertEquals(20, vm.state.value.doseCards.size)
+        assertTrue(vm.state.value.hasMoreOlder)
+        assertFalse(vm.state.value.hasMoreNewer)
+        assertEquals(19, vm.state.value.defaultCardIndex)
+        val focusId = vm.state.value.focusTargetCardId
+
+        vm.onIntent(HomeIntent.LoadOlderPage)
+        advanceUntilIdle()
+
+        assertEquals(25, vm.state.value.doseCards.size)
+        assertFalse(vm.state.value.hasMoreOlder)
+        assertEquals(focusId, vm.state.value.focusTargetCardId)
+    }
+
+    @Test
+    fun multiPrescriptionSlotReschedulesOnlyShiftedPrescription() = runTest(dispatcher) {
+        val medRepo = FakeMedicationRepository(streak = 2)
+        val alarmScheduler = FakeAlarmScheduler()
+        val slot1 = 12 * 60L + 30L
+        val slot2Close = 18 * 60L + 30L // 3.5h after 15:00 -> shifts for 3x/day (min 5h)
+        val slot2Far = 24 * 60L + 12 * 60L + 30L // 21.5h after 15:00 -> NOT shifted for 1x/day (min 18h)
+
+        medRepo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = "rx-shift-0",
+                    prescriptionId = "rx-shift",
+                    drug = DrugSummary("1", "감기약", "C1", "성분1", "감기", "완화"),
+                    remainingDoses = 2,
+                    totalDoses = 2,
+                    dailyCount = 3,
+                    nextAlarmEpochMinute = slot1,
+                ),
+            ),
+            alarmEpochMinutes = listOf(slot1, slot2Close),
+        )
+        medRepo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = "rx-keep-0",
+                    prescriptionId = "rx-keep",
+                    drug = DrugSummary("2", "비타민D", "C2", "비타민D", "영양제", "보조"),
+                    remainingDoses = 2,
+                    totalDoses = 2,
+                    dailyCount = 1,
+                    nextAlarmEpochMinute = slot1,
+                ),
+            ),
+            alarmEpochMinutes = listOf(slot1, slot2Far),
+        )
+
+        // Taken late at 15:00
+        val vm = HomeViewModel(
+            medicationRepository = medRepo,
+            alarmScheduler = alarmScheduler,
+            clockProvider = FakeClockProvider(epochMinutes = 15 * 60L, hour = 15, minute = 0),
+        )
+        advanceUntilIdle()
+
+        assertTrue(vm.state.value.doseCards[0].subtitle.contains("총 2종"))
+
+        vm.onIntent(HomeIntent.TakeDoseCard("slot-$slot1"))
+        advanceUntilIdle()
+
+        // Only rx-shift should be rescheduled to 20:00; rx-keep stays untouched!
+        assertEquals(listOf("rx-shift" to 20 * 60L), alarmScheduler.rescheduledAlarms)
+    }
 }
