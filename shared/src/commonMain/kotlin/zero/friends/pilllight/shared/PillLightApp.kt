@@ -3,15 +3,29 @@ package zero.friends.pilllight.shared
 import androidx.compose.animation.Crossfade
 import androidx.compose.material.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.ImageLoader
 import coil3.compose.setSingletonImageLoaderFactory
 import coil3.request.crossfade
+import kotlin.time.TimeSource
 import zero.friends.pilllight.core.designsystem.YakSplashScreen
+import zero.friends.pilllight.feature.camera.CameraEffect
+import zero.friends.pilllight.feature.camera.CameraIntent
+import zero.friends.pilllight.feature.camera.CameraScreen
+import zero.friends.pilllight.feature.camera.CameraViewModel
+import zero.friends.pilllight.feature.durresult.DurResultEffect
+import zero.friends.pilllight.feature.durresult.DurResultIntent
+import zero.friends.pilllight.feature.durresult.DurResultScreen
+import zero.friends.pilllight.feature.durresult.DurResultViewModel
+import zero.friends.pilllight.feature.home.HomeEffect
 import zero.friends.pilllight.feature.home.HomeScreen
 import zero.friends.pilllight.feature.home.HomeViewModel
 import zero.friends.pilllight.feature.onboarding.AppSettingsTarget
@@ -19,13 +33,23 @@ import zero.friends.pilllight.feature.onboarding.OnboardingEffect
 import zero.friends.pilllight.feature.onboarding.OnboardingIntent
 import zero.friends.pilllight.feature.onboarding.OnboardingScreen
 import zero.friends.pilllight.feature.onboarding.OnboardingViewModel
+import zero.friends.pilllight.shared.bridge.AnalyticsRegistry
 import zero.friends.pilllight.shared.bridge.BannerAdSlotRegistry
+import zero.friends.pilllight.shared.bridge.CameraPreviewRegistry
 import zero.friends.pilllight.shared.di.AppComponent
 
-private enum class AppRootRoute {
-    SPLASH,
-    ONBOARDING,
+private enum class AppRootRoute(val analyticsName: String) {
+    SPLASH("splash"),
+    ONBOARDING("onboarding"),
+    HOME("home"),
+    CAMERA("camera"),
+    DUR_RESULT("dur_result"),
+}
+
+private enum class MainSubRoute {
     HOME,
+    CAMERA,
+    DUR_RESULT,
 }
 
 @Composable
@@ -36,6 +60,7 @@ fun PillLightApp(
     permissionResultSeq: Int = 0,
     onRequestPermissions: (() -> Unit)? = null,
     onOpenAppSettings: ((openNotificationSettings: Boolean) -> Unit)? = null,
+    backHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit = { _, _ -> },
 ) {
     setSingletonImageLoaderFactory { context ->
         ImageLoader.Builder(context)
@@ -47,6 +72,7 @@ fun PillLightApp(
     val onboardingState by onboardingVm.state.collectAsState()
     val currentOnRequestPermissions by rememberUpdatedState(onRequestPermissions)
     val currentOnOpenAppSettings by rememberUpdatedState(onOpenAppSettings)
+    var mainSubRoute by remember { mutableStateOf(MainSubRoute.HOME) }
 
     LaunchedEffect(initialCameraGranted, initialNotificationGranted) {
         onboardingVm.onIntent(
@@ -59,6 +85,13 @@ fun PillLightApp(
 
     LaunchedEffect(permissionResultSeq) {
         if (permissionResultSeq > 0) {
+            AnalyticsRegistry.current().logEvent(
+                name = "permission_result",
+                params = mapOf(
+                    "camera_granted" to initialCameraGranted,
+                    "notification_granted" to initialNotificationGranted,
+                ),
+            )
             onboardingVm.onIntent(
                 OnboardingIntent.OnPermissionsResult(
                     cameraGranted = initialCameraGranted,
@@ -86,6 +119,10 @@ fun PillLightApp(
                 }
 
                 is OnboardingEffect.OpenAppSettings -> {
+                    AnalyticsRegistry.current().logEvent(
+                        name = "permission_settings_opened",
+                        params = mapOf("target" to eff.target.name.lowercase()),
+                    )
                     currentOnOpenAppSettings?.invoke(
                         eff.target == AppSettingsTarget.NOTIFICATION_SETTINGS,
                     )
@@ -101,8 +138,30 @@ fun PillLightApp(
     // Single source of truth: live OS permission state or explicit Skip intent
     val currentRoute = when {
         !onboardingState.splashCompleted -> AppRootRoute.SPLASH
-        onboardingState.allRequiredGranted || onboardingState.skippedPermissions -> AppRootRoute.HOME
-        else -> AppRootRoute.ONBOARDING
+        !(onboardingState.allRequiredGranted || onboardingState.skippedPermissions) -> AppRootRoute.ONBOARDING
+        else -> when (mainSubRoute) {
+            MainSubRoute.HOME -> AppRootRoute.HOME
+            MainSubRoute.CAMERA -> AppRootRoute.CAMERA
+            MainSubRoute.DUR_RESULT -> AppRootRoute.DUR_RESULT
+        }
+    }
+
+    // Track screen views, Crashlytics last_screen breadcrumb, and monotonic dwell duration
+    DisposableEffect(currentRoute) {
+        val tracker = AnalyticsRegistry.current()
+        val enteredAt = TimeSource.Monotonic.markNow()
+        tracker.logScreenView(currentRoute.analyticsName)
+        tracker.logBreadcrumb("enter:${currentRoute.analyticsName}")
+        onDispose {
+            val dwellSeconds = enteredAt.elapsedNow().inWholeSeconds
+            if (dwellSeconds >= 1L) {
+                tracker.logScreenDwell(currentRoute.analyticsName, dwellSeconds)
+            }
+        }
+    }
+
+    backHandler(currentRoute == AppRootRoute.CAMERA || currentRoute == AppRootRoute.DUR_RESULT) {
+        mainSubRoute = MainSubRoute.HOME
     }
 
     MaterialTheme {
@@ -117,18 +176,184 @@ fun PillLightApp(
                 AppRootRoute.ONBOARDING -> {
                     OnboardingScreen(
                         state = onboardingState,
-                        onIntent = onboardingVm::onIntent,
+                        onIntent = { intent ->
+                            when (intent) {
+                                OnboardingIntent.ClickAllowAll ->
+                                    AnalyticsRegistry.current().logEvent("permission_allow_tapped")
+
+                                OnboardingIntent.ClickSkip ->
+                                    AnalyticsRegistry.current().logEvent("permission_skipped")
+
+                                else -> Unit
+                            }
+                            onboardingVm.onIntent(intent)
+                        },
                     )
                 }
 
                 AppRootRoute.HOME -> {
                     val homeVm: HomeViewModel = viewModel { appComponent.homeViewModelFactory() }
                     val homeState by homeVm.state.collectAsState()
+                    LaunchedEffect(homeVm) {
+                        homeVm.effect.collect { eff ->
+                            when (eff) {
+                                HomeEffect.NavigateToCamera -> {
+                                    AnalyticsRegistry.current().logEvent("home_open_camera")
+                                    mainSubRoute = MainSubRoute.CAMERA
+                                }
+
+                                is HomeEffect.ShowDoseTakenFeedback -> {
+                                    AnalyticsRegistry.current().logEvent(
+                                        name = "home_dose_taken",
+                                        params = mapOf("shifted_alarm" to eff.shiftedAlarm),
+                                    )
+                                }
+
+                                HomeEffect.NavigateToQuickAdd -> {
+                                    AnalyticsRegistry.current().logEvent("home_quick_add_tapped")
+                                }
+
+                                HomeEffect.NavigateToSettings -> {
+                                    AnalyticsRegistry.current().logEvent("home_settings_tapped")
+                                }
+                            }
+                        }
+                    }
                     HomeScreen(
                         state = homeState,
                         onIntent = homeVm::onIntent,
                         bannerSlot = { adModifier ->
                             BannerAdSlotRegistry.current().HomeBannerSlot(adModifier)
+                        },
+                    )
+                }
+
+                AppRootRoute.CAMERA -> {
+                    val cameraVm: CameraViewModel = viewModel { appComponent.cameraViewModelFactory() }
+                    val cameraState by cameraVm.state.collectAsState()
+                    val cameraProvider = CameraPreviewRegistry.current()
+                    val launchGallery = cameraProvider.rememberGalleryLauncher(
+                        onPicked = { bytes ->
+                            AnalyticsRegistry.current().logEvent("camera_gallery_picked")
+                            cameraVm.onIntent(CameraIntent.OnGalleryImagePicked(bytes))
+                        },
+                        onError = { msg ->
+                            AnalyticsRegistry.current().recordNonFatal("camera_gallery", msg)
+                            cameraVm.onIntent(CameraIntent.OnCaptureError(msg))
+                        },
+                    )
+
+                    LaunchedEffect(initialCameraGranted) {
+                        cameraVm.onIntent(CameraIntent.SyncCameraPermission(initialCameraGranted))
+                    }
+
+                    LaunchedEffect(cameraVm) {
+                        cameraVm.effect.collect { eff ->
+                            when (eff) {
+                                CameraEffect.NavigateBack -> {
+                                    AnalyticsRegistry.current().logEvent("camera_closed")
+                                    mainSubRoute = MainSubRoute.HOME
+                                }
+
+                                is CameraEffect.NavigateToDurResult -> {
+                                    AnalyticsRegistry.current().logEvent("camera_capture_success")
+                                    mainSubRoute = MainSubRoute.DUR_RESULT
+                                }
+
+                                CameraEffect.LaunchGalleryPicker -> {
+                                    AnalyticsRegistry.current().logEvent("camera_gallery_opened")
+                                    launchGallery()
+                                }
+
+                                CameraEffect.RequestCameraPermission -> {
+                                    AnalyticsRegistry.current().logEvent("camera_permission_requested")
+                                    currentOnRequestPermissions?.invoke()
+                                }
+                            }
+                        }
+                    }
+
+                    CameraScreen(
+                        state = cameraState,
+                        onIntent = { intent ->
+                            if (intent == CameraIntent.ToggleFlash && cameraState.cameraPermissionGranted) {
+                                AnalyticsRegistry.current().logEvent(
+                                    name = "camera_flash_toggled",
+                                    params = mapOf("enabled" to !cameraState.flashEnabled),
+                                )
+                            }
+                            cameraVm.onIntent(intent)
+                        },
+                        previewSlot = { flashEnabled, captureTrigger, onCaptured, onError, previewModifier ->
+                            cameraProvider.CameraPreview(
+                                flashEnabled = flashEnabled,
+                                captureTrigger = captureTrigger,
+                                onCaptured = onCaptured,
+                                onError = { msg ->
+                                    AnalyticsRegistry.current().recordNonFatal("camera_capture", msg)
+                                    onError(msg)
+                                },
+                                modifier = previewModifier,
+                            )
+                        },
+                    )
+                }
+
+                AppRootRoute.DUR_RESULT -> {
+                    val durVm: DurResultViewModel = viewModel { appComponent.durResultViewModelFactory() }
+                    val durState by durVm.state.collectAsState()
+                    var seenSpinningInCurrentEntry by remember(durVm) { mutableStateOf(false) }
+                    var loggedResultShown by remember(durVm) { mutableStateOf(false) }
+
+                    LaunchedEffect(durVm) {
+                        seenSpinningInCurrentEntry = false
+                        loggedResultShown = false
+                        durVm.onIntent(DurResultIntent.StartAnalysis)
+                    }
+
+                    LaunchedEffect(durState.isRouletteSpinning, durState.prescription) {
+                        if (durState.isRouletteSpinning) {
+                            seenSpinningInCurrentEntry = true
+                            return@LaunchedEffect
+                        }
+                        val prescription = durState.prescription
+                        if (seenSpinningInCurrentEntry && !loggedResultShown && prescription != null) {
+                            loggedResultShown = true
+                            AnalyticsRegistry.current().logEvent(
+                                name = "dur_result_shown",
+                                params = mapOf(
+                                    "signal" to durState.durResult.overallSignal.name.lowercase(),
+                                    "drug_count" to prescription.drugs.size,
+                                    "conflict_count" to durState.durResult.alerts.size,
+                                ),
+                            )
+                        }
+                    }
+
+                    LaunchedEffect(durVm) {
+                        durVm.effect.collect { eff ->
+                            when (eff) {
+                                is DurResultEffect.AlarmsRegistered -> {
+                                    AnalyticsRegistry.current().logEvent(
+                                        name = "dur_alarms_registered",
+                                        params = mapOf("total_doses" to eff.totalDoses),
+                                    )
+                                    mainSubRoute = MainSubRoute.HOME
+                                }
+                            }
+                        }
+                    }
+
+                    DurResultScreen(
+                        state = durState,
+                        onIntent = { intent ->
+                            if (intent is DurResultIntent.SelectFirstDoseSlot) {
+                                AnalyticsRegistry.current().logEvent(
+                                    name = "dur_first_dose_slot_selected",
+                                    params = mapOf("slot" to intent.slot.name.lowercase()),
+                                )
+                            }
+                            durVm.onIntent(intent)
                         },
                     )
                 }

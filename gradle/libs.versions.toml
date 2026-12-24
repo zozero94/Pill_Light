@@ -19,6 +19,7 @@ androidxActivity = "1.13.0"
 androidxMaterial = "1.14.0"
 androidxLifecycle = "2.11.0"
 androidxRoom = "2.8.4"
+androidxCamera = "1.6.0"
 
 # Compose
 compose = "1.11.4"
@@ -29,9 +30,7 @@ coroutines = "1.11.0"
 kotlinxSerialization = "1.11.0"
 
 # Firebase
-firebase = "34.16.0"
-firebaseAnalytics = "23.2.0"
-firebaseCrashlytics = "19.4.4"
+firebase = "34.14.0"
 
 # UI & Motion
 compottie = "2.2.4"
@@ -49,6 +48,11 @@ androidx-activity-compose = { module = "androidx.activity:activity-compose", ver
 androidx-material = { module = "com.google.android.material:material", version.ref = "androidxMaterial" }
 androidx-lifecycle-viewmodel-kmp = { module = "androidx.lifecycle:lifecycle-viewmodel", version.ref = "androidxLifecycle" }
 androidx-lifecycle-viewmodel-compose = { module = "androidx.lifecycle:lifecycle-viewmodel-compose", version.ref = "androidxLifecycle" }
+
+androidx-camera-core = { module = "androidx.camera:camera-core", version.ref = "androidxCamera" }
+androidx-camera-camera2 = { module = "androidx.camera:camera-camera2", version.ref = "androidxCamera" }
+androidx-camera-lifecycle = { module = "androidx.camera:camera-lifecycle", version.ref = "androidxCamera" }
+androidx-camera-compose = { module = "androidx.camera:camera-compose", version.ref = "androidxCamera" }
 
 androidx-room-runtime = { module = "androidx.room:room-runtime", version.ref = "androidxRoom" }
 androidx-room-compiler = { module = "androidx.room:room-compiler", version.ref = "androidxRoom" }
@@ -70,6 +74,9 @@ kotlin-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-te
 kotlin-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "kotlinxSerialization" }
 
 compottie = { module = "io.github.alexzhirkevich:compottie", version.ref = "compottie" }
+firebase-bom = { module = "com.google.firebase:firebase-bom", version.ref = "firebase" }
+firebase-analytics = { module = "com.google.firebase:firebase-analytics" }
+firebase-crashlytics = { module = "com.google.firebase:firebase-crashlytics" }
 ads-mobile-sdk = { module = "com.google.android.libraries.ads.mobile.sdk:ads-mobile-sdk", version.ref = "adsMobileSdk" }
 coil-compose = { module = "io.coil-kt.coil3:coil-compose", version.ref = "coil" }
 coil-network-ktor3 = { module = "io.coil-kt.coil3:coil-network-ktor3", version.ref = "coil" }
