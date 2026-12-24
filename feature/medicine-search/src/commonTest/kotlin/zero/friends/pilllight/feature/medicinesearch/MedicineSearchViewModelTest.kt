@@ -86,4 +86,26 @@ class MedicineSearchViewModelTest {
         assertTrue(alarmScheduler.syncedUnifiedSlots.isEmpty())
         assertEquals(MedicineSearchEffect.DrugAdded("타이레놀정 500mg"), vm.effect.first())
     }
+
+    @Test
+    fun addDrugAssignsTargetFolderWhenOpenedFromFolderTab() = runTest(dispatcher) {
+        val medRepo = FakeMedicationRepository()
+        val vm = MedicineSearchViewModel(
+            searchDrugsUseCase = SearchDrugsByChoseongUseCase(FakeDrugCatalogRepository()),
+            medicationRepository = medRepo,
+            clockProvider = FakeClockProvider(epochMinutes = 12 * 60L, hour = 12, minute = 0),
+            alarmScheduler = FakeAlarmScheduler(),
+        )
+        advanceUntilIdle()
+
+        val vitaminC = DrugSummary("HTFS_100", "고려은단 비타민C 1000", "HTFS_100", "고려은단", "영양제", "항산화")
+        vm.onIntent(MedicineSearchIntent.SetTargetFolder("folder-vit"))
+        vm.onIntent(MedicineSearchIntent.SelectAlarmMode(true))
+        vm.onIntent(MedicineSearchIntent.AddDrug(vitaminC))
+        advanceUntilIdle()
+
+        val saved = medRepo.getActiveMedications().single()
+        assertEquals("folder-vit", saved.folderId)
+        assertEquals(MedicineSearchEffect.DrugAdded("고려은단 비타민C 1000"), vm.effect.first())
+    }
 }

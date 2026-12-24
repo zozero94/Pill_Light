@@ -290,4 +290,24 @@ class MyBagsViewModelTest {
         assertEquals(1, alarmScheduler.syncedUnifiedSlots.size)
         assertTrue(alarmScheduler.syncedUnifiedSlots.last().isEmpty())
     }
+
+    @Test
+    fun openQuickAddPassesSelectedFolderIdAndNullOnAllTab() = runTest(dispatcher) {
+        val medRepo = FakeMedicationRepository()
+        val folder = medRepo.createFolder(name = "영양제", assignCardGroupIds = emptyList(), nowEpochMinute = 100L)
+        val vm = MyBagsViewModel(
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            clockProvider = FakeClockProvider(),
+            durDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+
+        vm.onIntent(MyBagsIntent.OpenQuickAdd)
+        assertEquals(MyBagsEffect.NavigateToQuickAdd(targetFolderId = null), vm.effect.first())
+
+        vm.onIntent(MyBagsIntent.SelectFilter(BagFilterTab.Folder(folder.id, folder.name)))
+        vm.onIntent(MyBagsIntent.OpenQuickAdd)
+        assertEquals(MyBagsEffect.NavigateToQuickAdd(targetFolderId = folder.id), vm.effect.first())
+    }
 }

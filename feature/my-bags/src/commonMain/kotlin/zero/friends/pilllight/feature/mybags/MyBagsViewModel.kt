@@ -290,7 +290,10 @@ class MyBagsViewModel(
 
             MyBagsIntent.NavigateHome -> sendEffect(MyBagsEffect.NavigateToHome)
             MyBagsIntent.OpenCamera -> sendEffect(MyBagsEffect.NavigateToCamera)
-            MyBagsIntent.OpenQuickAdd -> sendEffect(MyBagsEffect.NavigateToQuickAdd)
+            MyBagsIntent.OpenQuickAdd -> {
+                val selectedFolderId = (currentState.selectedFilter as? BagFilterTab.Folder)?.folderId
+                sendEffect(MyBagsEffect.NavigateToQuickAdd(targetFolderId = selectedFolderId))
+            }
             MyBagsIntent.OpenSettings -> sendEffect(MyBagsEffect.NavigateToSettings)
         }
     }

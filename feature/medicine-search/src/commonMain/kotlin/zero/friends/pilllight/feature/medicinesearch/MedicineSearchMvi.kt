@@ -34,6 +34,7 @@ import androidx.lifecycle.viewModelScope
 import kotlin.concurrent.Volatile
 import kotlin.random.Random
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import zero.friends.pilllight.core.designsystem.YakCloseIconButton
 import zero.friends.pilllight.core.designsystem.YakColors
@@ -53,9 +54,12 @@ data class MedicineSearchUiState(
     val query: String = "",
     val results: List<DrugSummary> = emptyList(),
     val alarmEnabled: Boolean = true,
+    val targetFolderId: String? = null,
+    val isSearching: Boolean = false,
 ) : UiState
 
 sealed interface MedicineSearchIntent : UiIntent {
+    data class SetTargetFolder(val folderId: String?) : MedicineSearchIntent
     data class QueryChanged(val query: String) : MedicineSearchIntent
     data class SelectAlarmMode(val enabled: Boolean) : MedicineSearchIntent
     data class AddDrug(val drug: DrugSummary) : MedicineSearchIntent
@@ -82,12 +86,20 @@ class MedicineSearchViewModel(
 
     override fun onIntent(intent: MedicineSearchIntent) {
         when (intent) {
+            is MedicineSearchIntent.SetTargetFolder -> {
+                updateState { copy(targetFolderId = intent.folderId) }
+            }
+
             is MedicineSearchIntent.QueryChanged -> {
-                updateState { copy(query = intent.query) }
+                val query = intent.query
+                updateState { copy(query = query, isSearching = query.trim().length >= 2) }
                 searchJob?.cancel()
                 searchJob = viewModelScope.launch {
-                    val matched = searchDrugsUseCase(intent.query)
-                    updateState { copy(results = matched) }
+                    if (query.trim().length >= 2) {
+                        delay(SEARCH_DEBOUNCE_MS)
+                    }
+                    val matched = searchDrugsUseCase(query)
+                    updateState { copy(results = matched, isSearching = false) }
                 }
             }
 
@@ -97,6 +109,7 @@ class MedicineSearchViewModel(
 
             is MedicineSearchIntent.AddDrug -> {
                 val useAlarm = currentState.alarmEnabled
+                val folderId = currentState.targetFolderId
                 viewModelScope.launch {
                     val seq = ++processAddSeq
                     val suffix = Random.nextInt(1000, 10000)
@@ -125,6 +138,7 @@ class MedicineSearchViewModel(
                                         intent.drug.name
                                     },
                                     alarmEnabled = true,
+                                    folderId = folderId,
                                 ),
                             ),
                             alarmEpochMinutes = alarms,
@@ -146,6 +160,7 @@ class MedicineSearchViewModel(
                                 mealRelation = "필요시 복용",
                                 bagTitle = "${intent.drug.efficacyGroup.ifBlank { "상비" }} 상비약",
                                 alarmEnabled = false,
+                                folderId = folderId,
                             ),
                         )
                     }
@@ -158,6 +173,8 @@ class MedicineSearchViewModel(
     }
 
     private companion object {
+        const val SEARCH_DEBOUNCE_MS = 250L
+
         @Volatile
         var processAddSeq: Long = 0L
     }
@@ -283,8 +300,24 @@ fun MedicineSearchScreen(
                 .testTag(YakTestTags.SEARCH_INPUT),
         )
 
+        if (state.isSearching) {
+            Text(
+                text = "식약처 의약품·건강기능식품 검색 중...",
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = YakColors.TextSecondary,
+            )
+        }
+
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            state.results.take(5).forEach { drug ->
+            if (!state.isSearching && state.results.isEmpty() && state.query.trim().length >= 2) {
+                Text(
+                    text = "일치하는 의약품·영양제를 찾지 못했어요. 제품명 2글자 이상으로 다시 검색해 보세요.",
+                    fontSize = 13.sp,
+                    color = YakColors.TextMuted,
+                )
+            }
+            state.results.take(20).forEach { drug ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

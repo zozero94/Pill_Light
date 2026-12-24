@@ -105,8 +105,8 @@ fun resolveMyBagDragTarget(
         if (target.cardGroupId == draggedCardGroupId) continue
         val overlapPx = (minOf(dragBottomPx, target.bottomPx) - maxOf(dragTopPx, target.topPx)).coerceAtLeast(0f)
         val overlapRatio = overlapPx / target.heightPx
-        val innerTop = target.topPx + target.heightPx * 0.18f
-        val innerBottom = target.bottomPx - target.heightPx * 0.18f
+        val innerTop = target.topPx + target.heightPx * 0.25f
+        val innerBottom = target.bottomPx - target.heightPx * 0.25f
         if (overlapRatio >= (1f / 3f) && dragCenterY in innerTop..innerBottom) {
             if (bestMergeTarget == null || overlapRatio > bestMergeTarget.overlapRatio) {
                 bestMergeTarget = DragDropTarget.Merge(
@@ -214,7 +214,7 @@ sealed interface MyBagsIntent : UiIntent {
 sealed interface MyBagsEffect : UiEffect {
     data object NavigateToHome : MyBagsEffect
     data object NavigateToCamera : MyBagsEffect
-    data object NavigateToQuickAdd : MyBagsEffect
+    data class NavigateToQuickAdd(val targetFolderId: String? = null) : MyBagsEffect
     data object NavigateToSettings : MyBagsEffect
     data class ShowToast(val message: String) : MyBagsEffect
 }

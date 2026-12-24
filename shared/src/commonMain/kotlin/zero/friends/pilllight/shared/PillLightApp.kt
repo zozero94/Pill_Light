@@ -41,6 +41,7 @@ import zero.friends.pilllight.feature.home.HomeEffect
 import zero.friends.pilllight.feature.home.HomeScreen
 import zero.friends.pilllight.feature.home.HomeViewModel
 import zero.friends.pilllight.feature.medicinesearch.MedicineSearchEffect
+import zero.friends.pilllight.feature.medicinesearch.MedicineSearchIntent
 import zero.friends.pilllight.feature.medicinesearch.MedicineSearchScreen
 import zero.friends.pilllight.feature.medicinesearch.MedicineSearchViewModel
 import zero.friends.pilllight.feature.mybags.MyBagsEffect
@@ -100,6 +101,7 @@ fun PillLightApp(
     var scanSessionId by rememberSaveable { mutableIntStateOf(0) }
     var showQuickAddModal by rememberSaveable { mutableStateOf(false) }
     var quickAddSessionId by rememberSaveable { mutableIntStateOf(0) }
+    var quickAddTargetFolderId by rememberSaveable { mutableStateOf<String?>(null) }
     var awaitingCameraPermissionFromCamera by rememberSaveable { mutableStateOf(false) }
     var cameraPermissionDeniedInCamera by rememberSaveable { mutableStateOf(false) }
 
@@ -266,6 +268,7 @@ fun PillLightApp(
 
                                 HomeEffect.NavigateToQuickAdd -> {
                                     AnalyticsRegistry.current().logEvent("home_quick_add_tapped")
+                                    quickAddTargetFolderId = null
                                     quickAddSessionId += 1
                                     showQuickAddModal = true
                                 }
@@ -322,8 +325,9 @@ fun PillLightApp(
                                     mainSubRouteName = MainSubRoute.CAMERA.name
                                 }
 
-                                MyBagsEffect.NavigateToQuickAdd -> {
+                                is MyBagsEffect.NavigateToQuickAdd -> {
                                     AnalyticsRegistry.current().logEvent("my_bags_quick_add_tapped")
+                                    quickAddTargetFolderId = eff.targetFolderId
                                     quickAddSessionId += 1
                                     showQuickAddModal = true
                                 }
@@ -595,16 +599,24 @@ fun PillLightApp(
                 appComponent.medicineSearchViewModelFactory()
             }
             val searchState by searchVm.state.collectAsState()
-            backHandler(true) { showQuickAddModal = false }
+            LaunchedEffect(searchVm, quickAddTargetFolderId) {
+                searchVm.onIntent(MedicineSearchIntent.SetTargetFolder(quickAddTargetFolderId))
+            }
+            backHandler(true) {
+                quickAddTargetFolderId = null
+                showQuickAddModal = false
+            }
             LaunchedEffect(searchVm) {
                 searchVm.effect.collect { eff ->
                     when (eff) {
                         is MedicineSearchEffect.DrugAdded -> {
                             AnalyticsRegistry.current().logEvent("quick_add_drug_saved")
+                            quickAddTargetFolderId = null
                             showQuickAddModal = false
                         }
 
                         MedicineSearchEffect.Dismiss -> {
+                            quickAddTargetFolderId = null
                             showQuickAddModal = false
                         }
                     }

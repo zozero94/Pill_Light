@@ -662,27 +662,44 @@ private fun ReorderInsertionDivider() {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 2.dp),
+            .zIndex(20f)
+            .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Box(
-            Modifier
-                .weight(1f)
-                .height(2.5.dp)
-                .background(YakColors.SafeGreen, RoundedCornerShape(999.dp)),
-        )
-        Text(
-            text = "여기로 순서 이동",
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold,
-            color = YakColors.OnSafeGreenTint,
+            modifier = Modifier
+                .size(9.dp)
+                .background(YakColors.SafeGreenBright, CircleShape),
         )
         Box(
             Modifier
                 .weight(1f)
-                .height(2.5.dp)
-                .background(YakColors.SafeGreen, RoundedCornerShape(999.dp)),
+                .height(3.dp)
+                .background(YakColors.SafeGreenBright),
+        )
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .background(YakColors.SafeGreen)
+                .padding(horizontal = 10.dp, vertical = 3.dp),
+        ) {
+            Text(
+                text = "여기에 놓기",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+            )
+        }
+        Box(
+            Modifier
+                .weight(1f)
+                .height(3.dp)
+                .background(YakColors.SafeGreenBright),
+        )
+        Box(
+            modifier = Modifier
+                .size(9.dp)
+                .background(YakColors.SafeGreenBright, CircleShape),
         )
     }
 }
