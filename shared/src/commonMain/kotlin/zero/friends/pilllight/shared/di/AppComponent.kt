@@ -59,10 +59,12 @@ abstract class AppComponent(
         medicationRepository: MedicationRepository,
         alarmScheduler: AlarmScheduler,
         clockProvider: ClockProvider,
+        drugCatalogRepository: DrugCatalogRepository,
     ): HomeViewModel = HomeViewModel(
         medicationRepository = medicationRepository,
         alarmScheduler = alarmScheduler,
         clockProvider = clockProvider,
+        drugCatalogRepository = drugCatalogRepository,
     )
 
     @Provides

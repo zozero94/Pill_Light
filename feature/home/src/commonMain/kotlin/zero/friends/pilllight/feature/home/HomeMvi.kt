@@ -80,6 +80,7 @@ import zero.friends.pilllight.core.mvi.UiEffect
 import zero.friends.pilllight.core.mvi.UiIntent
 import zero.friends.pilllight.core.mvi.UiState
 import zero.friends.pilllight.domain.repository.AlarmScheduler
+import zero.friends.pilllight.domain.repository.DrugCatalogRepository
 import zero.friends.pilllight.domain.repository.MedicationRepository
 import zero.friends.pilllight.domain.usecase.DoseScheduleCalculator
 
@@ -149,6 +150,7 @@ class HomeViewModel(
     private val medicationRepository: MedicationRepository,
     private val alarmScheduler: AlarmScheduler,
     private val clockProvider: ClockProvider,
+    private val drugCatalogRepository: DrugCatalogRepository? = null,
 ) : MviViewModel<HomeUiState, HomeIntent, HomeEffect>(HomeUiState()) {
 
     private var isSubmittingDose = false
@@ -158,6 +160,7 @@ class HomeViewModel(
     private var windowGeneration: Long = 0L
     private var olderLoadFailed = false
     private var newerLoadFailed = false
+    private val attemptedImageBackfillIds = HashSet<String>()
 
     init {
         viewModelScope.launch {
@@ -225,6 +228,57 @@ class HomeViewModel(
                 streakDays = streak,
             )
         }
+        scheduleMissingImageBackfill(list)
+    }
+
+    private fun scheduleMissingImageBackfill(medications: List<ActiveMedication>) {
+        val catalog = drugCatalogRepository ?: return
+        val candidates = medications
+            .filter { med ->
+                med.drug.pillImageUrl.isNullOrBlank() &&
+                    !med.drug.isNonPillDosageForm &&
+                    attemptedImageBackfillIds.add(med.id)
+            }
+            .take(6)
+        if (candidates.isEmpty()) return
+
+        viewModelScope.launch {
+            for (med in candidates) {
+                try {
+                    val targetStem = extractPreParenStem(med.drug.name)
+                    if (targetStem.length < 2) continue
+                    val remote = catalog.searchRemoteDrugs(med.drug.name)
+                    val matched = remote.firstOrNull { candidate ->
+                        val url = candidate.pillImageUrl
+                        if (url.isNullOrBlank()) return@firstOrNull false
+                        val candidateStem = extractPreParenStem(candidate.name)
+                        candidateStem.length >= 2 &&
+                            (candidateStem.startsWith(targetStem) || targetStem.startsWith(candidateStem))
+                    } ?: continue
+
+                    medicationRepository.updateMedication(
+                        med.copy(
+                            drug = med.drug.copy(
+                                pillImageUrl = matched.pillImageUrl,
+                                catalogRevision = med.drug.catalogRevision ?: matched.catalogRevision,
+                            ),
+                        ),
+                    )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    // Best-effort thumbnail hydration; never disturb home timeline on network failure
+                }
+            }
+        }
+    }
+
+    private fun extractPreParenStem(name: String): String {
+        val beforeParen = name.substringBefore('(').substringBefore('[')
+        val withoutDosage = beforeParen.replace(BACKFILL_DOSAGE_REGEX, "")
+        val withoutForm = withoutDosage.replace(BACKFILL_FORM_SUFFIX_REGEX, "")
+        val chosen = if (withoutForm.trim().length >= 2) withoutForm else withoutDosage
+        return chosen.replace(BACKFILL_NON_ALNUM_REGEX, "").uppercase()
     }
 
     private fun loadOlderPage() {
@@ -450,6 +504,13 @@ class HomeViewModel(
         }
     }
 }
+
+private val BACKFILL_DOSAGE_REGEX = Regex(
+    "\\d+(\\.\\d+)?\\s*(mg|mcg|g|ml|iu|밀리그램|밀리그람|그램|밀리리터|정|캡슐|포|회)(\\s*/\\s*\\d*(\\.\\d+)?\\s*(mg|mcg|g|ml|iu|밀리그램|밀리그람|그램|밀리리터|정|캡슐|포))?",
+    RegexOption.IGNORE_CASE,
+)
+private val BACKFILL_FORM_SUFFIX_REGEX = Regex("(이알서방정|서방정|장용정|연질캡슐|경질캡슐|캡슐|과립|현탁액|시럽|산|정)$")
+private val BACKFILL_NON_ALNUM_REGEX = Regex("[^가-힣a-zA-Z0-9]")
 
 private val StreakBadgeYellow = Color(0xFFFFE083)
 private val StreakBadgeInk = Color(0xFF231B00)

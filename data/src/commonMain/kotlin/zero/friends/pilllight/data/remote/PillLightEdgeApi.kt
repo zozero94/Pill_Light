@@ -115,6 +115,9 @@ data class EdgeParseDiagnosticsDto(
     val mfdsMatchedCount: Int = 0,
     val unmatchedFallbackCount: Int = 0,
     val mfdsBrandMismatchBlockedCount: Int = 0,
+    val pillImageCount: Int = 0,
+    val nonPillFormCount: Int = 0,
+    val mfdsTimeoutCount: Int = 0,
     val latencyMs: Long = 0L,
 )
 

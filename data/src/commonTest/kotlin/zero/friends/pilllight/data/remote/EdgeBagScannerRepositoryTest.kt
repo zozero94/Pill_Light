@@ -60,7 +60,18 @@ class EdgeBagScannerRepositoryTest {
                           "mealRelation": "식후 30분",
                           "contraindicationPairs": [
                             { "codeA": "M040001", "codeB": "M099999", "reason": "병용금기" }
-                          ]
+                          ],
+                          "diagnostics": {
+                            "modelUsed": "gemini-3.5-flash-lite",
+                            "rawCandidateCount": 2,
+                            "acceptedCount": 1,
+                            "mfdsMatchedCount": 1,
+                            "unmatchedFallbackCount": 0,
+                            "pillImageCount": 1,
+                            "nonPillFormCount": 0,
+                            "mfdsTimeoutCount": 0,
+                            "latencyMs": 1200
+                          }
                         }
                     """.trimIndent(),
                 )
@@ -81,6 +92,9 @@ class EdgeBagScannerRepositoryTest {
         assertEquals(1, scanned.drugs.size)
         assertEquals("이부프로펜정 400mg", scanned.drugs.first().name)
         assertEquals("https://nedrug.mfds.go.kr/pill.jpg", scanned.drugs.first().pillImageUrl)
+        assertEquals(1, scanned.diagnostics?.pillImageCount)
+        assertEquals(0, scanned.diagnostics?.nonPillFormCount)
+        assertEquals(0, scanned.diagnostics?.mfdsTimeoutCount)
         assertEquals(5, scanned.totalDays)
         assertTrue(("M040001" to "M099999") in catalog.getContraindicationPairs())
 

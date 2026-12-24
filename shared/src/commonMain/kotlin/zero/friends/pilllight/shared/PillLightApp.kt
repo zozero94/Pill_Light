@@ -455,12 +455,20 @@ fun PillLightApp(
                                 ?: prescription.drugs.count { it.isMfdsVerified }
                             val unmatchedFallback = diag?.unmatchedFallbackCount
                                 ?: (prescription.drugs.size - mfdsMatched)
+                            val pillImageCount = diag?.pillImageCount
+                                ?: prescription.drugs.count { !it.pillImageUrl.isNullOrBlank() }
+                            val nonPillFormCount = diag?.nonPillFormCount
+                                ?: prescription.drugs.count { it.isNonPillDosageForm }
+                            val mfdsTimeoutCount = diag?.mfdsTimeoutCount ?: 0
                             tracker.logEvent(
                                 name = "bag_scan_classified",
                                 params = mapOf(
                                     "total_count" to prescription.drugs.size,
                                     "mfds_matched_count" to mfdsMatched,
                                     "unmatched_fallback_count" to unmatchedFallback,
+                                    "pill_image_count" to pillImageCount,
+                                    "non_pill_form_count" to nonPillFormCount,
+                                    "mfds_timeout_count" to mfdsTimeoutCount,
                                     "extended_release_count" to prescription.drugs.count { it.isExtendedRelease },
                                     "caution_dropped_count" to (diag?.droppedCautionCount ?: 0),
                                     "ungrounded_dropped_count" to (diag?.droppedUngroundedCount ?: 0),
@@ -469,6 +477,18 @@ fun PillLightApp(
                                     "latency_ms" to (diag?.latencyMs ?: 0L),
                                 ),
                             )
+                            val expectedPillCount = (prescription.drugs.size - nonPillFormCount).coerceAtLeast(0)
+                            if (mfdsTimeoutCount > 0) {
+                                tracker.recordNonFatal(
+                                    tag = "mfds_enrichment_timeout",
+                                    message = "timeout=$mfdsTimeoutCount/${prescription.drugs.size},matched=$mfdsMatched,images=$pillImageCount",
+                                )
+                            } else if (expectedPillCount > 0 && (mfdsMatched == 0 || (pillImageCount == 0 && unmatchedFallback > 0))) {
+                                tracker.recordNonFatal(
+                                    tag = "mfds_pill_unmatched",
+                                    message = "total=${prescription.drugs.size},matched=$mfdsMatched,unmatched=$unmatchedFallback,non_pill=$nonPillFormCount,images=$pillImageCount",
+                                )
+                            }
                         }
                     }
 

@@ -399,6 +399,9 @@ class EdgeBagScannerRepository(
                 mfdsMatchedCount = d.mfdsMatchedCount,
                 unmatchedFallbackCount = d.unmatchedFallbackCount,
                 mfdsBrandMismatchBlockedCount = d.mfdsBrandMismatchBlockedCount,
+                pillImageCount = d.pillImageCount,
+                nonPillFormCount = d.nonPillFormCount,
+                mfdsTimeoutCount = d.mfdsTimeoutCount,
                 latencyMs = d.latencyMs,
             )
         } ?: run {
@@ -407,6 +410,8 @@ class EdgeBagScannerRepository(
                 acceptedCount = parsed.drugs.size,
                 mfdsMatchedCount = mfdsMatched,
                 unmatchedFallbackCount = parsed.drugs.size - mfdsMatched,
+                pillImageCount = parsed.drugs.count { !it.pillImageUrl.isNullOrBlank() },
+                nonPillFormCount = parsed.drugs.count { it.isNonPillDosageForm },
             )
         }
 

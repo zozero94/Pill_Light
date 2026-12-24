@@ -17,6 +17,24 @@ data class DrugSummary(
 ) {
     val isMfdsVerified: Boolean
         get() = itemSeq.isNotBlank() && !itemSeq.startsWith("ocr_")
+
+    val isNonPillDosageForm: Boolean
+        get() {
+            val base = name.substringBefore('(').substringBefore('[')
+                .replace(DOSAGE_SUFFIX_REGEX, "")
+                .trim()
+            return NON_PILL_FORM_REGEX.containsMatchIn(base)
+        }
+
+    private companion object {
+        val DOSAGE_SUFFIX_REGEX = Regex(
+            "\\d+(\\.\\d+)?\\s*(mg|mcg|g|ml|iu|밀리그램|밀리그람|그램|밀리리터|정|캡슐|포|회)(\\s*/\\s*\\d*(\\.\\d+)?\\s*(mg|mcg|g|ml|iu|밀리그램|밀리그람|그램|밀리리터|정|캡슐|포))?",
+            RegexOption.IGNORE_CASE,
+        )
+        val NON_PILL_FORM_REGEX = Regex(
+            "(건조시럽|시럽|현탁액|과립|연고|크림|점안액|점이액|비강분무액|패치|주사액?|로션|외용액|산제|액$|산$|겔$)",
+        )
+    }
 }
 
 @Serializable
@@ -165,6 +183,9 @@ data class ScanClassificationDiagnostics(
     val mfdsMatchedCount: Int = 0,
     val unmatchedFallbackCount: Int = 0,
     val mfdsBrandMismatchBlockedCount: Int = 0,
+    val pillImageCount: Int = 0,
+    val nonPillFormCount: Int = 0,
+    val mfdsTimeoutCount: Int = 0,
     val latencyMs: Long = 0L,
 )
 

@@ -12,7 +12,9 @@ import zero.friends.pilllight.core.model.ActiveMedication
 import zero.friends.pilllight.core.model.DrugSummary
 import zero.friends.pilllight.core.testing.FakeAlarmScheduler
 import zero.friends.pilllight.core.testing.FakeClockProvider
+import zero.friends.pilllight.core.testing.FakeDrugCatalogRepository
 import zero.friends.pilllight.core.testing.FakeMedicationRepository
+import zero.friends.pilllight.domain.repository.DrugCatalogRepository
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -345,5 +347,60 @@ class HomeViewModelTest {
         advanceUntilIdle()
 
         assertEquals(HomeEffect.NavigateToMyBags, vm.effect.first())
+    }
+
+    @Test
+    fun backfillsMissingPillImageOnceAndSkipsNonPillSyrups() = runTest(dispatcher) {
+        val medRepo = FakeMedicationRepository()
+        val slot = 18 * 60L + 30L
+        val pillMed = ActiveMedication(
+            id = "rx-1-0",
+            prescriptionId = "rx-1",
+            drug = DrugSummary("ocr_1", "트라시논정(트리암시놀론)_(4mg/", pillImageUrl = null),
+            remainingDoses = 3,
+            totalDoses = 3,
+            dailyCount = 3,
+            nextAlarmEpochMinute = slot,
+        )
+        val syrupMed = ActiveMedication(
+            id = "rx-1-1",
+            prescriptionId = "rx-1",
+            drug = DrugSummary("200809095", "움카민시럽", pillImageUrl = null),
+            remainingDoses = 3,
+            totalDoses = 3,
+            dailyCount = 3,
+            nextAlarmEpochMinute = slot,
+        )
+        medRepo.registerPrescriptionSchedule(listOf(pillMed, syrupMed), listOf(slot))
+
+        val queriedNames = mutableListOf<String>()
+        val catalog = object : DrugCatalogRepository by FakeDrugCatalogRepository() {
+            override suspend fun searchRemoteDrugs(query: String): List<DrugSummary> {
+                queriedNames += query
+                return listOf(
+                    DrugSummary(
+                        itemSeq = "199401972",
+                        name = "트라시논정1밀리그램(트리암시놀론)",
+                        pillImageUrl = "https://nedrug.mfds.go.kr/pbp/cmn/itemImageDownload/1OnUY_VtDEJ",
+                        catalogRevision = "20260309",
+                    ),
+                )
+            }
+        }
+
+        val vm = HomeViewModel(
+            medicationRepository = medRepo,
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(epochMinutes = slot, hour = 18, minute = 0),
+            drugCatalogRepository = catalog,
+        )
+        advanceUntilIdle()
+
+        assertEquals(listOf("트라시논정(트리암시놀론)_(4mg/"), queriedNames)
+        val updatedPill = medRepo.getActiveMedications().first { it.id == "rx-1-0" }
+        assertEquals(
+            "https://nedrug.mfds.go.kr/pbp/cmn/itemImageDownload/1OnUY_VtDEJ",
+            updatedPill.drug.pillImageUrl,
+        )
     }
 }
