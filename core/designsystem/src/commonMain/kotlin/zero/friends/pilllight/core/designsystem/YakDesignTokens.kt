@@ -52,10 +52,15 @@ object YakTestTags {
     const val DUR_SLOT_CHIP_PREFIX = "dur_slot_chip_"
     const val DUR_REGISTER_ALARMS_BTN = "dur_register_alarms_btn"
     const val DUR_CONFLICT_CARD_PREFIX = "dur_conflict_card_"
+    const val DUR_REMOVE_DRUG_BTN_PREFIX = "dur_remove_drug_btn_"
     const val DUR_DISMISS_WITHOUT_ALARM_BTN = "dur_dismiss_without_alarm_btn"
     const val DUR_QUICK_ADD_BTN = "dur_quick_add_btn"
 
     const val SEARCH_INPUT = "search_input"
     const val SEARCH_RESULT_ADD_PREFIX = "search_result_add_"
     const val SEARCH_CLOSE_BTN = "search_close_btn"
+
+    const val PILL_THUMBNAIL_ZOOM_BTN = "pill_thumbnail_zoom_btn"
+    const val PILL_ZOOM_DIALOG = "pill_zoom_dialog"
+    const val PILL_ZOOM_CLOSE_BTN = "pill_zoom_close_btn"
 }

@@ -667,10 +667,12 @@ private fun DoseSchedulePagerCard(
                 ) {
                     PillThumbnail(
                         imageUrl = drug.pillImageUrl,
-                        contentDescription = null,
+                        contentDescription = drug.name,
+                        drugName = drug.name,
                         tint = iconTint,
                         containerColor = iconBoxBg,
-                        modifier = Modifier.size(32.dp),
+                        modifier = Modifier.size(40.dp),
+                        cornerRadius = 10.dp,
                     )
                     Text(
                         text = drug.name,
