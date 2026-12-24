@@ -87,4 +87,32 @@ class EvaluateDurSignalUseCaseTest {
         assertEquals(DurAlertType.EFFICACY_DUPLICATE, antihistamineResult.alerts.single().type)
         assertTrue(antihistamineResult.alerts.single().reason.contains("단기 병용"))
     }
+
+    @Test
+    fun mucolyticsWithAntitussiveAreSafeUnlessCombinationSharesSameIngredient() = runTest {
+        val copu = DrugSummary("20", "코푸정", "MFDS_20", "덱스트로메토르판브롬화수소산염수화물", "진해거담제", "진해거담제")
+        val muteran = DrugSummary("21", "뮤테란캡슐200밀리그램(아세틸시스테인)", "MFDS_21", "아세틸시스테인", "진해거담제", "진해거담제")
+        val eldoshine = DrugSummary("22", "엘도신캡슐(에르도스테인)", "MFDS_22", "에르도스테인", "진해거담제", "진해거담제")
+        val comboWithAcetylcysteine = DrugSummary(
+            "23",
+            "복합기침가래정",
+            "MFDS_23",
+            "덱스트로메토르판·아세틸시스테인",
+            "진해거담제",
+            "진해거담제",
+        )
+
+        val copuPlusMuteran = useCase(newDrugs = listOf(copu), existingDrugs = listOf(muteran))
+        assertEquals(DurSignal.SAFE, copuPlusMuteran.overallSignal)
+        assertTrue(copuPlusMuteran.alerts.isEmpty())
+
+        val copuPlusEldoshine = useCase(newDrugs = listOf(copu), existingDrugs = listOf(eldoshine))
+        assertEquals(DurSignal.SAFE, copuPlusEldoshine.overallSignal)
+        assertTrue(copuPlusEldoshine.alerts.isEmpty())
+
+        val comboOverlap = useCase(newDrugs = listOf(comboWithAcetylcysteine), existingDrugs = listOf(muteran))
+        assertEquals(DurSignal.WARN, comboOverlap.overallSignal)
+        assertEquals(DurAlertType.INGREDIENT_DUPLICATE, comboOverlap.alerts.single().type)
+        assertTrue(comboOverlap.alerts.single().reason.contains("아세틸시스테인"))
+    }
 }
