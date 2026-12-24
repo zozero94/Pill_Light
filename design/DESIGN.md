@@ -1,4 +1,4 @@
-# 약신호등 (Drug Blinker) Design System v1.0
+# 약신호등 (PillLight) Design System v1.0
 
 > Stitch Project ID: `18409014980397538922` (`projects/18409014980397538922`)
 > Stitch Design System Asset: `assets/17367960725714844189`

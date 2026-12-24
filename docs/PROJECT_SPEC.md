@@ -3,7 +3,7 @@
 - **앱 이름:** 약신호등 (PillLight)
 - **패키지명:** `zero.friends.pilllight`
 - **기술 스택:** Kotlin Multiplatform (Android · iOS) + Compose Multiplatform + MVI + `Compottie` (Lottie)
-- **Stitch 프로젝트:** `약신호등 (Drug Blinker)` (`projects/18409014980397538922`)
+- **Stitch 프로젝트:** `약신호등 (PillLight)` (`projects/18409014980397538922`)
 - **Stitch 디자인 시스템:** `약신호등 Design System` (`assets/17367960725714844189`) · 로컬 문서: [design/DESIGN.md](../design/DESIGN.md)
 
 ---
@@ -23,3 +23,6 @@
 ## 2. 2차 배포로 분리된 기능
 - 약사 질문 커뮤니티 연동 (`[앱 2] 약사 전용 앱` 연계)
 - 전면 광고 / 보상형 광고 (초기 사용성 확보 후 검토)
+
+## 3. 출시 전 스토어 · 개인정보 고지 체크리스트
+- [docs/STORE_LAUNCH_CHECKLIST.md](./STORE_LAUNCH_CHECKLIST.md) 참고 (개인정보처리방침 URL, Google Play 데이터 보안, Apple App Privacy 및 `PrivacyInfo.xcprivacy`)
