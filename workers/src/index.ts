@@ -101,7 +101,12 @@ const DAILY_SCAN_LIMIT = 30;
 const MAX_BODY_CHARS = 5_000_000;
 const MAX_DRUGS_PER_BAG = 8;
 const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const GEMINI_MODELS = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-helium"] as const;
+const GEMINI_MODELS = [
+  "gemini-3.5-flash-lite",
+  "gemini-3.1-flash-lite",
+  "gemini-helium",
+  "gemini-flash-lite-latest",
+] as const;
 const GEO_RESTRICTED_COLOS = new Set(["HKG", "MFM", "SZX", "CAN", "PVG", "PEK"]);
 const CHOSEONG_TABLE = [
   "ㄱ", "ㄲ", "ㄴ", "ㄷ", "ㄸ", "ㄹ", "ㅁ", "ㅂ", "ㅃ", "ㅅ",
@@ -508,7 +513,7 @@ async function extractPrescriptionWithGemini(
             errorSnippet,
           }),
         );
-        if (resp.status === 429 || resp.status >= 500) {
+        if (resp.status === 404 || resp.status === 429 || resp.status >= 500) {
           continue;
         }
         return { extracted: null, lastHttpStatus };
