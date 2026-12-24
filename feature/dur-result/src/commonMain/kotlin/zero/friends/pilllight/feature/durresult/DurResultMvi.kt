@@ -23,18 +23,22 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
@@ -78,6 +82,7 @@ import kotlinx.coroutines.launch
 import zero.friends.pilllight.core.designsystem.DurRouletteLottie
 import zero.friends.pilllight.core.designsystem.DurRoulettePhase
 import zero.friends.pilllight.core.designsystem.PillThumbnail
+import zero.friends.pilllight.core.designsystem.YakCollapsingTopBarContainer
 import zero.friends.pilllight.core.designsystem.YakColors
 import zero.friends.pilllight.core.designsystem.YakTestTags
 import zero.friends.pilllight.core.designsystem.YakTrafficLightEmblem
@@ -458,7 +463,7 @@ fun DurResultScreen(
         modifier = modifier
             .fillMaxSize()
             .background(YakColors.CanvasBg)
-            .statusBarsPadding()
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
             .navigationBarsPadding(),
     ) {
         val centeredTopOffset = ((maxHeight - 280.dp) / 2f).coerceAtLeast(32.dp)
@@ -467,28 +472,37 @@ fun DurResultScreen(
             animationSpec = tween(durationMillis = 560, easing = FastOutSlowInEasing),
             label = "dur_hero_slide_up",
         )
+        val showTopHeader = !state.isRouletteSpinning && state.errorMessage == null
 
         Column(modifier = Modifier.fillMaxSize()) {
-            // Sticky Top Brand Header (visible once roulette settles)
-            AnimatedVisibility(
-                visible = !state.isRouletteSpinning && state.errorMessage == null,
-                enter = fadeIn(tween(240)),
-                exit = fadeOut(tween(120)),
-            ) {
-                DurResultTopHeader(
-                    onQuickAddClick = { onIntent(DurResultIntent.OpenQuickAdd) },
-                )
-            }
-
-            // Scrollable main content (hero glides smoothly from center to top)
-            Column(
+            YakCollapsingTopBarContainer(
+                scrollState = scrollState,
+                resetKey = state.isRouletteSpinning,
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(scrollState)
-                    .padding(horizontal = 20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
+                    .fillMaxWidth(),
+                topBar = {
+                    AnimatedVisibility(
+                        visible = showTopHeader,
+                        enter = fadeIn(tween(240)),
+                        exit = fadeOut(tween(120)),
+                    ) {
+                        DurResultTopHeader(
+                            onQuickAddClick = { onIntent(DurResultIntent.OpenQuickAdd) },
+                        )
+                    }
+                },
+            ) { topBarPadding ->
+                val effectiveTopPadding = if (showTopHeader) topBarPadding else 0.dp
+
+                // Scrollable main content (hero glides smoothly from center to top)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(scrollState)
+                        .padding(start = 20.dp, end = 20.dp, top = effectiveTopPadding),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
                 Spacer(modifier = Modifier.height(heroTopSpacer))
 
                 // Shared Traffic Light Hero (glides smoothly from center -> top; hidden on scan error)
@@ -621,6 +635,7 @@ fun DurResultScreen(
                         Spacer(modifier = Modifier.height(12.dp))
                     }
                 }
+            }
             }
 
             // Pinned Bottom CTA (fades in once settled without scan error, strictly inside navigationBarsPadding)
