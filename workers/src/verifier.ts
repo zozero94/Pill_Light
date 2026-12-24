@@ -176,6 +176,25 @@ export function isNonPillDosageForm(name: string, formName: string = ""): boolea
   return NON_PILL_NAME_REGEX.test(cleanedName) || NON_PILL_FORM_REGEX.test(formName);
 }
 
+export const LEGACY_BROAD_EFFICACY_GROUPS = new Set([
+  "호흡기관용약",
+  "기타의 호흡기관용약",
+  "기타의 중추신경용약",
+  "기타의 순환계용약",
+  "기타의 소화기관용약",
+]);
+
+export function isLegacyBroadEfficacyGroup(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  return LEGACY_BROAD_EFFICACY_GROUPS.has(raw.trim());
+}
+
+export function sanitizeEfficacyGroup(raw: string | null | undefined): string {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed || LEGACY_BROAD_EFFICACY_GROUPS.has(trimmed)) return "";
+  return trimmed;
+}
+
 export function parsePrimaryMaterialName(materialName: string): string {
   if (!materialName) return "";
   const segments = materialName.split(/[;/]/).map((s) => s.trim()).filter(Boolean);

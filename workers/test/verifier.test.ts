@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  isLegacyBroadEfficacyGroup,
   isNonPillDosageForm,
   isVerifiedProductNameMatch,
   parsePrimaryMaterialName,
   sanitizeDrugName,
+  sanitizeEfficacyGroup,
   stripDosageSuffix,
   verifyExtractedDrugs,
 } from "../src/verifier.ts";
@@ -168,4 +170,15 @@ test("verifyExtractedDrugs preserves grounded bag_guidance and drops hallucinate
   assert.deepEqual(result.acceptedNames, ["페니라민정 2mg", "트라시논정 4mg"]);
   assert.equal(result.acceptedGuidanceByName["페니라민정 2mg"], "알레르기 비염, 졸음 주의");
   assert.equal(result.acceptedGuidanceByName["트라시논정 4mg"], undefined);
+});
+
+test("legacy broad efficacy group detection and sanitization strip broad MFDS classes only", () => {
+  assert.equal(isLegacyBroadEfficacyGroup("호흡기관용약"), true);
+  assert.equal(isLegacyBroadEfficacyGroup("기타의 소화기관용약"), true);
+  assert.equal(isLegacyBroadEfficacyGroup("항히스타민제"), false);
+  assert.equal(sanitizeEfficacyGroup("호흡기관용약"), "");
+  assert.equal(sanitizeEfficacyGroup(" 기타의 호흡기관용약 "), "");
+  assert.equal(sanitizeEfficacyGroup("항히스타민제"), "항히스타민제");
+  assert.equal(sanitizeEfficacyGroup("영양제"), "영양제");
+  assert.equal(sanitizeEfficacyGroup(null), "");
 });
