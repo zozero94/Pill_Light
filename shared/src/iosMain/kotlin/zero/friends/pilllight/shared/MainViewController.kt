@@ -30,13 +30,17 @@ import platform.UserNotifications.UNAuthorizationStatusProvisional
 import platform.UserNotifications.UNUserNotificationCenter
 import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
+import zero.friends.pilllight.shared.bridge.CameraPreviewRegistry
+import zero.friends.pilllight.shared.bridge.IosCameraPreviewProvider
 import zero.friends.pilllight.shared.di.AppComponent
 import zero.friends.pilllight.shared.di.createAppComponent
 
 internal val sharedAppComponent: AppComponent by lazy { createAppComponent() }
 
 @Suppress("unused")
-fun MainViewController(): UIViewController = ComposeUIViewController(
+fun MainViewController(): UIViewController {
+    CameraPreviewRegistry.install(IosCameraPreviewProvider)
+    return ComposeUIViewController(
     configure = {
         enforceStrictPlistSanityCheck = false
     },
@@ -118,4 +122,5 @@ fun MainViewController(): UIViewController = ComposeUIViewController(
             )
         },
     )
+    }
 }

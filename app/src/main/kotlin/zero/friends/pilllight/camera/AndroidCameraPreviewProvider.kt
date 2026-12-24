@@ -3,12 +3,15 @@ package zero.friends.pilllight.camera
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Size
+import androidx.annotation.RequiresApi
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -43,12 +46,17 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 import zero.friends.pilllight.shared.bridge.CameraPreviewProvider
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.roundToInt
 
 private const val MAX_IMAGE_DIMENSION_PX = 1600
 private const val JPEG_OUTPUT_QUALITY = 82
+internal const val MAX_RAW_GALLERY_BYTES = 32 * 1024 * 1024
 
 class AndroidCameraPreviewProvider : CameraPreviewProvider {
 
@@ -267,21 +275,37 @@ private fun sanitizeAndDownsampleJpeg(
 ): ByteArray {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return byteArrayOf()
-
-    val decodeOptions = BitmapFactory.Options().apply {
-        inSampleSize = computeSampleSize(bounds.outWidth, bounds.outHeight, maxDimension)
-        inPreferredConfig = Bitmap.Config.RGB_565
-    }
-    val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOptions)
-        ?: return byteArrayOf()
-
-    val matrix = Matrix().apply {
-        if (rotationDegrees != 0) {
-            postRotate(rotationDegrees.toFloat())
+    if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+        val decodeOptions = BitmapFactory.Options().apply {
+            inSampleSize = computeSampleSize(bounds.outWidth, bounds.outHeight, maxDimension)
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOptions)
+        if (decoded != null) {
+            val matrix = Matrix().apply {
+                if (rotationDegrees != 0) {
+                    postRotate(rotationDegrees.toFloat())
+                }
+            }
+            return transformAndEncodeWithoutExif(decoded, matrix, maxDimension)
         }
     }
-    return transformAndEncodeWithoutExif(decoded, matrix, maxDimension)
+
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        return runCatching {
+            val decoded = decodeBytesWithImageDecoder(rawBytes, maxDimension)
+            val matrix = Matrix().apply {
+                if (rotationDegrees != 0) {
+                    postRotate(rotationDegrees.toFloat())
+                }
+            }
+            transformAndEncodeWithoutExif(decoded, matrix, maxDimension)
+        }.onFailure {
+            Timber.w(it, "ImageDecoder fallback failed for captured bytes")
+        }.getOrDefault(byteArrayOf())
+    }
+
+    return byteArrayOf()
 }
 
 private fun decodeUriAndStripExif(
@@ -289,32 +313,141 @@ private fun decodeUriAndStripExif(
     uri: Uri,
     maxDimension: Int,
 ): ByteArray? {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val imageDecoderResult = runCatching {
+            decodeUriWithImageDecoder(appContext, uri, maxDimension)
+        }.onFailure {
+            Timber.w(it, "ImageDecoder failed for gallery uri (scheme=%s), trying single-stream fallback", uri.scheme)
+        }.getOrNull()
+        if (imageDecoderResult != null && imageDecoderResult.isNotEmpty()) {
+            return imageDecoderResult
+        }
+    }
+
+    return decodeUriWithSingleStreamFallback(appContext, uri, maxDimension)
+}
+
+@RequiresApi(Build.VERSION_CODES.P)
+private fun decodeUriWithImageDecoder(
+    appContext: Context,
+    uri: Uri,
+    maxDimension: Int,
+): ByteArray {
+    val source = ImageDecoder.createSource(appContext.contentResolver, uri)
+    val decoded = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        decoder.isMutableRequired = false
+        val srcWidth = info.size.width
+        val srcHeight = info.size.height
+        val (targetWidth, targetHeight) = computeScaledTargetSize(srcWidth, srcHeight, maxDimension)
+        if (targetWidth < srcWidth || targetHeight < srcHeight) {
+            decoder.setTargetSize(targetWidth, targetHeight)
+        }
+    }
+    return try {
+        ByteArrayOutputStream().use { out ->
+            decoded.compress(Bitmap.CompressFormat.JPEG, JPEG_OUTPUT_QUALITY, out)
+            out.toByteArray()
+        }
+    } finally {
+        decoded.recycle()
+    }
+}
+
+@RequiresApi(Build.VERSION_CODES.P)
+private fun decodeBytesWithImageDecoder(
+    rawBytes: ByteArray,
+    maxDimension: Int,
+): Bitmap {
+    val source = ImageDecoder.createSource(ByteBuffer.wrap(rawBytes))
+    return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        decoder.isMutableRequired = false
+        val srcWidth = info.size.width
+        val srcHeight = info.size.height
+        val (targetWidth, targetHeight) = computeScaledTargetSize(srcWidth, srcHeight, maxDimension)
+        if (targetWidth < srcWidth || targetHeight < srcHeight) {
+            decoder.setTargetSize(targetWidth, targetHeight)
+        }
+    }
+}
+
+private fun decodeUriWithSingleStreamFallback(
+    appContext: Context,
+    uri: Uri,
+    maxDimension: Int,
+): ByteArray? {
     val resolver = appContext.contentResolver
+    val stream = resolver.openInputStream(uri)
+    if (stream == null) {
+        Timber.w("Gallery openInputStream returned null (scheme=%s)", uri.scheme)
+        return null
+    }
+    val rawBytes = stream.use { readStreamBounded(it, MAX_RAW_GALLERY_BYTES) }
+    if (rawBytes == null) {
+        Timber.w("Gallery image exceeded max size or was empty (scheme=%s)", uri.scheme)
+        return null
+    }
+
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    resolver.openInputStream(uri)?.use { stream ->
-        BitmapFactory.decodeStream(stream, null, bounds)
-    } ?: return null
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+        Timber.w("Gallery bounds decode failed (scheme=%s, bytes=%d)", uri.scheme, rawBytes.size)
+        return null
+    }
 
     val exifOrientation = runCatching {
-        resolver.openInputStream(uri)?.use { stream ->
-            ExifInterface(stream).getAttributeInt(
-                ExifInterface.TAG_ORIENTATION,
-                ExifInterface.ORIENTATION_NORMAL,
-            )
-        }
+        ExifInterface(ByteArrayInputStream(rawBytes)).getAttributeInt(
+            ExifInterface.TAG_ORIENTATION,
+            ExifInterface.ORIENTATION_NORMAL,
+        )
     }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
 
     val decodeOptions = BitmapFactory.Options().apply {
         inSampleSize = computeSampleSize(bounds.outWidth, bounds.outHeight, maxDimension)
-        inPreferredConfig = Bitmap.Config.RGB_565
+        inPreferredConfig = Bitmap.Config.ARGB_8888
     }
-    val decoded = resolver.openInputStream(uri)?.use { stream ->
-        BitmapFactory.decodeStream(stream, null, decodeOptions)
-    } ?: return null
+    val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOptions)
+    if (decoded == null) {
+        Timber.w("Gallery BitmapFactory decode returned null (scheme=%s, bytes=%d)", uri.scheme, rawBytes.size)
+        return null
+    }
 
     val matrix = orientationMatrix(exifOrientation)
     return transformAndEncodeWithoutExif(decoded, matrix, maxDimension)
+}
+
+internal fun computeScaledTargetSize(
+    width: Int,
+    height: Int,
+    maxDimension: Int,
+): Pair<Int, Int> {
+    if (width <= 0 || height <= 0 || maxDimension <= 0) return width to height
+    val longEdge = maxOf(width, height)
+    if (longEdge <= maxDimension) return width to height
+    val scale = maxDimension.toFloat() / longEdge.toFloat()
+    val targetWidth = (width * scale).roundToInt().coerceAtLeast(1)
+    val targetHeight = (height * scale).roundToInt().coerceAtLeast(1)
+    return targetWidth to targetHeight
+}
+
+internal fun readStreamBounded(
+    input: InputStream,
+    maxBytes: Int,
+): ByteArray? {
+    if (maxBytes <= 0) return null
+    val output = ByteArrayOutputStream()
+    val buffer = ByteArray(16 * 1024)
+    var total = 0
+    while (true) {
+        val read = input.read(buffer)
+        if (read == -1) break
+        if (read == 0) continue
+        total += read
+        if (total > maxBytes) return null
+        output.write(buffer, 0, read)
+    }
+    return if (total == 0) null else output.toByteArray()
 }
 
 private fun transformAndEncodeWithoutExif(
