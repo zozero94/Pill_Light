@@ -84,6 +84,19 @@ interface MedicationDao {
     suspend fun getPendingSchedulesForPrescription(prescriptionId: String): List<DoseScheduleEntity>
 
     @Query(
+        "SELECT * FROM dose_schedule WHERE prescriptionId IN (:prescriptionIds) AND status = 'PENDING' " +
+            "ORDER BY scheduledEpochMinute ASC, doseNumber ASC, id ASC",
+    )
+    suspend fun getPendingSchedulesForPrescriptions(prescriptionIds: List<String>): List<DoseScheduleEntity>
+
+    @Query(
+        "SELECT DISTINCT scheduledEpochMinute FROM dose_schedule " +
+            "WHERE status = 'PENDING' AND scheduledEpochMinute >= :fromMinute " +
+            "ORDER BY scheduledEpochMinute ASC LIMIT :limit",
+    )
+    suspend fun getUpcomingPendingSlotMinutes(fromMinute: Long, limit: Int): List<Long>
+
+    @Query(
         "SELECT * FROM active_medication " +
             "WHERE prescriptionId IN (:prescriptionIds) OR (prescriptionId = '' AND id IN (:prescriptionIds)) " +
             "ORDER BY id ASC",
@@ -253,6 +266,43 @@ interface MedicationDao {
         deleteFolderById(folderId)
         clearFolderId(folderId)
         clearOriginalFolderId(folderId)
+    }
+
+    @Transaction
+    suspend fun upsertFolderAndUpdateMedications(
+        folder: BagFolderEntity,
+        medications: List<ActiveMedicationEntity>,
+    ) {
+        upsertFolder(folder)
+        if (medications.isNotEmpty()) {
+            updateMedications(medications)
+        }
+    }
+
+    @Transaction
+    suspend fun updateSchedulesAndMedications(
+        schedules: List<DoseScheduleEntity>,
+        medications: List<ActiveMedicationEntity>,
+    ) {
+        if (schedules.isNotEmpty()) {
+            updateSchedules(schedules)
+        }
+        if (medications.isNotEmpty()) {
+            updateMedications(medications)
+        }
+    }
+
+    @Transaction
+    suspend fun completeCardGroupAtomic(
+        prescriptionIds: List<String>,
+        medications: List<ActiveMedicationEntity>,
+    ) {
+        if (prescriptionIds.isNotEmpty()) {
+            deletePendingSchedulesForPrescriptions(prescriptionIds)
+        }
+        if (medications.isNotEmpty()) {
+            updateMedications(medications)
+        }
     }
 
     @Query("SELECT streakDays FROM app_meta WHERE `key` = 'singleton' LIMIT 1")

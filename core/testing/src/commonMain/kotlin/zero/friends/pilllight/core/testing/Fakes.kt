@@ -179,12 +179,17 @@ class FakeMedicationRepository(
         }
     }
 
-    override suspend fun mergeCardGroups(sourceGroupId: String, targetGroupId: String) {
+    override suspend fun mergeCardGroups(
+        sourceGroupId: String,
+        targetGroupId: String,
+        localUtcOffsetMinutes: Long,
+    ) {
         if (sourceGroupId == targetGroupId) return
         val allActive = flow.value.filter { !it.isCompleted }
         val sourceMeds = allActive.filter { it.effectiveCardGroupId == sourceGroupId }
         val targetMeds = allActive.filter { it.effectiveCardGroupId == targetGroupId }
         if (sourceMeds.isEmpty() || targetMeds.isEmpty()) return
+        if (sourceMeds.any { it.alarmEnabled } != targetMeds.any { it.alarmEnabled }) return
 
         val mergedGroupId = targetMeds.first().effectiveCardGroupId
         val targetFolderId = targetMeds.first().folderId
@@ -192,14 +197,54 @@ class FakeMedicationRepository(
         val sourceStandalone = sourceMeds.map { it.effectivePrescriptionId }.distinct().size == 1
         val targetStandalone = targetMeds.map { it.effectivePrescriptionId }.distinct().size == 1
 
+        val targetRxIds = targetMeds.map { it.effectivePrescriptionId }.toSet()
+        val sourceRxIds = sourceMeds.map { it.effectivePrescriptionId }.toSet()
+        fun dayMealKey(epochMin: Long): Pair<Long, Int> {
+            val localEpoch = epochMin + localUtcOffsetMinutes
+            val localDay = localEpoch.floorDiv(1440L)
+            val minuteOfDay = ((localEpoch % 1440L) + 1440L) % 1440L
+            val bucket = when {
+                minuteOfDay < 11 * 60L -> 0
+                minuteOfDay < 16 * 60L -> 1
+                else -> 2
+            }
+            return localDay to bucket
+        }
+
+        val targetSlotByDayMeal = HashMap<Pair<Long, Int>, Long>()
+        schedulesFlow.value
+            .filter { it.prescriptionId in targetRxIds && it.status == DoseScheduleStatus.PENDING }
+            .sortedBy { it.scheduledEpochMinute }
+            .forEach { row ->
+                val key = dayMealKey(row.scheduledEpochMinute)
+                if (key !in targetSlotByDayMeal) targetSlotByDayMeal[key] = row.scheduledEpochMinute
+            }
+
+        val alignedNextByRx = HashMap<String, Long>()
+        schedulesFlow.update { rows ->
+            rows.map { row ->
+                if (row.prescriptionId in sourceRxIds && row.status == DoseScheduleStatus.PENDING) {
+                    val targetSlot = targetSlotByDayMeal[dayMealKey(row.scheduledEpochMinute)]
+                    val finalSlot = targetSlot ?: row.scheduledEpochMinute
+                    val prev = alignedNextByRx[row.prescriptionId]
+                    if (prev == null || finalSlot < prev) alignedNextByRx[row.prescriptionId] = finalSlot
+                    if (targetSlot != null) row.copy(scheduledEpochMinute = targetSlot) else row
+                } else {
+                    row
+                }
+            }
+        }
+
         flow.update { list ->
             list.map { med ->
+                val alignedNext = alignedNextByRx[med.effectivePrescriptionId]
                 when {
                     !med.isCompleted && med.effectiveCardGroupId == sourceGroupId -> med.copy(
                         cardGroupId = mergedGroupId,
                         folderId = targetFolderId,
                         originalFolderId = if (sourceStandalone) med.folderId else med.originalFolderId,
                         sortOrder = targetSortOrder,
+                        nextAlarmEpochMinute = alignedNext ?: med.nextAlarmEpochMinute,
                     )
 
                     !med.isCompleted && med.effectiveCardGroupId == targetGroupId -> med.copy(
@@ -318,6 +363,16 @@ class FakeMedicationRepository(
         }
         upsertSchedules(records)
     }
+
+    override suspend fun getUpcomingPendingAlarmMinutes(
+        fromEpochMinute: Long,
+        limit: Int,
+    ): List<Long> = schedulesFlow.value
+        .filter { it.status == DoseScheduleStatus.PENDING && it.scheduledEpochMinute >= fromEpochMinute }
+        .map { it.scheduledEpochMinute }
+        .distinct()
+        .sorted()
+        .take(limit)
 
     override suspend fun loadInitialTimelineWindow(pageSize: Int): DoseTimelineWindow {
         val safePageSize = pageSize.coerceIn(1, 100)

@@ -48,10 +48,15 @@ interface MedicationRepository {
     suspend fun renameFolder(folderId: String, newName: String) = Unit
     suspend fun deleteFolder(folderId: String) = Unit
     suspend fun assignCardGroupFolder(cardGroupId: String, folderId: String?) = Unit
-    suspend fun mergeCardGroups(sourceGroupId: String, targetGroupId: String) = Unit
+    suspend fun mergeCardGroups(
+        sourceGroupId: String,
+        targetGroupId: String,
+        localUtcOffsetMinutes: Long = 0L,
+    ) = Unit
     suspend fun unmergeCardGroup(cardGroupId: String) = Unit
     suspend fun reorderCardGroups(orderedCardGroupIds: List<String>) = Unit
     suspend fun completeCardGroup(cardGroupId: String, completedAtEpochMinute: Long) = Unit
+    suspend fun getUpcomingPendingAlarmMinutes(fromEpochMinute: Long, limit: Int = 30): List<Long> = emptyList()
 
     suspend fun loadInitialTimelineWindow(pageSize: Int = 20): DoseTimelineWindow
     suspend fun loadOlderTimelinePage(beforeEpochMinute: Long, limit: Int = 20): DoseTimelineWindow

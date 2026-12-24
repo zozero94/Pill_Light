@@ -17,6 +17,7 @@ import zero.friends.pilllight.core.model.TakeDoseOutcome
 import zero.friends.pilllight.data.remote.BagScanException
 import zero.friends.pilllight.data.remote.PillLightEdgeApi
 import zero.friends.pilllight.data.source.dao.MedicationDao
+import zero.friends.pilllight.data.source.entity.ActiveMedicationEntity
 import zero.friends.pilllight.data.source.entity.BagFolderEntity
 import zero.friends.pilllight.data.source.entity.DoseScheduleEntity
 import zero.friends.pilllight.data.source.entity.toEntity
@@ -136,7 +137,7 @@ class RoomMedicationRepository(
         assignCardGroupIds: List<String>,
         nowEpochMinute: Long,
     ): BagFolder {
-        val trimmed = name.trim().take(8).ifBlank { "새 폴더" }
+        val trimmed = name.trim().take(MAX_FOLDER_NAME_LENGTH).ifBlank { "새 폴더" }
         val existing = dao.getFolders()
         val nextSort = (existing.maxOfOrNull { it.sortOrder } ?: -1) + 1
         val folder = BagFolder(
@@ -145,16 +146,15 @@ class RoomMedicationRepository(
             sortOrder = nextSort,
             createdAtEpochMinute = nowEpochMinute,
         )
-        dao.upsertFolder(folder.toEntity())
+        val updates = mutableListOf<ActiveMedicationEntity>()
         if (assignCardGroupIds.isNotEmpty()) {
             val groupSet = assignCardGroupIds.toSet()
-            val allActive = dao.getAll().filter { !it.toDomain().isCompleted }
-            val byGroup = allActive.groupBy { it.toDomain().effectiveCardGroupId }
-            val updates = mutableListOf<zero.friends.pilllight.data.source.entity.ActiveMedicationEntity>()
+            val activePairs = dao.getAll().map { it to it.toDomain() }.filter { !it.second.isCompleted }
+            val byGroup = activePairs.groupBy { it.second.effectiveCardGroupId }
             for (groupId in groupSet) {
-                val meds = byGroup[groupId].orEmpty()
+                val meds = byGroup[groupId].orEmpty().map { it.first }
                 if (meds.isEmpty()) continue
-                val isStandalone = meds.map { it.prescriptionId.ifBlank { it.id } }.distinct().size == 1
+                val isStandalone = isSinglePrescriptionGroup(meds)
                 meds.forEach { med ->
                     updates += med.copy(
                         folderId = folder.id,
@@ -162,15 +162,13 @@ class RoomMedicationRepository(
                     )
                 }
             }
-            if (updates.isNotEmpty()) {
-                dao.updateMedications(updates)
-            }
         }
+        dao.upsertFolderAndUpdateMedications(folder.toEntity(), updates)
         return folder
     }
 
     override suspend fun renameFolder(folderId: String, newName: String) {
-        val trimmed = newName.trim().take(8)
+        val trimmed = newName.trim().take(MAX_FOLDER_NAME_LENGTH)
         if (trimmed.isBlank()) return
         dao.renameFolder(folderId, trimmed)
     }
@@ -180,35 +178,51 @@ class RoomMedicationRepository(
     }
 
     override suspend fun assignCardGroupFolder(cardGroupId: String, folderId: String?) {
-        val allActive = dao.getAll().filter { !it.toDomain().isCompleted }
-        val meds = allActive.filter { it.toDomain().effectiveCardGroupId == cardGroupId }
+        val validatedFolderId = if (folderId != null) {
+            if (dao.getFolders().any { it.id == folderId }) folderId else return
+        } else {
+            null
+        }
+        val meds = dao.getAll()
+            .map { it to it.toDomain() }
+            .filter { !it.second.isCompleted && it.second.effectiveCardGroupId == cardGroupId }
+            .map { it.first }
         if (meds.isEmpty()) return
-        val isStandalone = meds.map { it.prescriptionId.ifBlank { it.id } }.distinct().size == 1
+        val isStandalone = isSinglePrescriptionGroup(meds)
         dao.updateMedications(
             meds.map { med ->
                 med.copy(
-                    folderId = folderId,
+                    folderId = validatedFolderId,
                     originalFolderId = if (isStandalone) null else med.originalFolderId,
                 )
             },
         )
     }
 
-    override suspend fun mergeCardGroups(sourceGroupId: String, targetGroupId: String) {
+    override suspend fun mergeCardGroups(
+        sourceGroupId: String,
+        targetGroupId: String,
+        localUtcOffsetMinutes: Long,
+    ) {
         if (sourceGroupId == targetGroupId) return
-        val allActive = dao.getAll().filter { !it.toDomain().isCompleted }
-        val sourceMeds = allActive.filter { it.toDomain().effectiveCardGroupId == sourceGroupId }
-        val targetMeds = allActive.filter { it.toDomain().effectiveCardGroupId == targetGroupId }
+        val activePairs = dao.getAll().map { it to it.toDomain() }.filter { !it.second.isCompleted }
+        val sourceMeds = activePairs.filter { it.second.effectiveCardGroupId == sourceGroupId }.map { it.first }
+        val targetMeds = activePairs.filter { it.second.effectiveCardGroupId == targetGroupId }.map { it.first }
         if (sourceMeds.isEmpty() || targetMeds.isEmpty()) return
+
+        // Never merge alarm-enabled prescriptions with alarm-free PRN OTC cards
+        val sourceHasAlarm = sourceMeds.any { it.alarmEnabled }
+        val targetHasAlarm = targetMeds.any { it.alarmEnabled }
+        if (sourceHasAlarm != targetHasAlarm) return
 
         val mergedGroupId = targetMeds.first().toDomain().effectiveCardGroupId
         val targetFolderId = targetMeds.first().folderId
         val targetSortOrder = targetMeds.minOf { it.sortOrder }
 
-        val sourceStandalone = sourceMeds.map { it.prescriptionId.ifBlank { it.id } }.distinct().size == 1
-        val targetStandalone = targetMeds.map { it.prescriptionId.ifBlank { it.id } }.distinct().size == 1
+        val sourceStandalone = isSinglePrescriptionGroup(sourceMeds)
+        val targetStandalone = isSinglePrescriptionGroup(targetMeds)
 
-        val updatedMeds = mutableListOf<zero.friends.pilllight.data.source.entity.ActiveMedicationEntity>()
+        val updatedMeds = mutableListOf<ActiveMedicationEntity>()
         sourceMeds.forEach { med ->
             updatedMeds += med.copy(
                 cardGroupId = mergedGroupId,
@@ -226,25 +240,36 @@ class RoomMedicationRepository(
             )
         }
 
-        // Align overlapping meal-window pending schedules of source to target so merged alarms fire together
+        // Align overlapping local meal-window pending schedules of source to target so merged alarms fire together
         val targetRxIds = targetMeds.map { it.prescriptionId.ifBlank { it.id } }.distinct()
         val sourceRxIds = sourceMeds.map { it.prescriptionId.ifBlank { it.id } }.distinct()
+        val targetPending = if (targetRxIds.isNotEmpty()) {
+            targetRxIds.chunked(SQLITE_IN_CHUNK_SIZE).flatMap { dao.getPendingSchedulesForPrescriptions(it) }
+        } else {
+            emptyList()
+        }
         val targetSlotByDayMeal = HashMap<Pair<Long, Int>, Long>()
-        for (rxId in targetRxIds) {
-            dao.getPendingSchedulesForPrescription(rxId).forEach { row ->
-                val key = (row.scheduledEpochMinute / MINUTES_PER_DAY) to mealBucketOf(row.scheduledEpochMinute)
-                if (key !in targetSlotByDayMeal) {
-                    targetSlotByDayMeal[key] = row.scheduledEpochMinute
-                }
+        for (row in targetPending) {
+            val key = localDayMealKey(row.scheduledEpochMinute, localUtcOffsetMinutes)
+            if (key !in targetSlotByDayMeal) {
+                targetSlotByDayMeal[key] = row.scheduledEpochMinute
             }
+        }
+
+        val sourcePendingByRx = if (sourceRxIds.isNotEmpty()) {
+            sourceRxIds.chunked(SQLITE_IN_CHUNK_SIZE)
+                .flatMap { dao.getPendingSchedulesForPrescriptions(it) }
+                .groupBy { it.prescriptionId }
+        } else {
+            emptyMap()
         }
         val scheduleUpdates = mutableListOf<DoseScheduleEntity>()
         val alignedNextByRx = HashMap<String, Long>()
         for (rxId in sourceRxIds) {
-            val pending = dao.getPendingSchedulesForPrescription(rxId)
+            val pending = sourcePendingByRx[rxId].orEmpty()
             var earliest: Long? = null
             for (row in pending) {
-                val key = (row.scheduledEpochMinute / MINUTES_PER_DAY) to mealBucketOf(row.scheduledEpochMinute)
+                val key = localDayMealKey(row.scheduledEpochMinute, localUtcOffsetMinutes)
                 val targetSlot = targetSlotByDayMeal[key]
                 val finalSlot = targetSlot ?: row.scheduledEpochMinute
                 if (targetSlot != null && targetSlot != row.scheduledEpochMinute) {
@@ -264,17 +289,18 @@ class RoomMedicationRepository(
             val alignedNext = alignedNextByRx[rxId]
             if (alignedNext != null) med.copy(nextAlarmEpochMinute = alignedNext) else med
         }
-        if (scheduleUpdates.isNotEmpty()) {
-            dao.updateSchedules(scheduleUpdates)
-        }
-        dao.updateMedications(finalMedUpdates)
+        dao.updateSchedulesAndMedications(
+            schedules = scheduleUpdates,
+            medications = finalMedUpdates,
+        )
     }
 
     override suspend fun unmergeCardGroup(cardGroupId: String) {
         val validFolderIds = dao.getFolders().map { it.id }.toSet()
-        val groupMeds = dao.getAll().filter {
-            !it.toDomain().isCompleted && it.toDomain().effectiveCardGroupId == cardGroupId
-        }
+        val groupMeds = dao.getAll()
+            .map { it to it.toDomain() }
+            .filter { !it.second.isCompleted && it.second.effectiveCardGroupId == cardGroupId }
+            .map { it.first }
         if (groupMeds.isEmpty()) return
         dao.updateMedications(
             groupMeds.map { med ->
@@ -290,9 +316,9 @@ class RoomMedicationRepository(
     override suspend fun reorderCardGroups(orderedCardGroupIds: List<String>) {
         if (orderedCardGroupIds.isEmpty()) return
         val orderMap = orderedCardGroupIds.withIndex().associate { (index, groupId) -> groupId to index }
-        val active = dao.getAll().filter { !it.toDomain().isCompleted }
-        val updates = active.mapNotNull { med ->
-            val newOrder = orderMap[med.toDomain().effectiveCardGroupId] ?: return@mapNotNull null
+        val activePairs = dao.getAll().map { it to it.toDomain() }.filter { !it.second.isCompleted }
+        val updates = activePairs.mapNotNull { (med, domain) ->
+            val newOrder = orderMap[domain.effectiveCardGroupId] ?: return@mapNotNull null
             if (med.sortOrder != newOrder) med.copy(sortOrder = newOrder) else null
         }
         if (updates.isNotEmpty()) {
@@ -301,14 +327,15 @@ class RoomMedicationRepository(
     }
 
     override suspend fun completeCardGroup(cardGroupId: String, completedAtEpochMinute: Long) {
-        val groupMeds = dao.getAll().filter {
-            !it.toDomain().isCompleted && it.toDomain().effectiveCardGroupId == cardGroupId
-        }
+        val groupMeds = dao.getAll()
+            .map { it to it.toDomain() }
+            .filter { !it.second.isCompleted && it.second.effectiveCardGroupId == cardGroupId }
+            .map { it.first }
         if (groupMeds.isEmpty()) return
         val rxIds = groupMeds.map { it.prescriptionId.ifBlank { it.id } }.distinct()
-        dao.deletePendingSchedulesForPrescriptions(rxIds)
-        dao.updateMedications(
-            groupMeds.map { med ->
+        dao.completeCardGroupAtomic(
+            prescriptionIds = rxIds,
+            medications = groupMeds.map { med ->
                 med.copy(
                     remainingDoses = 0,
                     cardGroupId = "",
@@ -317,6 +344,14 @@ class RoomMedicationRepository(
             },
         )
     }
+
+    override suspend fun getUpcomingPendingAlarmMinutes(
+        fromEpochMinute: Long,
+        limit: Int,
+    ): List<Long> = dao.getUpcomingPendingSlotMinutes(
+        fromMinute = fromEpochMinute,
+        limit = limit.coerceIn(1, 60),
+    )
 
     override suspend fun addMedications(medications: List<ActiveMedication>) {
         if (medications.isEmpty()) return
@@ -533,8 +568,20 @@ class RoomMedicationRepository(
         return result
     }
 
-    private fun mealBucketOf(epochMinute: Long): Int {
-        val minuteOfDay = ((epochMinute % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY
+    private fun isSinglePrescriptionGroup(meds: List<ActiveMedicationEntity>): Boolean =
+        meds.map { it.prescriptionId.ifBlank { it.id } }.distinct().size == 1
+
+    private fun localDayMealKey(
+        epochMinute: Long,
+        localUtcOffsetMinutes: Long,
+    ): Pair<Long, Int> {
+        val localEpoch = epochMinute + localUtcOffsetMinutes
+        val localDay = localEpoch.floorDiv(MINUTES_PER_DAY)
+        return localDay to mealBucketOf(localEpoch)
+    }
+
+    private fun mealBucketOf(localEpochMinute: Long): Int {
+        val minuteOfDay = ((localEpochMinute % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY
         return when {
             minuteOfDay < 11 * 60L -> 0
             minuteOfDay < 16 * 60L -> 1
@@ -543,6 +590,7 @@ class RoomMedicationRepository(
     }
 
     private companion object {
+        const val MAX_FOLDER_NAME_LENGTH = 8
         const val MINUTES_PER_DAY = 24 * 60L
         const val MAX_TIMELINE_PAGE_SIZE = 100
         const val MAX_SYNTHESIZED_DOSES = 180

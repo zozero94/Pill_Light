@@ -85,6 +85,19 @@ object DoseScheduleCalculator {
         )
     }
 
+    fun computeLocalUtcOffsetMinutes(
+        nowEpochMinute: Long,
+        localHourMinute: Pair<Int, Int>,
+    ): Long {
+        val utcMinuteOfDay = ((nowEpochMinute % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY
+        val localMinuteOfDay = (localHourMinute.first * 60L + localHourMinute.second)
+            .coerceIn(0L, MINUTES_PER_DAY - 1L)
+        var diff = localMinuteOfDay - utcMinuteOfDay
+        if (diff > MINUTES_PER_DAY / 2L) diff -= MINUTES_PER_DAY
+        if (diff < -MINUTES_PER_DAY / 2L) diff += MINUTES_PER_DAY
+        return diff
+    }
+
     fun buildAlarmPlan(
         firstSlot: FirstDoseSlot,
         nowEpochMinute: Long,

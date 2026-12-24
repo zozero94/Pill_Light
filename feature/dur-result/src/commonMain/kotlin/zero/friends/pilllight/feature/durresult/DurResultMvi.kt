@@ -320,7 +320,7 @@ class DurResultViewModel(
 
         reevaluateJob = viewModelScope.launch {
             val existing = medicationRepository.getActiveMedications()
-                .filter { it.remainingDoses > 0 }
+                .filter { !it.isCompleted }
                 .map { it.drug }
             val latestDrugs = currentState.prescription?.drugs ?: return@launch
             val updatedDur = evaluateDurSignalUseCase(latestDrugs, existing)
@@ -1381,7 +1381,7 @@ private fun ScannedDrugCard(
                         text = caution,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = YakColors.OnYellowDark,
+                        color = YakColors.OnWarnYellowTint,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )

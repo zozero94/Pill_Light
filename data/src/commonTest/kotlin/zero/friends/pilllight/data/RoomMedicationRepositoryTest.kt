@@ -115,6 +115,23 @@ class RoomMedicationRepositoryTest {
                 .filter { it.prescriptionId == prescriptionId && it.status == DoseScheduleStatus.PENDING.name }
                 .sortedWith(compareBy({ it.scheduledEpochMinute }, { it.doseNumber }, { it.id }))
 
+        override suspend fun getPendingSchedulesForPrescriptions(
+            prescriptionIds: List<String>,
+        ): List<DoseScheduleEntity> {
+            val rxSet = prescriptionIds.toSet()
+            return schedules.value.values
+                .filter { it.prescriptionId in rxSet && it.status == DoseScheduleStatus.PENDING.name }
+                .sortedWith(compareBy({ it.scheduledEpochMinute }, { it.doseNumber }, { it.id }))
+        }
+
+        override suspend fun getUpcomingPendingSlotMinutes(fromMinute: Long, limit: Int): List<Long> =
+            schedules.value.values
+                .filter { it.status == DoseScheduleStatus.PENDING.name && it.scheduledEpochMinute >= fromMinute }
+                .map { it.scheduledEpochMinute }
+                .distinct()
+                .sorted()
+                .take(limit)
+
         override suspend fun getMedicationsForPrescriptions(prescriptionIds: List<String>): List<ActiveMedicationEntity> {
             val set = prescriptionIds.toSet()
             return items.value.values
@@ -218,6 +235,14 @@ class RoomMedicationRepositoryTest {
             dailyCount = 3,
             nextAlarmEpochMinute = 29_000_000L,
             syncedAtEpochMinute = 28_999_500L,
+            bagTitle = "내과 처방약",
+            cardGroupId = "group-100",
+            folderId = "folder-cold",
+            originalFolderId = "folder-orig",
+            sortOrder = 7,
+            alarmEnabled = false,
+            lastTakenAtEpochMinute = 28_999_900L,
+            completedAtEpochMinute = 29_000_100L,
         )
 
         assertEquals(original, original.toEntity().toDomain())
@@ -496,5 +521,71 @@ class RoomMedicationRepositoryTest {
         repo.deleteFolder(fSupp.id)
         val afterDelete = repo.getActiveMedications().first { it.prescriptionId == "rx-omega" }
         assertEquals(null, afterDelete.folderId)
+    }
+
+    @Test
+    fun mergeCardGroupsUsesLocalTimezoneOffsetSoKstLunchAndDinnerDoNotCollide() = runTest {
+        val dao = FakeMedicationDao()
+        val repo = RoomMedicationRepository(dao)
+        val drugA = DrugSummary("1", "감기약", "C1", "성분1", "감기", "완화")
+        val drugB = DrugSummary("2", "위장약", "C2", "성분2", "위장", "보호")
+
+        // KST = UTC+9 (+540 min). Day 20000 KST 00:00 = 20000*1440 - 540 UTC.
+        val kstOffset = 540L
+        val kstMidnightUtc = 20_000L * 1440L - kstOffset
+        val targetLunch = kstMidnightUtc + 12 * 60L + 30L // 12:30 KST = 03:30 UTC
+        val targetDinner = kstMidnightUtc + 18 * 60L + 30L // 18:30 KST = 09:30 UTC
+        val sourceLunch = kstMidnightUtc + 13 * 60L // 13:00 KST = 04:00 UTC
+        val sourceDinner = kstMidnightUtc + 19 * 60L // 19:00 KST = 10:00 UTC
+
+        repo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(id = "rx-a", prescriptionId = "rx-a", drug = drugA, remainingDoses = 2, totalDoses = 2, dailyCount = 2, nextAlarmEpochMinute = targetLunch),
+            ),
+            alarmEpochMinutes = listOf(targetLunch, targetDinner),
+        )
+        repo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(id = "rx-b", prescriptionId = "rx-b", drug = drugB, remainingDoses = 2, totalDoses = 2, dailyCount = 2, nextAlarmEpochMinute = sourceLunch),
+            ),
+            alarmEpochMinutes = listOf(sourceLunch, sourceDinner),
+        )
+
+        repo.mergeCardGroups(sourceGroupId = "rx-b", targetGroupId = "rx-a", localUtcOffsetMinutes = kstOffset)
+
+        val sourceSchedules = dao.getPendingSchedulesForPrescription("rx-b").map { it.scheduledEpochMinute }
+        assertEquals(listOf(targetLunch, targetDinner), sourceSchedules)
+    }
+
+    @Test
+    fun mergeCardGroupsRejectsMixingAlarmPrescriptionWithPrnOtc() = runTest {
+        val repo = RoomMedicationRepository(FakeMedicationDao())
+        val rxDrug = DrugSummary("1", "감기약", "C1", "성분1", "감기", "완화")
+        val otcDrug = DrugSummary("2", "타이레놀", "C2", "아세트아미노펜", "해열진통", "완화")
+
+        repo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(id = "rx-1", prescriptionId = "rx-1", drug = rxDrug, remainingDoses = 3, totalDoses = 3, dailyCount = 3, nextAlarmEpochMinute = 10_000L),
+            ),
+            alarmEpochMinutes = listOf(10_000L, 10_360L, 10_720L),
+        )
+        repo.registerPrnMedication(
+            ActiveMedication(
+                id = "prn-1",
+                prescriptionId = "prn-1",
+                drug = otcDrug,
+                remainingDoses = 0,
+                totalDoses = 0,
+                dailyCount = 0,
+                nextAlarmEpochMinute = Long.MAX_VALUE,
+                alarmEnabled = false,
+            ),
+        )
+
+        repo.mergeCardGroups(sourceGroupId = "prn-1", targetGroupId = "rx-1")
+
+        val prnAfter = repo.getActiveMedications().first { it.prescriptionId == "prn-1" }
+        assertEquals("", prnAfter.cardGroupId)
+        assertFalse(prnAfter.alarmEnabled)
     }
 }
