@@ -137,11 +137,6 @@ private data class EdgeDrugSearchResponse(
 )
 
 @Serializable
-private data class EdgeDrugRefreshRequest(
-    val names: List<String>,
-)
-
-@Serializable
 private data class EdgeErrorResponse(
     val error: String = "unknown_error",
     val message: String? = null,
@@ -232,30 +227,6 @@ class PillLightEdgeApi(
             transport.get(
                 path = "/v1/drugs/search",
                 queryParams = mapOf("q" to trimmed),
-            )
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Throwable) {
-            return emptyList()
-        }
-        if (response.statusCode !in 200..299) return emptyList()
-        return runCatching {
-            json.decodeFromString<EdgeDrugSearchResponse>(response.body).items
-        }.getOrDefault(emptyList())
-    }
-
-    suspend fun refreshDrugs(names: List<String>): List<DrugSummary> {
-        val sanitized = names
-            .map { it.trim() }
-            .filter { it.length >= 2 }
-            .distinct()
-            .take(6)
-        if (sanitized.isEmpty()) return emptyList()
-        val body = json.encodeToString(EdgeDrugRefreshRequest(names = sanitized))
-        val response = try {
-            transport.postJson(
-                path = "/v1/drugs/refresh",
-                body = body,
             )
         } catch (ce: CancellationException) {
             throw ce

@@ -104,11 +104,9 @@ interface DurRuleRow {
 const DAILY_SCAN_LIMIT = 30;
 const DAILY_IP_SCAN_LIMIT = 45;
 const DAILY_IP_SEARCH_UPSTREAM_LIMIT = 200;
-const DAILY_IP_REFRESH_LIMIT = 30;
 const QUOTA_HASH_SALT = "pill-light-quota-v1:";
 const MAX_BODY_CHARS = 5_000_000;
 const MAX_DRUGS_PER_BAG = 8;
-const MAX_REFRESH_DRUGS = 6;
 const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const DRUG_PRUNE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const GEMINI_TOTAL_BUDGET_MS = 20_000;
@@ -138,10 +136,6 @@ export default {
 
       if (url.pathname === "/v1/drugs/search" && request.method === "GET") {
         return await handleDrugSearch(request, url, env, ctx);
-      }
-
-      if (url.pathname === "/v1/drugs/refresh" && request.method === "POST") {
-        return await handleDrugRefresh(request, env, ctx);
       }
 
       if (url.pathname === "/v1/bag/parse" && request.method === "POST") {
@@ -511,78 +505,6 @@ async function handleDrugSearch(
   }
 
   return jsonResponse({ items: items.slice(0, 20) }, 200);
-}
-
-async function handleDrugRefresh(
-  request: Request,
-  env: WorkerEnv,
-  ctx: ExecutionContext,
-): Promise<Response> {
-  let parsedRaw: unknown;
-  try {
-    parsedRaw = await request.json();
-  } catch {
-    return jsonResponse({ error: "invalid_json" }, 400);
-  }
-  const rawNames = (parsedRaw as { names?: unknown } | null)?.names;
-  if (!Array.isArray(rawNames)) {
-    return jsonResponse({ items: [] }, 200);
-  }
-
-  const names = Array.from(
-    new Set(
-      rawNames
-        .filter((v): v is string => typeof v === "string")
-        .map((v) => v.trim().slice(0, 60))
-        .filter((v) => v.length >= 2),
-    ),
-  ).slice(0, MAX_REFRESH_DRUGS);
-
-  if (names.length === 0) {
-    return jsonResponse({ items: [] }, 200);
-  }
-
-  const ipRaw = request.headers.get("CF-Connecting-IP")?.trim() || "unknown-ip";
-  const refreshQuotaKey = `refresh_ip:${await sha256Hex(QUOTA_HASH_SALT + ipRaw)}`;
-  const kstDate = kstDateString(Date.now());
-  const allowed = await tryConsumeQuota(
-    env.PILL_LIGHT_DB,
-    refreshQuotaKey,
-    kstDate,
-    DAILY_IP_REFRESH_LIMIT,
-  );
-  if (!allowed) {
-    console.log(JSON.stringify({ event: "drug_refresh_quota_exceeded", kstDate }));
-    return jsonResponse({ error: "daily_quota_exceeded", items: [] }, 429);
-  }
-
-  const enriched = await mapWithConcurrency(names, 3, (name) => resolveAndEnrichDrug(name, env));
-  const drugsToCache = enriched.filter((r) => r.shouldCache).map((r) => r.drug);
-  const pairsToCache: ContraindicationPairDto[] = [];
-  const seenPairs = new Set<string>();
-  for (const r of enriched) {
-    for (const pair of r.contraindications) {
-      const normalized = normalizePair(pair);
-      const key = `${normalized.codeA}|${normalized.codeB}`;
-      if (!seenPairs.has(key)) {
-        seenPairs.add(key);
-        pairsToCache.push(normalized);
-      }
-    }
-  }
-  if (drugsToCache.length > 0 || pairsToCache.length > 0) {
-    ctx.waitUntil(
-      Promise.all([
-        upsertDrugsToD1(env.PILL_LIGHT_DB, drugsToCache),
-        upsertDurRulesToD1(env.PILL_LIGHT_DB, pairsToCache),
-      ]),
-    );
-  }
-
-  const items = enriched
-    .map((r) => r.drug)
-    .filter((d) => !d.itemSeq.startsWith("ocr_"));
-  return jsonResponse({ items }, 200);
 }
 
 async function tryConsumeQuota(
