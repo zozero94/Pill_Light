@@ -865,14 +865,13 @@ async function resolveAndEnrichDrug(
     baseQuery;
 
   const efficacyGroup =
-    str(efcyItem?.EFFECT_NAME) ||
     str(efcyItem?.SERS_NAME) ||
-    str(pillItem?.CLASS_NAME) ||
-    str(tabooFirst?.CLASS_NAME) ||
+    str(efcyItem?.GROUP_NAME) ||
     "";
 
   const oneLineEfficacy =
     str(pillItem?.CLASS_NAME) ||
+    str(efcyItem?.SERS_NAME) ||
     str(efcyItem?.EFFECT_NAME) ||
     DEFAULT_EFFICACY_FALLBACK;
 
