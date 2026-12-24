@@ -302,18 +302,55 @@ class DurResultViewModelTest {
     }
 
     @Test
-    fun formatDrugWithIngredientSkipsDuplicateParentheticalIngredient() {
+    fun extractDistinctIngredientSubtitleSkipsDuplicateIngredient() {
         assertEquals(
-            "뮤테란캡슐200밀리그램(아세틸시스테인)",
-            formatDrugWithIngredient("뮤테란캡슐200밀리그램(아세틸시스테인)", "아세틸시스테인"),
+            null,
+            extractDistinctIngredientSubtitle("뮤테란캡슐200밀리그램(아세틸시스테인)", "아세틸시스테인"),
         )
         assertEquals(
-            "이부프로펜정 400mg",
-            formatDrugWithIngredient("이부프로펜정 400mg", "이부프로펜"),
+            null,
+            extractDistinctIngredientSubtitle("이부프로펜정 400mg", "이부프로펜"),
         )
         assertEquals(
-            "코대원정 (아세트아미노펜)",
-            formatDrugWithIngredient("코대원정", "아세트아미노펜"),
+            "아세트아미노펜",
+            extractDistinctIngredientSubtitle("코대원정", "아세트아미노펜"),
         )
+    }
+
+    @Test
+    fun efficacyDuplicateOnlyWarnKeepsAllNewDrugsWhenRegisteringAlarms() = runTest(dispatcher) {
+        val chlorpheniramine = DrugSummary("12", "페니라민정", "INGR_CHLO", "클로르페니라민말레산염", "항히스타민제", "항히스타민제")
+        val levocetirizine = DrugSummary("11", "레보코나진정", "INGR_LEVO", "레보세티리진염산염", "항히스타민제", "항히스타민제")
+        val erdosteine = DrugSummary("10", "엘도신캡슐", "INGR_ERDO", "에르도스테인", "", "진해거담제")
+
+        val medRepo = FakeMedicationRepository(
+            initial = listOf(ActiveMedication("existing-1", chlorpheniramine, 10, 10, 1, 1000L)),
+        )
+        val alarmScheduler = FakeAlarmScheduler()
+        val vm = DurResultViewModel(
+            bagScannerRepository = FakeBagScannerRepository(
+                ScannedPrescription(listOf(levocetirizine, erdosteine), dailyCount = 2, totalDays = 3),
+            ),
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            alarmScheduler = alarmScheduler,
+            clockProvider = FakeClockProvider(epochMinutes = 12 * 60L, hour = 12, minute = 0),
+        )
+
+        vm.onIntent(DurResultIntent.StartAnalysis)
+        advanceUntilIdle()
+
+        assertTrue(vm.state.value.hasConflicts)
+        assertTrue(vm.state.value.isEfficacyOnlyWarn)
+        assertFalse(vm.state.value.hasBlockingConflicts)
+        assertEquals(listOf("레보코나진정", "엘도신캡슐"), vm.state.value.safeDrugs.map { it.name })
+
+        vm.onIntent(DurResultIntent.ConfirmRegisterAlarms)
+        advanceUntilIdle()
+
+        val savedNames = medRepo.getActiveMedications().map { it.drug.name }
+        assertTrue("레보코나진정" in savedNames)
+        assertTrue("엘도신캡슐" in savedNames)
+        assertEquals(DurResultEffect.AlarmsRegistered(6), vm.effect.first())
     }
 }

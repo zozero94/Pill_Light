@@ -119,11 +119,15 @@ data class DurResultUiState(
     val hasConflicts: Boolean get() = durResult.alerts.isNotEmpty()
     val hasDanger: Boolean get() = durResult.alerts.any { it.severity == DurSignal.DANGER }
     val hasWarn: Boolean get() = durResult.alerts.any { it.severity == DurSignal.WARN }
+    val hasBlockingConflicts: Boolean
+        get() = durResult.alerts.any { it.type != DurAlertType.EFFICACY_DUPLICATE }
+    val isEfficacyOnlyWarn: Boolean get() = hasConflicts && !hasBlockingConflicts
     val unverifiedDrugCount: Int get() = prescription?.drugs?.count { !it.isMfdsVerified } ?: 0
 
-    private val conflictingNewDrugKeys: Set<String>
+    private val blockingNewDrugKeys: Set<String>
         get() = buildSet {
             for (alert in durResult.alerts) {
+                if (alert.type == DurAlertType.EFFICACY_DUPLICATE) continue
                 if (alert.newDrugItemSeq.isNotBlank()) add("seq:${alert.newDrugItemSeq}")
                 add("name:${alert.newDrugName}")
                 if (alert.isIntraPrescription) {
@@ -136,8 +140,8 @@ data class DurResultUiState(
     val safeDrugs: List<DrugSummary>
         get() {
             val all = prescription?.drugs.orEmpty()
-            if (!hasConflicts) return all
-            val blocked = conflictingNewDrugKeys
+            if (!hasBlockingConflicts) return all
+            val blocked = blockingNewDrugKeys
             return all.filterNot { drug ->
                 ("seq:${drug.itemSeq}" in blocked) || ("name:${drug.name}" in blocked)
             }
@@ -147,9 +151,18 @@ data class DurResultUiState(
         get() {
             val all = prescription?.drugs.orEmpty()
             if (!hasConflicts) return 0
-            val blocked = conflictingNewDrugKeys
+            val allAlertKeys = buildSet {
+                for (alert in durResult.alerts) {
+                    if (alert.newDrugItemSeq.isNotBlank()) add("seq:${alert.newDrugItemSeq}")
+                    add("name:${alert.newDrugName}")
+                    if (alert.isIntraPrescription) {
+                        if (alert.conflictingDrugItemSeq.isNotBlank()) add("seq:${alert.conflictingDrugItemSeq}")
+                        add("name:${alert.conflictingDrugName}")
+                    }
+                }
+            }
             val matched = all.count { drug ->
-                ("seq:${drug.itemSeq}" in blocked) || ("name:${drug.name}" in blocked)
+                ("seq:${drug.itemSeq}" in allAlertKeys) || ("name:${drug.name}" in allAlertKeys)
             }
             return if (matched > 0) matched else durResult.alerts.size
         }
@@ -850,6 +863,14 @@ private fun DurHeadlineBlock(state: DurResultUiState) {
                 color = YakColors.TextSecondary,
                 textAlign = TextAlign.Center,
             )
+        } else if (state.isEfficacyOnlyWarn) {
+            Text(
+                text = "같은 계열 약이 ${state.durResult.alerts.size}건 겹쳐요. 처방받은 약이라면 주의사항만 확인하세요",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                color = YakColors.TextSecondary,
+                textAlign = TextAlign.Center,
+            )
         }
     }
 }
@@ -869,9 +890,6 @@ private fun DurConflictCard(
         else -> "성분중복 · 주의"
     }
     val connector = if (isDanger) "↔" else "+"
-    val partnerTag = if (alert.isIntraPrescription) "[새 약봉투]" else "[복용 중]"
-    val leftLabel = formatDrugWithIngredient(alert.newDrugName, alert.newDrugIngredientName)
-    val rightLabel = formatDrugWithIngredient(alert.conflictingDrugName, alert.conflictingDrugIngredientName)
 
     Column(
         modifier = modifier
@@ -912,18 +930,70 @@ private fun DurConflictCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(
-                text = "[새 약봉투] $leftLabel $connector $partnerTag $rightLabel",
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold,
-                color = YakColors.TextPrimary,
-                lineHeight = 22.sp,
+            DurComparisonDrugBox(
+                sourceLabel = "새 약봉투",
+                isNewBag = true,
+                drugName = alert.newDrugName,
+                ingredientName = alert.newDrugIngredientName,
             )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(1.dp)
+                        .background(YakColors.DividerSubtle),
+                )
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(if (isDanger) YakColors.DangerRedTint else YakColors.CardInnerRowBg)
+                        .border(
+                            width = 1.dp,
+                            color = if (isDanger) YakColors.DangerRed.copy(alpha = 0.35f) else YakColors.BorderSubtle,
+                            shape = CircleShape,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = connector,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = if (isDanger) YakColors.OnDangerRedTint else YakColors.TextSecondary,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(1.dp)
+                        .background(YakColors.DividerSubtle),
+                )
+            }
+
+            DurComparisonDrugBox(
+                sourceLabel = if (alert.isIntraPrescription) "새 약봉투" else "복용 중",
+                isNewBag = alert.isIntraPrescription,
+                drugName = alert.conflictingDrugName,
+                ingredientName = alert.conflictingDrugIngredientName,
+            )
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(YakColors.DividerSubtle),
+            )
+
             Text(
                 text = alert.reason,
-                fontSize = 14.sp,
+                fontSize = 13.5.sp,
                 fontWeight = FontWeight.Medium,
                 color = YakColors.TextSecondary,
                 lineHeight = 20.sp,
@@ -932,18 +1002,68 @@ private fun DurConflictCard(
     }
 }
 
+@Composable
+private fun DurComparisonDrugBox(
+    sourceLabel: String,
+    isNewBag: Boolean,
+    drugName: String,
+    ingredientName: String,
+) {
+    val cleanName = drugName.trim()
+    val subIngredient = extractDistinctIngredientSubtitle(cleanName, ingredientName)
+    val chipBg = if (isNewBag) YakColors.SafeGreenTint else YakColors.SoftSurfaceChip
+    val chipText = if (isNewBag) YakColors.OnSafeGreenTint else YakColors.TextSecondary
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(YakColors.CardInnerRowBg)
+            .border(1.dp, YakColors.DividerSubtle, RoundedCornerShape(14.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .background(chipBg)
+                .padding(horizontal = 9.dp, vertical = 3.dp),
+        ) {
+            Text(
+                text = sourceLabel,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = chipText,
+            )
+        }
+        Text(
+            text = cleanName,
+            fontSize = 15.5.sp,
+            fontWeight = FontWeight.Bold,
+            color = YakColors.TextPrimary,
+            lineHeight = 21.sp,
+        )
+        if (subIngredient != null) {
+            Text(
+                text = subIngredient,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = YakColors.TextSecondary,
+                lineHeight = 18.sp,
+            )
+        }
+    }
+}
+
 private val INGREDIENT_DEDUPE_REGEX = Regex("[\\s·(),/-]")
 
-internal fun formatDrugWithIngredient(name: String, ingredientName: String): String {
+internal fun extractDistinctIngredientSubtitle(name: String, ingredientName: String): String? {
     val cleanName = name.trim()
     val cleanIngredient = ingredientName.trim()
+    if (cleanIngredient.isBlank()) return null
     val compactName = cleanName.replace(INGREDIENT_DEDUPE_REGEX, "").lowercase()
     val compactIngredient = cleanIngredient.replace(INGREDIENT_DEDUPE_REGEX, "").lowercase()
-    return if (compactIngredient.isNotBlank() && !compactName.contains(compactIngredient)) {
-        "$cleanName ($cleanIngredient)"
-    } else {
-        cleanName
-    }
+    return if (compactName.contains(compactIngredient)) null else cleanIngredient
 }
 
 @Composable
@@ -1031,10 +1151,10 @@ private fun FirstDoseSelectionCard(
     onSelectSlot: (FirstDoseSlot) -> Unit,
     onDismissTooltip: () -> Unit,
 ) {
-    val cardTitle = if (isCompactConflictMode) {
-        "충돌 없는 약(${state.safeDrugs.size}종) 첫 복용 시간"
-    } else {
-        "첫 복용을 언제 시작할까요?"
+    val cardTitle = when {
+        isCompactConflictMode && state.hasBlockingConflicts -> "충돌 없는 약(${state.safeDrugs.size}종) 첫 복용 시간"
+        isCompactConflictMode -> "첫 복용 시간"
+        else -> "첫 복용을 언제 시작할까요?"
     }
 
     Column(
@@ -1245,7 +1365,11 @@ private fun DurBottomActionBar(
                     ),
                 ) {
                     Text(
-                        text = "충돌 약 빼고 안전한 약만 알람 켜기",
+                        text = if (state.isEfficacyOnlyWarn) {
+                            "주의사항 확인하고 전체 알람 켜기"
+                        } else {
+                            "충돌 약 빼고 안전한 약만 알람 켜기"
+                        },
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
                         textAlign = TextAlign.Center,

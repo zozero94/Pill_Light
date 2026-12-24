@@ -60,7 +60,7 @@ class EvaluateDurSignalUseCase(
                             severity = DurSignal.WARN,
                             newDrugName = newDrug.name,
                             conflictingDrugName = existing.name,
-                            reason = "${newDrug.efficacyGroup} 효능이 겹쳐요. 함께 드시기 전 약사·의사에게 확인해 주세요",
+                            reason = "같은 계열(${newDrug.efficacyGroup}) 약이에요. 함께 처방받은 경우 단기 병용할 수 있지만, 졸음 등 부작용이 겹치지 않는지 살펴주세요",
                             newDrugItemSeq = newDrug.itemSeq,
                             newDrugIngredientName = newDrug.ingredientName,
                             conflictingDrugItemSeq = existing.itemSeq,

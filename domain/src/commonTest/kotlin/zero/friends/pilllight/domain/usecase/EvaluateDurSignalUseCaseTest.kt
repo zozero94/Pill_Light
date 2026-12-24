@@ -65,4 +65,26 @@ class EvaluateDurSignalUseCaseTest {
         assertEquals("4", result.alerts[1].newDrugItemSeq)
         assertEquals("아세트아미노펜", result.alerts[1].newDrugIngredientName)
     }
+
+    @Test
+    fun distinctSubclassesLikeExpectorantAndAntihistamineAreSafeWhileSameSubclassWarns() = runTest {
+        val erdosteine = DrugSummary("10", "엘도신캡슐(에르도스테인)", "INGR_ERDO", "에르도스테인", "", "진해거담제")
+        val levocetirizine = DrugSummary("11", "레보코나진정(레보세티리진염산염)", "INGR_LEVO", "레보세티리진염산염", "항히스타민제", "항히스타민제")
+        val chlorpheniramine = DrugSummary("12", "페니라민정(클로르페니라민말레산염)", "INGR_CHLO", "클로르페니라민말레산염", "항히스타민제", "항히스타민제")
+
+        val expectorantResult = useCase(
+            newDrugs = listOf(erdosteine),
+            existingDrugs = listOf(chlorpheniramine),
+        )
+        assertEquals(DurSignal.SAFE, expectorantResult.overallSignal)
+        assertTrue(expectorantResult.alerts.isEmpty())
+
+        val antihistamineResult = useCase(
+            newDrugs = listOf(levocetirizine),
+            existingDrugs = listOf(chlorpheniramine),
+        )
+        assertEquals(DurSignal.WARN, antihistamineResult.overallSignal)
+        assertEquals(DurAlertType.EFFICACY_DUPLICATE, antihistamineResult.alerts.single().type)
+        assertTrue(antihistamineResult.alerts.single().reason.contains("단기 병용"))
+    }
 }
