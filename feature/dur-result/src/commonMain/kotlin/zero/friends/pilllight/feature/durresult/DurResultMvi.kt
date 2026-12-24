@@ -79,6 +79,7 @@ import zero.friends.pilllight.core.designsystem.DurRoulettePhase
 import zero.friends.pilllight.core.designsystem.PillThumbnail
 import zero.friends.pilllight.core.designsystem.YakColors
 import zero.friends.pilllight.core.designsystem.YakTestTags
+import zero.friends.pilllight.core.designsystem.YakTrafficLightEmblem
 import zero.friends.pilllight.core.model.ActiveMedication
 import zero.friends.pilllight.core.model.BagScanError
 import zero.friends.pilllight.core.model.DoseAlarmPlan
@@ -636,32 +637,12 @@ private fun DurResultTopHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 68.dp)
             .padding(horizontal = 20.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                modifier = Modifier
-                    .background(YakColors.SafeGreen, RoundedCornerShape(999.dp))
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(Modifier.size(6.dp).background(Color.White.copy(alpha = 0.4f), CircleShape))
-                Box(Modifier.size(6.dp).background(Color.White.copy(alpha = 0.4f), CircleShape))
-                Box(Modifier.size(6.dp).background(Color.White, CircleShape))
-            }
-            Text(
-                text = "약신호등",
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold,
-                color = YakColors.TextPrimary,
-            )
-        }
+        YakTrafficLightEmblem()
 
         if (showQuickAdd) {
             Box(
