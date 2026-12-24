@@ -1,14 +1,18 @@
 package zero.friends.pilllight.feature.mybags
 
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import zero.friends.pilllight.core.model.ActiveMedication
 import zero.friends.pilllight.core.model.BagFolder
 import zero.friends.pilllight.core.model.DurSignal
 import zero.friends.pilllight.core.mvi.ClockProvider
 import zero.friends.pilllight.core.mvi.MviViewModel
+import zero.friends.pilllight.domain.repository.AlarmScheduler
 import zero.friends.pilllight.domain.repository.MedicationRepository
 import zero.friends.pilllight.domain.usecase.DoseScheduleCalculator
 import zero.friends.pilllight.domain.usecase.EvaluateDurSignalUseCase
@@ -17,6 +21,8 @@ class MyBagsViewModel(
     private val medicationRepository: MedicationRepository,
     private val evaluateDurSignalUseCase: EvaluateDurSignalUseCase,
     private val clockProvider: ClockProvider,
+    private val alarmScheduler: AlarmScheduler? = null,
+    private val durDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : MviViewModel<MyBagsUiState, MyBagsIntent, MyBagsEffect>(MyBagsUiState()) {
 
     private var blockedMergePairs: Set<Pair<String, String>> = emptySet()
@@ -167,14 +173,26 @@ class MyBagsViewModel(
             }
 
             is MyBagsIntent.UpdateDragTarget -> {
-                val draggedId = currentState.dragState.draggedCardGroupId ?: return
+                val drag = currentState.dragState
+                val draggedId = drag.draggedCardGroupId ?: return
                 when (val target = intent.target) {
-                    DragDropTarget.None -> updateState {
-                        copy(dragState = dragState.copy(hoverMergeTargetId = null, isHoverMergeBlockedByDur = false, reorderInsertIndex = null))
+                    DragDropTarget.None -> {
+                        if (drag.hoverMergeTargetId == null &&
+                            !drag.isHoverMergeBlockedByDur &&
+                            drag.reorderInsertIndex == null
+                        ) return
+                        updateState {
+                            copy(dragState = dragState.copy(hoverMergeTargetId = null, isHoverMergeBlockedByDur = false, reorderInsertIndex = null))
+                        }
                     }
 
                     is DragDropTarget.Merge -> {
-                        val isBlocked = isPairMergeBlocked(draggedId, target.targetCardGroupId)
+                        val isBlocked = isPairMergeBlocked(draggedId, target.targetCardGroupId) ||
+                            isMixedAlarmPair(draggedId, target.targetCardGroupId)
+                        if (drag.hoverMergeTargetId == target.targetCardGroupId &&
+                            drag.isHoverMergeBlockedByDur == isBlocked &&
+                            drag.reorderInsertIndex == null
+                        ) return
                         updateState {
                             copy(
                                 dragState = dragState.copy(
@@ -187,6 +205,10 @@ class MyBagsViewModel(
                     }
 
                     is DragDropTarget.Reorder -> {
+                        if (drag.hoverMergeTargetId == null &&
+                            !drag.isHoverMergeBlockedByDur &&
+                            drag.reorderInsertIndex == target.targetIndex
+                        ) return
                         updateState {
                             copy(
                                 dragState = dragState.copy(
@@ -239,10 +261,12 @@ class MyBagsViewModel(
 
             is MyBagsIntent.CompleteCardGroup -> {
                 viewModelScope.launch {
+                    val nowMin = clockProvider.nowEpochMinutes()
                     medicationRepository.completeCardGroup(
                         cardGroupId = intent.cardGroupId,
-                        completedAtEpochMinute = clockProvider.nowEpochMinutes(),
+                        completedAtEpochMinute = nowMin,
                     )
+                    syncUpcomingAlarms(nowMin)
                     updateState {
                         copy(
                             cardActionSheet = CardActionSheetState(),
@@ -306,6 +330,12 @@ class MyBagsViewModel(
         val insertIndex = drag.reorderInsertIndex
 
         if (hoverTargetId != null) {
+            if (isMixedAlarmPair(draggedId, hoverTargetId)) {
+                val msg = "알람 약과 무알람 상비약은 한 카드로 합칠 수 없어요"
+                updateState { copy(dragState = DragState(), feedbackBanner = msg) }
+                sendEffect(MyBagsEffect.ShowToast(msg))
+                return
+            }
             if (drag.isHoverMergeBlockedByDur) {
                 val msg = "병용금기 약끼리는 한 알람으로 합칠 수 없어요"
                 updateState { copy(dragState = DragState(), feedbackBanner = msg) }
@@ -316,10 +346,17 @@ class MyBagsViewModel(
             val targetCard = currentState.activeCards.firstOrNull { it.cardGroupId == hoverTargetId }
             updateState { copy(dragState = DragState(), dragHintDismissed = true) }
             viewModelScope.launch {
+                val nowMin = clockProvider.nowEpochMinutes()
+                val localOffset = DoseScheduleCalculator.computeLocalUtcOffsetMinutes(
+                    nowEpochMinute = nowMin,
+                    localHourMinute = clockProvider.currentHourMinute(),
+                )
                 medicationRepository.mergeCardGroups(
                     sourceGroupId = draggedId,
                     targetGroupId = hoverTargetId,
+                    localUtcOffsetMinutes = localOffset,
                 )
+                syncUpcomingAlarms(nowMin)
                 val msg = if (targetCard?.folderName != null && sourceCard?.folderId != targetCard.folderId) {
                     "'${targetCard.folderName}' 폴더로 한 알람 묶음이 합쳐졌어요"
                 } else {
@@ -357,6 +394,18 @@ class MyBagsViewModel(
     private fun isPairMergeBlocked(idA: String, idB: String): Boolean =
         (idA to idB) in blockedMergePairs || (idB to idA) in blockedMergePairs
 
+    private fun isMixedAlarmPair(idA: String, idB: String): Boolean {
+        val cardA = currentState.activeCards.firstOrNull { it.cardGroupId == idA } ?: return false
+        val cardB = currentState.activeCards.firstOrNull { it.cardGroupId == idB } ?: return false
+        return cardA.alarmEnabled != cardB.alarmEnabled
+    }
+
+    private suspend fun syncUpcomingAlarms(nowMin: Long) {
+        val scheduler = alarmScheduler ?: return
+        val upcomingSlots = medicationRepository.getUpcomingPendingAlarmMinutes(nowMin)
+        scheduler.syncUnifiedSlotAlarms(upcomingSlots)
+    }
+
     private suspend fun rebuildState(
         medications: List<ActiveMedication>,
         folders: List<BagFolder>,
@@ -388,41 +437,43 @@ class MyBagsViewModel(
             )
         }
 
-        // Pre-compute pairwise DUR safety & per-card caution badges
-        val blocked = mutableSetOf<Pair<String, String>>()
-        val cautionByCardId = mutableMapOf<String, String>()
-        for (i in rawActiveCards.indices) {
-            for (j in i + 1 until rawActiveCards.size) {
-                val a = rawActiveCards[i]
-                val b = rawActiveCards[j]
-                val dur = evaluateDurSignalUseCase(a.allDrugs, b.allDrugs)
-                if (dur.overallSignal == DurSignal.DANGER) {
-                    blocked += (a.cardGroupId to b.cardGroupId)
-                    val alert = dur.alerts.firstOrNull { it.severity == DurSignal.DANGER }
-                    if (alert != null) {
+        // Pre-compute pairwise cross-card DUR safety & per-card caution badges off the main thread
+        val (blocked, cautionByCardId) = withContext(durDispatcher) {
+            val blockedPairs = mutableSetOf<Pair<String, String>>()
+            val cautions = mutableMapOf<String, String>()
+            for (i in rawActiveCards.indices) {
+                for (j in i + 1 until rawActiveCards.size) {
+                    val a = rawActiveCards[i]
+                    val b = rawActiveCards[j]
+                    val dur = evaluateDurSignalUseCase(a.allDrugs, b.allDrugs)
+                    val crossAlerts = dur.alerts.filterNot { it.isIntraPrescription }
+                    val dangerAlert = crossAlerts.firstOrNull { it.severity == DurSignal.DANGER }
+                    if (dangerAlert != null) {
+                        blockedPairs += (a.cardGroupId to b.cardGroupId)
                         val bLabel = b.allDrugs.firstOrNull()?.efficacyGroup?.takeIf { it.isNotBlank() }
-                            ?: alert.conflictingDrugName
+                            ?: dangerAlert.conflictingDrugName
                         val aLabel = a.allDrugs.firstOrNull()?.efficacyGroup?.takeIf { it.isNotBlank() }
-                            ?: alert.newDrugName
-                        if (a.cardGroupId !in cautionByCardId) {
-                            cautionByCardId[a.cardGroupId] = "${bLabel}와 함께 복용 주의"
+                            ?: dangerAlert.newDrugName
+                        if (a.cardGroupId !in cautions) {
+                            cautions[a.cardGroupId] = "${bLabel}와 함께 복용 주의"
                         }
-                        if (b.cardGroupId !in cautionByCardId) {
-                            cautionByCardId[b.cardGroupId] = "${aLabel}와 함께 복용 주의"
+                        if (b.cardGroupId !in cautions) {
+                            cautions[b.cardGroupId] = "${aLabel}와 함께 복용 주의"
                         }
-                    }
-                } else if (dur.overallSignal == DurSignal.WARN) {
-                    val alert = dur.alerts.firstOrNull()
-                    if (alert != null) {
-                        if (a.cardGroupId !in cautionByCardId) {
-                            cautionByCardId[a.cardGroupId] = "${alert.conflictingDrugName}와 성분 중복 주의"
-                        }
-                        if (b.cardGroupId !in cautionByCardId) {
-                            cautionByCardId[b.cardGroupId] = "${alert.newDrugName}와 성분 중복 주의"
+                    } else {
+                        val warnAlert = crossAlerts.firstOrNull { it.severity == DurSignal.WARN }
+                        if (warnAlert != null) {
+                            if (a.cardGroupId !in cautions) {
+                                cautions[a.cardGroupId] = "${warnAlert.conflictingDrugName}와 성분 중복 주의"
+                            }
+                            if (b.cardGroupId !in cautions) {
+                                cautions[b.cardGroupId] = "${warnAlert.newDrugName}와 성분 중복 주의"
+                            }
                         }
                     }
                 }
             }
+            blockedPairs to cautions
         }
         blockedMergePairs = blocked
 

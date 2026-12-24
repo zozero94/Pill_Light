@@ -88,10 +88,12 @@ abstract class AppComponent(
         searchDrugsByChoseongUseCase: SearchDrugsByChoseongUseCase,
         medicationRepository: MedicationRepository,
         clockProvider: ClockProvider,
+        alarmScheduler: AlarmScheduler,
     ): MedicineSearchViewModel = MedicineSearchViewModel(
         searchDrugsUseCase = searchDrugsByChoseongUseCase,
         medicationRepository = medicationRepository,
         clockProvider = clockProvider,
+        alarmScheduler = alarmScheduler,
     )
 
     @Provides
@@ -99,10 +101,12 @@ abstract class AppComponent(
         medicationRepository: MedicationRepository,
         evaluateDurSignalUseCase: EvaluateDurSignalUseCase,
         clockProvider: ClockProvider,
+        alarmScheduler: AlarmScheduler,
     ): MyBagsViewModel = MyBagsViewModel(
         medicationRepository = medicationRepository,
         evaluateDurSignalUseCase = evaluateDurSignalUseCase,
         clockProvider = clockProvider,
+        alarmScheduler = alarmScheduler,
     )
 
     abstract val onboardingViewModelFactory: () -> OnboardingViewModel

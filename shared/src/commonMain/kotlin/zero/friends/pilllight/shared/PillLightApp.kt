@@ -2,27 +2,13 @@ package zero.friends.pilllight.shared
 
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.Button
-import androidx.compose.material.ButtonDefaults
-import androidx.compose.material.MaterialTheme
-import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -34,28 +20,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.em
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.ImageLoader
 import coil3.compose.setSingletonImageLoaderFactory
 import coil3.request.crossfade
 import kotlin.time.TimeSource
-import zero.friends.pilllight.core.designsystem.CapsulePillIcon
-import zero.friends.pilllight.core.designsystem.YakBottomNavBar
 import zero.friends.pilllight.core.designsystem.YakColors
-import zero.friends.pilllight.core.designsystem.YakMainTab
 import zero.friends.pilllight.core.designsystem.YakSplashScreen
 import zero.friends.pilllight.core.designsystem.YakTheme
 import zero.friends.pilllight.feature.camera.CameraEffect
@@ -73,6 +44,7 @@ import zero.friends.pilllight.feature.medicinesearch.MedicineSearchEffect
 import zero.friends.pilllight.feature.medicinesearch.MedicineSearchScreen
 import zero.friends.pilllight.feature.medicinesearch.MedicineSearchViewModel
 import zero.friends.pilllight.feature.mybags.MyBagsEffect
+import zero.friends.pilllight.feature.mybags.MyBagsIntent
 import zero.friends.pilllight.feature.mybags.MyBagsScreen
 import zero.friends.pilllight.feature.mybags.MyBagsViewModel
 import zero.friends.pilllight.feature.onboarding.AppSettingsTarget
@@ -127,6 +99,7 @@ fun PillLightApp(
     var mainSubRouteName by rememberSaveable { mutableStateOf(MainSubRoute.HOME.name) }
     var scanSessionId by rememberSaveable { mutableIntStateOf(0) }
     var showQuickAddModal by rememberSaveable { mutableStateOf(false) }
+    var quickAddSessionId by rememberSaveable { mutableIntStateOf(0) }
     var awaitingCameraPermissionFromCamera by rememberSaveable { mutableStateOf(false) }
     var cameraPermissionDeniedInCamera by rememberSaveable { mutableStateOf(false) }
 
@@ -293,6 +266,7 @@ fun PillLightApp(
 
                                 HomeEffect.NavigateToQuickAdd -> {
                                     AnalyticsRegistry.current().logEvent("home_quick_add_tapped")
+                                    quickAddSessionId += 1
                                     showQuickAddModal = true
                                 }
 
@@ -316,7 +290,23 @@ fun PillLightApp(
                     val myBagsState by myBagsVm.state.collectAsState()
 
                     backHandler(route == currentRoute && !showQuickAddModal) {
-                        mainSubRouteName = MainSubRoute.HOME.name
+                        when {
+                            myBagsState.createFolderSheet.isVisible -> {
+                                myBagsVm.onIntent(MyBagsIntent.CloseCreateFolderSheet)
+                            }
+
+                            myBagsState.cardActionSheet.card != null -> {
+                                myBagsVm.onIntent(MyBagsIntent.CloseCardActionSheet)
+                            }
+
+                            myBagsState.folderManageSheet.folder != null -> {
+                                myBagsVm.onIntent(MyBagsIntent.CloseFolderManageSheet)
+                            }
+
+                            else -> {
+                                mainSubRouteName = MainSubRoute.HOME.name
+                            }
+                        }
                     }
 
                     LaunchedEffect(myBagsVm) {
@@ -334,6 +324,7 @@ fun PillLightApp(
 
                                 MyBagsEffect.NavigateToQuickAdd -> {
                                     AnalyticsRegistry.current().logEvent("my_bags_quick_add_tapped")
+                                    quickAddSessionId += 1
                                     showQuickAddModal = true
                                 }
 
@@ -600,7 +591,9 @@ fun PillLightApp(
         }
 
         if (showQuickAddModal) {
-            val searchVm: MedicineSearchViewModel = viewModel { appComponent.medicineSearchViewModelFactory() }
+            val searchVm: MedicineSearchViewModel = viewModel(key = "quick_add_$quickAddSessionId") {
+                appComponent.medicineSearchViewModelFactory()
+            }
             val searchState by searchVm.state.collectAsState()
             backHandler(true) { showQuickAddModal = false }
             LaunchedEffect(searchVm) {
@@ -620,6 +613,12 @@ fun PillLightApp(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .background(YakColors.CardWhite)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    )
                     .statusBarsPadding()
                     .navigationBarsPadding(),
             ) {

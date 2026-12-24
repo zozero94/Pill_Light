@@ -686,7 +686,7 @@ fun HomeScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(YakColors.CanvasBg)
-                .padding(horizontal = 24.dp, vertical = 6.dp),
+                .padding(start = 24.dp, end = 24.dp, top = 6.dp, bottom = 12.dp),
             contentAlignment = Alignment.Center,
         ) {
             bannerSlot(Modifier.fillMaxWidth())

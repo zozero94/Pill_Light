@@ -338,7 +338,7 @@ fun OnboardingScreen(
                             .background(YakColors.WarnYellowTint, CircleShape),
                         contentAlignment = Alignment.Center,
                     ) {
-                        RingingBellOutlineIcon(tint = YakColors.OnYellowDark, modifier = Modifier.size(22.dp))
+                        RingingBellOutlineIcon(tint = YakColors.OnWarnYellowTint, modifier = Modifier.size(22.dp))
                     }
 
                     Column(modifier = Modifier.weight(1f)) {

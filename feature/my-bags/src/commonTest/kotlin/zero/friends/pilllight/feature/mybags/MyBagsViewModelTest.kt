@@ -10,6 +10,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import zero.friends.pilllight.core.model.ActiveMedication
 import zero.friends.pilllight.core.model.DrugSummary
+import zero.friends.pilllight.core.testing.FakeAlarmScheduler
 import zero.friends.pilllight.core.testing.FakeClockProvider
 import zero.friends.pilllight.core.testing.FakeDrugCatalogRepository
 import zero.friends.pilllight.core.testing.FakeMedicationRepository
@@ -39,7 +40,7 @@ class MyBagsViewModelTest {
     fun emptyStateSummaryAndCompletedFilteringExcludeFinishedBagsFromAllTab() = runTest(dispatcher) {
         val medRepo = FakeMedicationRepository()
         val durUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository())
-        val vm = MyBagsViewModel(medRepo, durUseCase, FakeClockProvider())
+        val vm = MyBagsViewModel(medRepo, durUseCase, FakeClockProvider(), durDispatcher = dispatcher)
         advanceUntilIdle()
 
         assertTrue(vm.state.value.showEmptyState)
@@ -105,7 +106,7 @@ class MyBagsViewModelTest {
                 ),
             ),
         )
-        val vm = MyBagsViewModel(medRepo, EvaluateDurSignalUseCase(FakeDrugCatalogRepository()), FakeClockProvider())
+        val vm = MyBagsViewModel(medRepo, EvaluateDurSignalUseCase(FakeDrugCatalogRepository()), FakeClockProvider(), durDispatcher = dispatcher)
         advanceUntilIdle()
 
         assertEquals("복용 중인 약 2개 · 알람 켜짐 1개", vm.state.value.summaryText)
@@ -172,7 +173,7 @@ class MyBagsViewModelTest {
             ),
         )
         val catalog = FakeDrugCatalogRepository(contraindications = setOf("INGR_IBUP" to "INGR_ASPI"))
-        val vm = MyBagsViewModel(medRepo, EvaluateDurSignalUseCase(catalog), FakeClockProvider())
+        val vm = MyBagsViewModel(medRepo, EvaluateDurSignalUseCase(catalog), FakeClockProvider(), durDispatcher = dispatcher)
         advanceUntilIdle()
 
         // Hover rx-ibu over rx-asp -> blocked by DUR!
@@ -220,7 +221,7 @@ class MyBagsViewModelTest {
             ),
         )
         val clock = FakeClockProvider(epochMinutes = 14 * 60L + 10L, hour = 14, minute = 10)
-        val vm = MyBagsViewModel(medRepo, EvaluateDurSignalUseCase(FakeDrugCatalogRepository()), clock)
+        val vm = MyBagsViewModel(medRepo, EvaluateDurSignalUseCase(FakeDrugCatalogRepository()), clock, durDispatcher = dispatcher)
         advanceUntilIdle()
 
         assertEquals("복용 중인 약 1개 · 알람 켜짐 0개", vm.state.value.summaryText)
@@ -232,5 +233,61 @@ class MyBagsViewModelTest {
         assertEquals(1, vm.state.value.activeCardCount)
         assertTrue(vm.state.value.completedCards.isEmpty())
         assertEquals("마지막 복용: 오늘 오후 2:10", vm.state.value.activeCards.single().lastTakenLabel)
+    }
+
+    @Test
+    fun mixedAlarmMergeIsBlockedAndCompleteSyncsUnifiedAlarms() = runTest(dispatcher) {
+        val medRepo = FakeMedicationRepository()
+        val alarmScheduler = FakeAlarmScheduler()
+        medRepo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = "rx-1",
+                    prescriptionId = "rx-1",
+                    drug = DrugSummary("1", "감기약", "C1", "성분1", "감기", "완화"),
+                    remainingDoses = 3,
+                    totalDoses = 3,
+                    dailyCount = 3,
+                    nextAlarmEpochMinute = 10_000L,
+                    alarmEnabled = true,
+                ),
+            ),
+            alarmEpochMinutes = listOf(10_000L, 10_360L, 10_720L),
+        )
+        medRepo.registerPrnMedication(
+            ActiveMedication(
+                id = "prn-1",
+                prescriptionId = "prn-1",
+                drug = DrugSummary("2", "타이레놀", "C2", "아세트아미노펜", "해열진통", "완화"),
+                remainingDoses = 0,
+                totalDoses = 0,
+                dailyCount = 0,
+                nextAlarmEpochMinute = Long.MAX_VALUE,
+                alarmEnabled = false,
+            ),
+        )
+
+        val vm = MyBagsViewModel(
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            clockProvider = FakeClockProvider(epochMinutes = 9_500L),
+            alarmScheduler = alarmScheduler,
+            durDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+
+        vm.onIntent(MyBagsIntent.StartDrag("prn-1"))
+        vm.onIntent(MyBagsIntent.UpdateDragTarget(DragDropTarget.Merge("rx-1", overlapRatio = 0.5f)))
+        assertTrue(vm.state.value.dragState.isHoverMergeBlockedByDur)
+        vm.onIntent(MyBagsIntent.EndDragAndCommit)
+        advanceUntilIdle()
+
+        assertEquals(2, vm.state.value.activeCardCount)
+        assertTrue(vm.state.value.feedbackBanner?.contains("합칠 수 없어요") == true)
+
+        vm.onIntent(MyBagsIntent.CompleteCardGroup("rx-1"))
+        advanceUntilIdle()
+        assertEquals(1, alarmScheduler.syncedUnifiedSlots.size)
+        assertTrue(alarmScheduler.syncedUnifiedSlots.last().isEmpty())
     }
 }

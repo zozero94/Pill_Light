@@ -1,6 +1,7 @@
 package zero.friends.pilllight.core.designsystem
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material.LocalContentColor
 import androidx.compose.material.MaterialTheme
 import androidx.compose.material.darkColors
 import androidx.compose.material.lightColors
@@ -28,6 +29,7 @@ data class YakColorPalette(
     val warnYellow: Color,
     val warnYellowTint: Color,
     val onYellowDark: Color,
+    val onWarnYellowTint: Color,
     val streakBadgeBg: Color,
     val streakBadgeInk: Color,
     val dangerRed: Color,
@@ -62,6 +64,7 @@ val LightYakColors = YakColorPalette(
     warnYellow = Color(0xFFFACC15),
     warnYellowTint = Color(0xFFFEF9C3),
     onYellowDark = Color(0xFF1F2937),
+    onWarnYellowTint = Color(0xFF1F2937),
     streakBadgeBg = Color(0xFFFFE083),
     streakBadgeInk = Color(0xFF231B00),
     dangerRed = Color(0xFFDC2626), // WCAG AA 4.83:1 with white text
@@ -99,6 +102,7 @@ val DarkYakColors = YakColorPalette(
     warnYellow = Color(0xFFFACC15),
     warnYellowTint = Color(0xFF332B10),
     onYellowDark = Color(0xFF1F2937),
+    onWarnYellowTint = Color(0xFFFACC15),
     streakBadgeBg = Color(0xFFFACC15),
     streakBadgeInk = Color(0xFF1F2937),
     dangerRed = Color(0xFFEF4444),
@@ -154,7 +158,10 @@ fun YakTheme(
             onError = Color.White,
         )
     }
-    CompositionLocalProvider(LocalYakColors provides palette) {
+    CompositionLocalProvider(
+        LocalYakColors provides palette,
+        LocalContentColor provides palette.textPrimary,
+    ) {
         MaterialTheme(
             colors = materialColors,
             content = content,
@@ -177,6 +184,7 @@ object YakColors {
     val WarnYellow: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.warnYellow
     val WarnYellowTint: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.warnYellowTint
     val OnYellowDark: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.onYellowDark
+    val OnWarnYellowTint: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.onWarnYellowTint
     val StreakBadgeBg: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.streakBadgeBg
     val StreakBadgeInk: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.streakBadgeInk
     val DangerRed: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.dangerRed
@@ -245,6 +253,8 @@ object YakTestTags {
     const val MY_BAGS_CARD_PREFIX = "my_bags_card_"
     const val MY_BAGS_PRN_TAKE_PREFIX = "my_bags_prn_take_"
     const val MY_BAGS_DRAG_HINT_BANNER = "my_bags_drag_hint_banner"
+    const val MY_BAGS_DRAG_HINT_CLOSE_BTN = "my_bags_drag_hint_close_btn"
+    const val MY_BAGS_FEEDBACK_BANNER = "my_bags_feedback_banner"
 
     const val FOLDER_SHEET_CONTAINER = "folder_sheet_container"
     const val FOLDER_NAME_INPUT = "folder_name_input"
@@ -253,4 +263,15 @@ object YakTestTags {
     const val FOLDER_CARD_ROW_PREFIX = "folder_card_row_"
     const val FOLDER_CREATE_SUBMIT_BTN = "folder_create_submit_btn"
     const val FOLDER_SHEET_CLOSE_BTN = "folder_sheet_close_btn"
+
+    const val CARD_ACTION_SHEET_CLOSE_BTN = "card_action_sheet_close_btn"
+    const val CARD_ACTION_UNMERGE_BTN = "card_action_unmerge_btn"
+    const val CARD_ACTION_FOLDER_NONE_CHIP = "card_action_folder_none_chip"
+    const val CARD_ACTION_FOLDER_CHIP_PREFIX = "card_action_folder_chip_"
+    const val CARD_ACTION_COMPLETE_BTN = "card_action_complete_btn"
+
+    const val FOLDER_MANAGE_CLOSE_BTN = "folder_manage_close_btn"
+    const val FOLDER_MANAGE_NAME_INPUT = "folder_manage_name_input"
+    const val FOLDER_MANAGE_SAVE_BTN = "folder_manage_save_btn"
+    const val FOLDER_MANAGE_DELETE_BTN = "folder_manage_delete_btn"
 }

@@ -9,14 +9,25 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.OutlinedTextField
 import androidx.compose.material.Text
+import androidx.compose.material.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -34,6 +45,7 @@ import zero.friends.pilllight.core.mvi.MviViewModel
 import zero.friends.pilllight.core.mvi.UiEffect
 import zero.friends.pilllight.core.mvi.UiIntent
 import zero.friends.pilllight.core.mvi.UiState
+import zero.friends.pilllight.domain.repository.AlarmScheduler
 import zero.friends.pilllight.domain.repository.MedicationRepository
 import zero.friends.pilllight.domain.usecase.SearchDrugsByChoseongUseCase
 
@@ -59,6 +71,7 @@ class MedicineSearchViewModel(
     private val searchDrugsUseCase: SearchDrugsByChoseongUseCase,
     private val medicationRepository: MedicationRepository,
     private val clockProvider: ClockProvider,
+    private val alarmScheduler: AlarmScheduler? = null,
 ) : MviViewModel<MedicineSearchUiState, MedicineSearchIntent, MedicineSearchEffect>(MedicineSearchUiState()) {
 
     private var searchJob: Job? = null
@@ -117,6 +130,9 @@ class MedicineSearchViewModel(
                             alarmEpochMinutes = alarms,
                             mealRelation = "식후 30분",
                         )
+                        alarmScheduler?.syncUnifiedSlotAlarms(
+                            medicationRepository.getUpcomingPendingAlarmMinutes(nowMin),
+                        )
                     } else {
                         medicationRepository.registerPrnMedication(
                             ActiveMedication(
@@ -157,6 +173,8 @@ fun MedicineSearchScreen(
         modifier = modifier
             .fillMaxSize()
             .background(YakColors.CardWhite)
+            .imePadding()
+            .verticalScroll(rememberScrollState())
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -165,14 +183,28 @@ fun MedicineSearchScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("집에서 드시는 상비약·영양제 추가", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = YakColors.TextPrimary)
             Text(
-                text = "✕",
+                text = "집에서 드시는 상비약·영양제 추가",
                 fontSize = 18.sp,
-                modifier = Modifier
-                    .clickable { onIntent(MedicineSearchIntent.Close) }
-                    .testTag(YakTestTags.SEARCH_CLOSE_BTN),
+                fontWeight = FontWeight.Bold,
+                color = YakColors.TextPrimary,
+                modifier = Modifier.weight(1f),
             )
+            Box(
+                modifier = Modifier
+                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button) { onIntent(MedicineSearchIntent.Close) }
+                    .semantics { contentDescription = "닫기" }
+                    .testTag(YakTestTags.SEARCH_CLOSE_BTN),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "✕",
+                    fontSize = 18.sp,
+                    color = YakColors.TextPrimary,
+                )
+            }
         }
 
         Row(
@@ -182,6 +214,8 @@ fun MedicineSearchScreen(
             Box(
                 modifier = Modifier
                     .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(12.dp))
                     .background(
                         if (state.alarmEnabled) YakColors.SafeGreenTint else YakColors.CanvasBg,
                         RoundedCornerShape(12.dp),
@@ -191,7 +225,7 @@ fun MedicineSearchScreen(
                         color = if (state.alarmEnabled) YakColors.SafeGreen else YakColors.BorderSubtle,
                         shape = RoundedCornerShape(12.dp),
                     )
-                    .clickable { onIntent(MedicineSearchIntent.SelectAlarmMode(true)) }
+                    .clickable(role = Role.Button) { onIntent(MedicineSearchIntent.SelectAlarmMode(true)) }
                     .padding(horizontal = 10.dp, vertical = 10.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -206,6 +240,8 @@ fun MedicineSearchScreen(
             Box(
                 modifier = Modifier
                     .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(12.dp))
                     .background(
                         if (!state.alarmEnabled) YakColors.SafeGreenTint else YakColors.CanvasBg,
                         RoundedCornerShape(12.dp),
@@ -215,7 +251,7 @@ fun MedicineSearchScreen(
                         color = if (!state.alarmEnabled) YakColors.SafeGreen else YakColors.BorderSubtle,
                         shape = RoundedCornerShape(12.dp),
                     )
-                    .clickable { onIntent(MedicineSearchIntent.SelectAlarmMode(false)) }
+                    .clickable(role = Role.Button) { onIntent(MedicineSearchIntent.SelectAlarmMode(false)) }
                     .padding(horizontal = 10.dp, vertical = 10.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -231,8 +267,15 @@ fun MedicineSearchScreen(
         OutlinedTextField(
             value = state.query,
             onValueChange = { onIntent(MedicineSearchIntent.QueryChanged(it)) },
-            placeholder = { Text("초성으로 검색 (예: ㅌㅇㄹㄴ)") },
+            placeholder = { Text("초성으로 검색 (예: ㅌㅇㄹㄴ)", color = YakColors.TextMuted) },
             singleLine = true,
+            colors = TextFieldDefaults.outlinedTextFieldColors(
+                textColor = YakColors.TextPrimary,
+                cursorColor = YakColors.SafeGreen,
+                focusedBorderColor = YakColors.SafeGreen,
+                unfocusedBorderColor = YakColors.BorderSubtle,
+                placeholderColor = YakColors.TextMuted,
+            ),
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag(YakTestTags.SEARCH_INPUT),

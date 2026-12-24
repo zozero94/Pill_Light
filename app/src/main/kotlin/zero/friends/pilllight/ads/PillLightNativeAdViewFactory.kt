@@ -151,7 +151,7 @@ internal object PillLightNativeAdViewFactory {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply {
-                bottomMargin = context.dp(4)
+                bottomMargin = context.dp(8)
             }
         }
 

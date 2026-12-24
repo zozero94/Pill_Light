@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -46,8 +47,8 @@ import androidx.compose.material.ButtonDefaults
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -84,17 +85,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
-import zero.friends.pilllight.core.designsystem.CapsulePillIcon
 import zero.friends.pilllight.core.designsystem.PillThumbnail
 import zero.friends.pilllight.core.designsystem.YakBottomNavBar
+import zero.friends.pilllight.core.designsystem.YakCapsuleBadgeIcon
 import zero.friends.pilllight.core.designsystem.YakColors
 import zero.friends.pilllight.core.designsystem.YakMainTab
 import zero.friends.pilllight.core.designsystem.YakTestTags
 import zero.friends.pilllight.core.model.BagFolder
 
-private val SoftLavenderChipBg = Color(0xFFF1F3FF)
-private val FolderBadgeBg = Color(0xFFE9EDFF)
-private val InnerRowBg = Color(0xFFF9F9FF)
 private val ScrimColor = Color(0x73141B2B)
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -105,7 +103,7 @@ fun MyBagsScreen(
     modifier: Modifier = Modifier,
 ) {
     val scrollState = rememberScrollState()
-    val cardBoundsMap = remember { mutableStateMapOf<String, CardVerticalBounds>() }
+    val cardBoundsMap = remember { mutableMapOf<String, CardVerticalBounds>() }
     var activeDragOffsetY by remember { mutableFloatStateOf(0f) }
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -220,7 +218,8 @@ fun MyBagsScreen(
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(YakColors.TrafficHousing)
                                 .clickable { onIntent(MyBagsIntent.DismissFeedbackBanner) }
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                                .testTag(YakTestTags.MY_BAGS_FEEDBACK_BANNER),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -266,16 +265,22 @@ fun MyBagsScreen(
                             modifier = Modifier.weight(1f),
                         )
                         Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "✕",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = YakColors.TextSecondary,
+                        Box(
                             modifier = Modifier
+                                .sizeIn(minWidth = 40.dp, minHeight = 40.dp)
                                 .clip(CircleShape)
                                 .clickable(role = Role.Button) { onIntent(MyBagsIntent.DismissDragHint) }
-                                .padding(4.dp),
-                        )
+                                .semantics { contentDescription = "안내 닫기" }
+                                .testTag(YakTestTags.MY_BAGS_DRAG_HINT_CLOSE_BTN),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "✕",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = YakColors.TextSecondary,
+                            )
+                        }
                     }
                 }
 
@@ -297,17 +302,20 @@ fun MyBagsScreen(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        visibleCards.forEachIndexed { index, card ->
+                        var nonDraggedIndex = 0
+                        visibleCards.forEach { card ->
                             val isDragged = state.dragState.draggedCardGroupId == card.cardGroupId
+                            val currentNonDraggedIndex = if (isDragged) -1 else nonDraggedIndex++
                             val isMergeHover = state.dragState.hoverMergeTargetId == card.cardGroupId
                             val isMergeBlocked = isMergeHover && state.dragState.isHoverMergeBlockedByDur
                             val showInsertionLineAbove = !isDragged &&
-                                state.dragState.reorderInsertIndex == index
+                                state.dragState.reorderInsertIndex == currentNonDraggedIndex
 
                             if (showInsertionLineAbove) {
                                 ReorderInsertionDivider()
                             }
 
+                            key(card.cardGroupId) {
                             val dragScale by animateFloatAsState(
                                 targetValue = when {
                                     isDragged -> 1.03f
@@ -409,10 +417,12 @@ fun MyBagsScreen(
                                     }
                                     .testTag("${YakTestTags.MY_BAGS_CARD_PREFIX}${card.cardGroupId}"),
                             )
+                            }
                         }
 
+                        val nonDraggedCount = visibleCards.count { it.cardGroupId != state.dragState.draggedCardGroupId }
                         if (state.dragState.reorderInsertIndex != null &&
-                            state.dragState.reorderInsertIndex >= visibleCards.size
+                            state.dragState.reorderInsertIndex >= nonDraggedCount
                         ) {
                             ReorderInsertionDivider()
                         }
@@ -671,14 +681,10 @@ private fun MyBagsEmptyCard(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(64.dp)
-                .background(YakColors.SafeGreenTintSoft, CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            CapsulePillIcon(tint = YakColors.SafeGreenDark, modifier = Modifier.size(30.dp))
-        }
+        YakCapsuleBadgeIcon(
+            modifier = Modifier.size(64.dp),
+            cornerRadius = 18.dp,
+        )
 
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -823,17 +829,16 @@ private fun MyBagCardItem(
                         card.isCompleted -> {
                             StatusBadge(
                                 text = "복용 완료 ✓",
-                                background = SoftLavenderChipBg,
+                                background = YakColors.SoftSurfaceChip,
                                 textColor = YakColors.TextSecondary,
                             )
                         }
 
                         card.cautionBadgeText != null -> {
-                            // MANDATORY AGENTS.md rule: yellow badge uses dark charcoal #1F2937 text
                             StatusBadge(
                                 text = "⚠ ${card.cautionBadgeText}",
                                 background = YakColors.WarnYellowTint,
-                                textColor = YakColors.OnYellowDark,
+                                textColor = YakColors.OnWarnYellowTint,
                             )
                         }
 
@@ -848,7 +853,7 @@ private fun MyBagCardItem(
                         !card.alarmEnabled -> {
                             StatusBadge(
                                 text = "🔕 알람 없음 · 필요시 복용",
-                                background = SoftLavenderChipBg,
+                                background = YakColors.SoftSurfaceChip,
                                 textColor = YakColors.TextSecondary,
                             )
                         }
@@ -856,7 +861,7 @@ private fun MyBagCardItem(
                         card.folderName != null -> {
                             StatusBadge(
                                 text = card.folderName,
-                                background = FolderBadgeBg,
+                                background = YakColors.SoftSurfaceChip,
                                 textColor = YakColors.TextSecondary,
                             )
                         }
@@ -928,7 +933,7 @@ private fun MyBagCardItem(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(InnerRowBg)
+                                    .background(YakColors.CardInnerRowBg)
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
@@ -986,7 +991,7 @@ private fun MyBagCardItem(
                                 contentDescription = card.primaryDrugName,
                                 drugName = card.primaryDrugName,
                                 tint = YakColors.SafeGreenDark,
-                                containerColor = InnerRowBg,
+                                containerColor = YakColors.CardInnerRowBg,
                                 modifier = Modifier
                                     .size(36.dp)
                                     .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(8.dp)),
@@ -1042,7 +1047,7 @@ private fun MyBagCardItem(
                             contentDescription = card.primaryDrugName,
                             drugName = card.primaryDrugName,
                             tint = YakColors.SafeGreenDark,
-                            containerColor = InnerRowBg,
+                            containerColor = YakColors.CardInnerRowBg,
                             modifier = Modifier
                                 .size(36.dp)
                                 .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(8.dp)),
@@ -1192,7 +1197,7 @@ private fun CreateFolderBottomSheet(
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(14.dp))
-                            .background(InnerRowBg)
+                            .background(YakColors.CardInnerRowBg)
                             .border(
                                 width = 1.5.dp,
                                 color = if (sheetState.name.isNotEmpty()) YakColors.SafeGreen else YakColors.BorderSubtle,
@@ -1248,7 +1253,7 @@ private fun CreateFolderBottomSheet(
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(999.dp))
-                                    .background(if (isSelected) YakColors.SafeGreenTint else SoftLavenderChipBg)
+                                    .background(if (isSelected) YakColors.SafeGreenTint else YakColors.SoftSurfaceChip)
                                     .then(
                                         if (isSelected) {
                                             Modifier.border(1.dp, YakColors.SafeGreen, RoundedCornerShape(999.dp))
@@ -1306,7 +1311,7 @@ private fun CreateFolderBottomSheet(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(14.dp))
-                                        .background(if (isSelected) YakColors.CardWhite else InnerRowBg)
+                                        .background(if (isSelected) YakColors.CardWhite else YakColors.CardInnerRowBg)
                                         .border(
                                             width = if (isSelected) 1.5.dp else 1.dp,
                                             color = if (isSelected) YakColors.SafeGreen else YakColors.BorderSubtle,
@@ -1342,7 +1347,7 @@ private fun CreateFolderBottomSheet(
                                         contentDescription = card.title,
                                         drugName = card.primaryDrugName,
                                         tint = YakColors.SafeGreenDark,
-                                        containerColor = SoftLavenderChipBg,
+                                        containerColor = YakColors.SoftSurfaceChip,
                                         modifier = Modifier.size(36.dp),
                                         cornerRadius = 8.dp,
                                     )
@@ -1372,7 +1377,7 @@ private fun CreateFolderBottomSheet(
                                         Box(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(999.dp))
-                                                .background(FolderBadgeBg)
+                                                .background(YakColors.SoftSurfaceChip)
                                                 .padding(horizontal = 8.dp, vertical = 4.dp),
                                         ) {
                                             Text(
@@ -1464,18 +1469,30 @@ private fun CardQuickActionSheet(
                     color = YakColors.TextPrimary,
                     modifier = Modifier.weight(1f),
                 )
-                Text(
-                    text = "✕",
-                    fontSize = 18.sp,
-                    color = YakColors.TextMuted,
+                Box(
                     modifier = Modifier
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                         .clip(CircleShape)
                         .clickable(role = Role.Button, onClick = onDismiss)
-                        .padding(6.dp),
-                )
+                        .semantics { contentDescription = "닫기" }
+                        .testTag(YakTestTags.CARD_ACTION_SHEET_CLOSE_BTN),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "✕",
+                        fontSize = 18.sp,
+                        color = YakColors.TextMuted,
+                    )
+                }
             }
 
-            if (!card.isCompleted) {
+            if (card.isCompleted) {
+                Text(
+                    text = "복용이 완료되어 보관함에 저장된 약봉투예요.",
+                    fontSize = 14.sp,
+                    color = YakColors.TextSecondary,
+                )
+            } else {
                 if (card.isMerged) {
                     Box(
                         modifier = Modifier
@@ -1484,7 +1501,8 @@ private fun CardQuickActionSheet(
                             .clip(RoundedCornerShape(14.dp))
                             .background(YakColors.SafeGreenTint)
                             .clickable(role = Role.Button, onClick = onUnmerge)
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                            .testTag(YakTestTags.CARD_ACTION_UNMERGE_BTN),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
@@ -1512,12 +1530,14 @@ private fun CardQuickActionSheet(
                                 label = "폴더 없음 (전체)",
                                 selected = card.folderId == null,
                                 onClick = { onAssignFolder(null) },
+                                modifier = Modifier.testTag(YakTestTags.CARD_ACTION_FOLDER_NONE_CHIP),
                             )
                             folders.forEach { folder ->
                                 FilterPillChip(
                                     label = folder.name,
                                     selected = card.folderId == folder.id,
                                     onClick = { onAssignFolder(folder.id) },
+                                    modifier = Modifier.testTag("${YakTestTags.CARD_ACTION_FOLDER_CHIP_PREFIX}${folder.id}"),
                                 )
                             }
                         }
@@ -1531,7 +1551,8 @@ private fun CardQuickActionSheet(
                         .clip(RoundedCornerShape(14.dp))
                         .background(YakColors.DangerRedTint)
                         .clickable(role = Role.Button, onClick = onComplete)
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .testTag(YakTestTags.CARD_ACTION_COMPLETE_BTN),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -1584,15 +1605,21 @@ private fun FolderManageBottomSheet(
                     fontWeight = FontWeight.ExtraBold,
                     color = YakColors.TextPrimary,
                 )
-                Text(
-                    text = "✕",
-                    fontSize = 18.sp,
-                    color = YakColors.TextMuted,
+                Box(
                     modifier = Modifier
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                         .clip(CircleShape)
                         .clickable(role = Role.Button, onClick = onDismiss)
-                        .padding(6.dp),
-                )
+                        .semantics { contentDescription = "닫기" }
+                        .testTag(YakTestTags.FOLDER_MANAGE_CLOSE_BTN),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "✕",
+                        fontSize = 18.sp,
+                        color = YakColors.TextMuted,
+                    )
+                }
             }
 
             Row(
@@ -1600,7 +1627,7 @@ private fun FolderManageBottomSheet(
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(InnerRowBg)
+                    .background(YakColors.CardInnerRowBg)
                     .border(1.5.dp, YakColors.SafeGreen, RoundedCornerShape(14.dp))
                     .padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1611,18 +1638,25 @@ private fun FolderManageBottomSheet(
                     singleLine = true,
                     textStyle = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Bold, color = YakColors.TextPrimary),
                     cursorBrush = SolidColor(YakColors.SafeGreen),
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    text = "저장",
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = YakColors.SafeGreen,
                     modifier = Modifier
+                        .weight(1f)
+                        .testTag(YakTestTags.FOLDER_MANAGE_NAME_INPUT),
+                )
+                Box(
+                    modifier = Modifier
+                        .sizeIn(minWidth = 48.dp, minHeight = 40.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .clickable(role = Role.Button, onClick = onSubmitRename)
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                )
+                        .testTag(YakTestTags.FOLDER_MANAGE_SAVE_BTN),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "저장",
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = YakColors.SafeGreen,
+                    )
+                }
             }
 
             Box(
@@ -1632,7 +1666,8 @@ private fun FolderManageBottomSheet(
                     .clip(RoundedCornerShape(14.dp))
                     .background(YakColors.DangerRedTint)
                     .clickable(role = Role.Button, onClick = onDelete)
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .testTag(YakTestTags.FOLDER_MANAGE_DELETE_BTN),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(

@@ -250,7 +250,7 @@ fun CameraScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(YakColors.TextPrimary),
+            .background(LightYakColors.textPrimary),
     ) {
         // Layer 1: Live platform camera preview (CameraX on Android, fallback on iOS/tests)
         if (state.cameraPermissionGranted) {
@@ -304,7 +304,7 @@ fun CameraScreen(
                         .weight(1f, fill = false)
                         .padding(horizontal = 8.dp)
                         .background(
-                            color = YakColors.TextPrimary.copy(alpha = 0.65f),
+                            color = LightYakColors.textPrimary.copy(alpha = 0.65f),
                             shape = RoundedCornerShape(999.dp),
                         )
                         .padding(horizontal = 14.dp, vertical = 6.dp),
