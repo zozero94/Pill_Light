@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  isNonPillDosageForm,
   isVerifiedProductNameMatch,
   parsePrimaryMaterialName,
+  sanitizeDrugName,
+  stripDosageSuffix,
   verifyExtractedDrugs,
 } from "../src/verifier.ts";
 
@@ -112,4 +115,23 @@ test("parsePrimaryMaterialName formats comma-delimited MFDS MATERIAL_NAME cleanl
     parsePrimaryMaterialName("M040443|아세트아미노펜|500|mg"),
     "아세트아미노펜",
   );
+});
+
+test("sanitizeDrugName and stripDosageSuffix clean unclosed parenthesis and ratio dosage suffixes", () => {
+  assert.equal(sanitizeDrugName("트라시논정(트리암시놀론)_(4mg/1정)"), "트라시논정(트리암시놀론)");
+  assert.equal(sanitizeDrugName("트라시논정(트리암시놀론)_(4mg/"), "트라시논정(트리암시놀론)");
+  assert.equal(stripDosageSuffix("트라시논정(트리암시놀론)_(4mg/"), "트라시논정");
+  assert.equal(stripDosageSuffix("페니라민정(클로르페니라민말레산염)_(2mg/"), "페니라민정");
+  assert.equal(stripDosageSuffix("클래리시드건조시럽250mg/5mL(클래리트로마이신)"), "클래리시드건조시럽");
+  assert.equal(stripDosageSuffix("뮤테란과립200밀리그램(아세틸시스테인)"), "뮤테란과립");
+});
+
+test("isNonPillDosageForm distinguishes syrups and granules from pills", () => {
+  assert.equal(isNonPillDosageForm("클래리시드건조시럽250mg/5mL(클래리트로마이신)"), true);
+  assert.equal(isNonPillDosageForm("움카민시럽(펠라고니움시도이데스)"), true);
+  assert.equal(isNonPillDosageForm("뮤테란과립200밀리그램(아세틸시스테인)"), true);
+  assert.equal(isNonPillDosageForm("트라시논정(트리암시놀론)"), false);
+  assert.equal(isNonPillDosageForm("몬테리진츄정"), false);
+  assert.equal(isNonPillDosageForm("셉트린정"), false);
+  assert.equal(isNonPillDosageForm("아스피린프로텍트정 100mg"), false);
 });

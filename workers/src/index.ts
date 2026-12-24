@@ -11,6 +11,7 @@
 import { DurableObject } from "cloudflare:workers";
 import {
   type GeminiExtractedPrescription,
+  isNonPillDosageForm,
   isVerifiedProductNameMatch,
   parsePrimaryMaterialName,
   stripDosageSuffix,
@@ -66,7 +67,15 @@ interface ParseDiagnosticsDto {
   mfdsMatchedCount: number;
   unmatchedFallbackCount: number;
   mfdsBrandMismatchBlockedCount: number;
+  pillImageCount: number;
+  nonPillFormCount: number;
+  mfdsTimeoutCount: number;
   latencyMs: number;
+}
+
+interface MfdsFetchResult {
+  items: Array<Record<string, unknown>>;
+  failed: boolean;
 }
 
 interface DrugRow {
@@ -289,8 +298,10 @@ async function handleBagParse(
     );
   }
 
-  const enrichedResults = await Promise.all(
-    uniqueNames.map((name) => resolveAndEnrichDrug(name, env)),
+  const enrichedResults = await mapWithConcurrency(
+    uniqueNames,
+    3,
+    (name) => resolveAndEnrichDrug(name, env),
   );
 
   const drugs = enrichedResults.map((r) => r.drug);
@@ -338,6 +349,9 @@ async function handleBagParse(
   const mfdsMatchedCount = drugs.filter((d) => !d.itemSeq.startsWith("ocr_")).length;
   const unmatchedFallbackCount = drugs.length - mfdsMatchedCount;
   const mfdsBrandMismatchBlockedCount = enrichedResults.filter((r) => r.brandMismatchBlocked).length;
+  const pillImageCount = drugs.filter((d) => Boolean(d.pillImageUrl)).length;
+  const nonPillFormCount = enrichedResults.filter((r) => r.isNonPill).length;
+  const mfdsTimeoutCount = enrichedResults.filter((r) => r.hadMfdsFailure).length;
   const diagnostics: ParseDiagnosticsDto = {
     modelUsed: extracted.model,
     rawCandidateCount: verification.rawCandidateCount,
@@ -347,6 +361,9 @@ async function handleBagParse(
     mfdsMatchedCount,
     unmatchedFallbackCount,
     mfdsBrandMismatchBlockedCount,
+    pillImageCount,
+    nonPillFormCount,
+    mfdsTimeoutCount,
     latencyMs,
   };
 
@@ -380,8 +397,10 @@ async function handleDrugSearch(
   if (!q) {
     return jsonResponse({ items: [] }, 200);
   }
+  const cleanedQ = stripDosageSuffix(q).slice(0, 40);
+  const effectiveQ = cleanedQ.length >= 2 ? cleanedQ : q;
 
-  const escaped = escapeLikePattern(q);
+  const escaped = escapeLikePattern(effectiveQ);
   const prefixRes = await env.PILL_LIGHT_DB.prepare(
     `SELECT item_seq, item_name, ingr_code, ingr_name, efficacy_group, one_line_efficacy,
             caution_tag, pill_image_url, is_extended_release, catalog_revision, updated_at
@@ -394,7 +413,7 @@ async function handleDrugSearch(
     .all<DrugRow>();
 
   const rows: DrugRow[] = [...(prefixRes.results ?? [])];
-  if (rows.length < 3 && q.length >= 2) {
+  if (rows.length < 3 && effectiveQ.length >= 2) {
     const containsRes = await env.PILL_LIGHT_DB.prepare(
       `SELECT item_seq, item_name, ingr_code, ingr_name, efficacy_group, one_line_efficacy,
               caution_tag, pill_image_url, is_extended_release, catalog_revision, updated_at
@@ -418,8 +437,8 @@ async function handleDrugSearch(
   const seenSeq = new Set(items.map((item) => item.itemSeq));
 
   // On-demand MFDS lookup for full Hangul queries when D1 cache has few matches
-  if (items.length < 3 && /[가-힣]{2,}/.test(q) && env.MFDS_SERVICE_KEY) {
-    const mfdsItems = await searchMfdsPillsByName(env.MFDS_SERVICE_KEY, q, 6);
+  if (items.length < 3 && /[가-힣]{2,}/.test(effectiveQ) && env.MFDS_SERVICE_KEY) {
+    const mfdsItems = await searchMfdsPillsByName(env.MFDS_SERVICE_KEY, effectiveQ, 6);
     const toCache: DrugSummaryDto[] = [];
     for (const pill of mfdsItems) {
       if (!seenSeq.has(pill.itemSeq)) {
@@ -670,14 +689,37 @@ async function extractPrescriptionWithGemini(
 }
 
 function findVerifiedMfdsItem(
-  res: PromiseSettledResult<Array<Record<string, unknown>>>,
+  res: PromiseSettledResult<MfdsFetchResult>,
   rawName: string,
 ): Record<string, unknown> | undefined {
   return allOf(res).find((item) => isVerifiedProductNameMatch(rawName, str(item.ITEM_NAME)));
 }
 
+function isMfdsFailed(res: PromiseSettledResult<MfdsFetchResult>): boolean {
+  return res.status === "rejected" || res.value.failed;
+}
+
 function hasVerifiedDurIngredient(ingrCode: string | null | undefined): boolean {
   return Boolean(ingrCode && !ingrCode.startsWith("MFDS_") && !ingrCode.startsWith("OCR_"));
+}
+
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(Math.max(1, limit), items.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < items.length) {
+        const current = nextIndex++;
+        results[current] = await fn(items[current]);
+      }
+    }),
+  );
+  return results;
 }
 
 async function resolveAndEnrichDrug(
@@ -688,6 +730,8 @@ async function resolveAndEnrichDrug(
   contraindications: ContraindicationPairDto[];
   brandMismatchBlocked: boolean;
   shouldCache: boolean;
+  hadMfdsFailure: boolean;
+  isNonPill: boolean;
 }> {
   const baseQuery = stripDosageSuffix(rawName);
   const escapedBase = escapeLikePattern(baseQuery);
@@ -714,6 +758,8 @@ async function resolveAndEnrichDrug(
       contraindications: [],
       brandMismatchBlocked: false,
       shouldCache: false,
+      hadMfdsFailure: false,
+      isNonPill: isNonPillDosageForm(cached.item_name),
     };
   }
 
@@ -723,35 +769,41 @@ async function resolveAndEnrichDrug(
       contraindications: [],
       brandMismatchBlocked: false,
       shouldCache: false,
+      hadMfdsFailure: false,
+      isNonPill: isNonPillDosageForm(rawName),
     };
   }
 
   const svcKey = encodeServiceKey(env.MFDS_SERVICE_KEY);
   const queryTerm = encodeURIComponent(baseQuery);
 
-  // 4 endpoints per drug (max 8 * 4 = 32 subrequests, safely below Cloudflare Workers 50-subrequest limit)
+  // 4 endpoints per drug (bounded to 3 drugs at a time = max 12 concurrent MFDS calls)
   const [pillRes, durPrdRes, tabooRes, efcyRes] = await Promise.allSettled([
     fetchMfdsItems(
       `https://apis.data.go.kr/1471000/MdcinGrnIdntfcInfoService03/getMdcinGrnIdntfcInfoList03?serviceKey=${svcKey}&pageNo=1&numOfRows=5&item_name=${queryTerm}&type=json`,
-      4500,
+      6500,
       "pill_id",
     ),
     fetchMfdsItems(
       `https://apis.data.go.kr/1471000/DURPrdlstInfoService03/getDurPrdlstInfoList03?serviceKey=${svcKey}&pageNo=1&numOfRows=5&itemName=${queryTerm}&type=json`,
-      4500,
+      6500,
       "dur_prdlst",
     ),
     fetchMfdsItems(
       `https://apis.data.go.kr/1471000/DURPrdlstInfoService03/getUsjntTabooInfoList03?serviceKey=${svcKey}&pageNo=1&numOfRows=20&itemName=${queryTerm}&type=json`,
-      4500,
+      6500,
       "dur_taboo",
     ),
     fetchMfdsItems(
       `https://apis.data.go.kr/1471000/DURPrdlstInfoService03/getEfcyDplctInfoList03?serviceKey=${svcKey}&pageNo=1&numOfRows=5&itemName=${queryTerm}&type=json`,
-      4500,
+      6500,
       "dur_efcy",
     ),
   ]);
+
+  const pillFetchFailed = isMfdsFailed(pillRes);
+  const hadMfdsFailure =
+    pillFetchFailed || isMfdsFailed(durPrdRes) || isMfdsFailed(tabooRes) || isMfdsFailed(efcyRes);
 
   const pillItem = findVerifiedMfdsItem(pillRes, rawName);
   const durPrdItem = findVerifiedMfdsItem(durPrdRes, rawName);
@@ -772,6 +824,8 @@ async function resolveAndEnrichDrug(
       contraindications: [],
       brandMismatchBlocked: hadUnverifiedCandidates,
       shouldCache: false,
+      hadMfdsFailure,
+      isNonPill: isNonPillDosageForm(rawName),
     };
   }
 
@@ -806,6 +860,7 @@ async function resolveAndEnrichDrug(
 
   const formName = str(pillItem?.FORM_CODE_NAME) || str(durPrdItem?.FORM_CODE_NAME);
   const isExtendedRelease = itemName.includes("서방") || formName.includes("서방");
+  const isNonPill = isNonPillDosageForm(itemName, formName);
 
   const cautionTag = isExtendedRelease ? "쪼개 먹기 금지" : null;
   const pillImageUrl = str(pillItem?.ITEM_IMAGE) || null;
@@ -835,7 +890,14 @@ async function resolveAndEnrichDrug(
     }
   }
 
-  return { drug, contraindications, brandMismatchBlocked: false, shouldCache: true };
+  return {
+    drug,
+    contraindications,
+    brandMismatchBlocked: false,
+    shouldCache: !pillFetchFailed,
+    hadMfdsFailure,
+    isNonPill,
+  };
 }
 
 async function searchMfdsPillsByName(
@@ -847,7 +909,7 @@ async function searchMfdsPillsByName(
   const url =
     `https://apis.data.go.kr/1471000/MdcinGrnIdntfcInfoService03/getMdcinGrnIdntfcInfoList03` +
     `?serviceKey=${svcKey}&pageNo=1&numOfRows=${limit}&item_name=${encodeURIComponent(query)}&type=json`;
-  const items = await fetchMfdsItems(url, 3500, "pill_search");
+  const { items } = await fetchMfdsItems(url, 5000, "pill_search");
   const out: DrugSummaryDto[] = [];
   for (const item of items) {
     const itemSeq = str(item.ITEM_SEQ);
@@ -876,20 +938,20 @@ async function fetchMfdsItems(
   url: string,
   timeoutMs: number,
   endpointTag: string,
-): Promise<Array<Record<string, unknown>>> {
+): Promise<MfdsFetchResult> {
   try {
     const resp = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
     if (!resp.ok) {
       console.error(JSON.stringify({ event: "mfds_http_error", endpoint: endpointTag, status: resp.status }));
-      return [];
+      return { items: [], failed: true };
     }
     const data = (await resp.json()) as {
       body?: { items?: Array<Record<string, unknown>> | Record<string, unknown> | null };
     };
     const items = data?.body?.items;
-    if (Array.isArray(items)) return items;
-    if (items && typeof items === "object") return [items];
-    return [];
+    if (Array.isArray(items)) return { items, failed: false };
+    if (items && typeof items === "object") return { items: [items], failed: false };
+    return { items: [], failed: false };
   } catch (err) {
     console.error(
       JSON.stringify({
@@ -898,7 +960,7 @@ async function fetchMfdsItems(
         error: err instanceof Error ? err.message : String(err),
       }),
     );
-    return [];
+    return { items: [], failed: true };
   }
 }
 
@@ -1090,9 +1152,9 @@ function clampInt(value: unknown, min: number, max: number, fallback: number): n
 }
 
 function allOf(
-  res: PromiseSettledResult<Array<Record<string, unknown>>>,
+  res: PromiseSettledResult<MfdsFetchResult>,
 ): Array<Record<string, unknown>> {
-  return res.status === "fulfilled" ? res.value : [];
+  return res.status === "fulfilled" ? res.value.items : [];
 }
 
 function str(v: unknown): string {

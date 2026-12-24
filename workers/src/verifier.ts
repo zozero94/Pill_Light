@@ -28,8 +28,13 @@ export interface DrugVerificationResult {
 export const CAUTION_LINE_REGEX =
   /(중복\s*복용|병용\s*금지|함께\s*(복용하지|드시지)|복용하지\s*마|드시지\s*마|타\s*(진통제|해열제|감기약)|다른\s*(진통제|해열제|감기약)|등과\s*함께|등의?\s*(해열|진통|감기)|예\s*[:：]|성분이?\s*포함되어)/;
 
-const DOSAGE_UNIT_REGEX = /\d+(\.\d+)?\s*(mg|mcg|g|ml|밀리그램|밀리그람|그램|정|캡슐|포|회)/gi;
+const DOSAGE_UNIT_REGEX =
+  /\d+(\.\d+)?\s*(mg|mcg|g|ml|iu|밀리그램|밀리그람|그램|밀리리터|정|캡슐|포|회)(\s*\/\s*\d*(\.\d+)?\s*(mg|mcg|g|ml|iu|밀리그램|밀리그람|그램|밀리리터|정|캡슐|포))?/gi;
 const FORM_SUFFIX_REGEX = /(이알서방정|서방정|장용정|연질캡슐|경질캡슐|캡슐|과립|현탁액|시럽|산|정)$/;
+const NON_PILL_NAME_REGEX =
+  /(건조시럽|시럽|현탁액|과립|연고|크림|점안액|점이액|비강분무액|패치|주사액?|로션|외용액|산제|액$|산$|겔$)/;
+const NON_PILL_FORM_REGEX =
+  /(시럽|현탁|과립|연고|크림|점안|점이|패치|주사|로션|외용|액제|산제|겔)/;
 
 export function verifyExtractedDrugs(result: GeminiExtractedPrescription): DrugVerificationResult {
   const candidates = Array.isArray(result.drugs) ? result.drugs : [];
@@ -121,16 +126,28 @@ export function isVerifiedProductNameMatch(scannedRawName: string, candidateItem
 export function sanitizeDrugName(raw: string): string {
   return raw
     .replace(/\s+/g, " ")
+    .replace(/_?\(\s*\d+(\.\d+)?\s*(mg|mcg|g|ml|iu|밀리그램|밀리그람|그램)\s*\/\s*\d*\s*(정|캡슐|포|ml|mL)\s*\)/gi, "")
     .replace(/\s*(1정|2정|1캡슐|1포|1일\s*\d+회).*$/g, "")
+    .replace(/_?\([^)]*$/g, "")
+    .replace(/[_/(\[\s-]+$/g, "")
     .trim();
 }
 
 export function stripDosageSuffix(name: string): string {
-  const cleaned = name
-    .replace(/\([^)]*\)/g, "")
+  const beforeParen = name.split(/[(\[]/)[0] ?? name;
+  const cleaned = beforeParen
     .replace(DOSAGE_UNIT_REGEX, "")
+    .replace(/[^가-힣a-zA-Z0-9\s]+/g, " ")
+    .replace(/\s+/g, " ")
     .trim();
-  return cleaned.length >= 2 ? cleaned : name.trim();
+  if (cleaned.length >= 2) return cleaned;
+  const fallback = beforeParen.replace(/[^가-힣a-zA-Z0-9]/g, "").trim();
+  return fallback.length >= 2 ? fallback : name.trim();
+}
+
+export function isNonPillDosageForm(name: string, formName: string = ""): boolean {
+  const cleanedName = stripDosageSuffix(name);
+  return NON_PILL_NAME_REGEX.test(cleanedName) || NON_PILL_FORM_REGEX.test(formName);
 }
 
 export function parsePrimaryMaterialName(materialName: string): string {
