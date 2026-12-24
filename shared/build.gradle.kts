@@ -51,6 +51,7 @@ kotlin {
             api(project(":data"))
             implementation(project(":feature:onboarding"))
             implementation(project(":feature:home"))
+            implementation(project(":feature:my-bags"))
             implementation(project(":feature:camera"))
             implementation(project(":feature:dur-result"))
             implementation(project(":feature:medicine-search"))

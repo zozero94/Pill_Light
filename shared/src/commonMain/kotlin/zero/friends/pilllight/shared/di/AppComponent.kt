@@ -15,6 +15,7 @@ import zero.friends.pilllight.feature.camera.CameraViewModel
 import zero.friends.pilllight.feature.durresult.DurResultViewModel
 import zero.friends.pilllight.feature.home.HomeViewModel
 import zero.friends.pilllight.feature.medicinesearch.MedicineSearchViewModel
+import zero.friends.pilllight.feature.mybags.MyBagsViewModel
 import zero.friends.pilllight.feature.onboarding.OnboardingViewModel
 import zero.friends.pilllight.shared.bridge.AlarmSchedulerRegistry
 import zero.friends.pilllight.shared.util.PlatformClockProvider
@@ -93,8 +94,20 @@ abstract class AppComponent(
         clockProvider = clockProvider,
     )
 
+    @Provides
+    fun provideMyBagsViewModel(
+        medicationRepository: MedicationRepository,
+        evaluateDurSignalUseCase: EvaluateDurSignalUseCase,
+        clockProvider: ClockProvider,
+    ): MyBagsViewModel = MyBagsViewModel(
+        medicationRepository = medicationRepository,
+        evaluateDurSignalUseCase = evaluateDurSignalUseCase,
+        clockProvider = clockProvider,
+    )
+
     abstract val onboardingViewModelFactory: () -> OnboardingViewModel
     abstract val homeViewModelFactory: () -> HomeViewModel
+    abstract val myBagsViewModelFactory: () -> MyBagsViewModel
     abstract val cameraViewModelFactory: () -> CameraViewModel
     abstract val durResultViewModelFactory: () -> DurResultViewModel
     abstract val medicineSearchViewModelFactory: () -> MedicineSearchViewModel

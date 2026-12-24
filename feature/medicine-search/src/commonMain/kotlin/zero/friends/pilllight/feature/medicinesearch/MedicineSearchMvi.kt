@@ -40,10 +40,12 @@ import zero.friends.pilllight.domain.usecase.SearchDrugsByChoseongUseCase
 data class MedicineSearchUiState(
     val query: String = "",
     val results: List<DrugSummary> = emptyList(),
+    val alarmEnabled: Boolean = true,
 ) : UiState
 
 sealed interface MedicineSearchIntent : UiIntent {
     data class QueryChanged(val query: String) : MedicineSearchIntent
+    data class SelectAlarmMode(val enabled: Boolean) : MedicineSearchIntent
     data class AddDrug(val drug: DrugSummary) : MedicineSearchIntent
     data object Close : MedicineSearchIntent
 }
@@ -76,7 +78,12 @@ class MedicineSearchViewModel(
                 }
             }
 
+            is MedicineSearchIntent.SelectAlarmMode -> {
+                updateState { copy(alarmEnabled = intent.enabled) }
+            }
+
             is MedicineSearchIntent.AddDrug -> {
+                val useAlarm = currentState.alarmEnabled
                 viewModelScope.launch {
                     val seq = ++processAddSeq
                     val suffix = Random.nextInt(1000, 10000)
@@ -86,23 +93,46 @@ class MedicineSearchViewModel(
                     val todayLocalStart = nowMin - (localHour * 60L + localMinute)
                     val tomorrowMorning = todayLocalStart + minutesPerDay + 8 * 60L
                     val rxId = "home-${intent.drug.itemSeq}-$nowMin-$seq-$suffix"
-                    val alarms = (0 until 10).map { day -> tomorrowMorning + day * minutesPerDay }
-                    medicationRepository.registerPrescriptionSchedule(
-                        medications = listOf(
+                    if (useAlarm) {
+                        val alarms = (0 until 30).map { day -> tomorrowMorning + day * minutesPerDay }
+                        medicationRepository.registerPrescriptionSchedule(
+                            medications = listOf(
+                                ActiveMedication(
+                                    id = rxId,
+                                    prescriptionId = rxId,
+                                    drug = intent.drug,
+                                    remainingDoses = 30,
+                                    totalDoses = 30,
+                                    dailyCount = 1,
+                                    nextAlarmEpochMinute = tomorrowMorning,
+                                    mealRelation = "식후 30분",
+                                    bagTitle = if (intent.drug.efficacyGroup == "영양제") {
+                                        "매일 아침 영양제"
+                                    } else {
+                                        intent.drug.name
+                                    },
+                                    alarmEnabled = true,
+                                ),
+                            ),
+                            alarmEpochMinutes = alarms,
+                            mealRelation = "식후 30분",
+                        )
+                    } else {
+                        medicationRepository.registerPrnMedication(
                             ActiveMedication(
                                 id = rxId,
                                 prescriptionId = rxId,
                                 drug = intent.drug,
-                                remainingDoses = 10,
-                                totalDoses = 10,
-                                dailyCount = 1,
-                                nextAlarmEpochMinute = tomorrowMorning,
-                                mealRelation = "식후 30분",
+                                remainingDoses = 0,
+                                totalDoses = 0,
+                                dailyCount = 0,
+                                nextAlarmEpochMinute = Long.MAX_VALUE,
+                                mealRelation = "필요시 복용",
+                                bagTitle = "${intent.drug.efficacyGroup.ifBlank { "상비" }} 상비약",
+                                alarmEnabled = false,
                             ),
-                        ),
-                        alarmEpochMinutes = alarms,
-                        mealRelation = "식후 30분",
-                    )
+                        )
+                    }
                     sendEffect(MedicineSearchEffect.DrugAdded(intent.drug.name))
                 }
             }
@@ -143,6 +173,59 @@ fun MedicineSearchScreen(
                     .clickable { onIntent(MedicineSearchIntent.Close) }
                     .testTag(YakTestTags.SEARCH_CLOSE_BTN),
             )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .background(
+                        if (state.alarmEnabled) YakColors.SafeGreenTint else YakColors.CanvasBg,
+                        RoundedCornerShape(12.dp),
+                    )
+                    .border(
+                        width = if (state.alarmEnabled) 1.5.dp else 1.dp,
+                        color = if (state.alarmEnabled) YakColors.SafeGreen else YakColors.BorderSubtle,
+                        shape = RoundedCornerShape(12.dp),
+                    )
+                    .clickable { onIntent(MedicineSearchIntent.SelectAlarmMode(true)) }
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "⏰ 매일 아침 알람",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (state.alarmEnabled) YakColors.SafeGreenDark else YakColors.TextSecondary,
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .background(
+                        if (!state.alarmEnabled) YakColors.SafeGreenTint else YakColors.CanvasBg,
+                        RoundedCornerShape(12.dp),
+                    )
+                    .border(
+                        width = if (!state.alarmEnabled) 1.5.dp else 1.dp,
+                        color = if (!state.alarmEnabled) YakColors.SafeGreen else YakColors.BorderSubtle,
+                        shape = RoundedCornerShape(12.dp),
+                    )
+                    .clickable { onIntent(MedicineSearchIntent.SelectAlarmMode(false)) }
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "🔕 알람 없음 (필요시)",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (!state.alarmEnabled) YakColors.SafeGreenDark else YakColors.TextSecondary,
+                )
+            }
         }
 
         OutlinedTextField(
