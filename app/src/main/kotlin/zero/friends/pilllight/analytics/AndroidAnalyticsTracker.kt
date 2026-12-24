@@ -97,6 +97,17 @@ class AndroidAnalyticsTracker(context: Context) : AnalyticsTracker {
         }
     }
 
+    override fun setCustomKey(key: String, value: String) {
+        if (crashlytics == null && !BuildConfig.DEBUG) return
+        val safeKey = AnalyticsSanitizer.sanitizeName(key)
+        if (AnalyticsSanitizer.isBlockedKey(safeKey)) return
+        val safeValue = AnalyticsSanitizer.sanitizeMessage(value, MAX_CUSTOM_KEY_VALUE_LENGTH)
+        crashlytics?.setCustomKey(safeKey, safeValue)
+        if (BuildConfig.DEBUG) {
+            Timber.tag(TAG).d("custom_key: %s=%s", safeKey, safeValue)
+        }
+    }
+
     override fun recordNonFatal(tag: String, message: String, throwable: Throwable?) {
         if (crashlytics == null && !BuildConfig.DEBUG) return
         val safeTag = AnalyticsSanitizer.sanitizeName(tag)
@@ -113,5 +124,6 @@ class AndroidAnalyticsTracker(context: Context) : AnalyticsTracker {
     private companion object {
         const val TAG = "PillLightAnalytics"
         const val MAX_LOG_MESSAGE_LENGTH = 200
+        const val MAX_CUSTOM_KEY_VALUE_LENGTH = 100
     }
 }

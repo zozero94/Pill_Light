@@ -7,6 +7,7 @@ interface AnalyticsTracker {
     fun logScreenDwell(screenName: String, durationSeconds: Long)
     fun logEvent(name: String, params: Map<String, Any> = emptyMap())
     fun logBreadcrumb(message: String)
+    fun setCustomKey(key: String, value: String)
     fun recordNonFatal(tag: String, message: String, throwable: Throwable? = null)
 }
 
@@ -15,6 +16,7 @@ object NoOpAnalyticsTracker : AnalyticsTracker {
     override fun logScreenDwell(screenName: String, durationSeconds: Long) = Unit
     override fun logEvent(name: String, params: Map<String, Any>) = Unit
     override fun logBreadcrumb(message: String) = Unit
+    override fun setCustomKey(key: String, value: String) = Unit
     override fun recordNonFatal(tag: String, message: String, throwable: Throwable?) = Unit
 }
 

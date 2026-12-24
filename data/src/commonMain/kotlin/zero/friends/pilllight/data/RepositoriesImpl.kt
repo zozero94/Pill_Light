@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.map
 import zero.friends.pilllight.core.model.ActiveMedication
 import zero.friends.pilllight.core.model.DoseAlarmPlan
 import zero.friends.pilllight.core.model.DrugSummary
+import zero.friends.pilllight.core.model.ScanClassificationDiagnostics
 import zero.friends.pilllight.core.model.ScannedPrescription
 import zero.friends.pilllight.data.remote.PillLightEdgeApi
 import zero.friends.pilllight.data.source.dao.MedicationDao
@@ -163,11 +164,34 @@ class EdgeBagScannerRepository(
             catalogRepository.recordContraindicationPairs(pairs)
         }
 
+        val mfdsMatched = parsed.diagnostics?.mfdsMatchedCount
+            ?: parsed.drugs.count { !it.itemSeq.startsWith("ocr_") }
+        val unmatchedFallback = parsed.diagnostics?.unmatchedFallbackCount
+            ?: (parsed.drugs.size - mfdsMatched)
+        val diagnostics = parsed.diagnostics?.let { d ->
+            ScanClassificationDiagnostics(
+                modelUsed = d.modelUsed,
+                rawCandidateCount = d.rawCandidateCount,
+                acceptedCount = d.acceptedCount,
+                droppedCautionCount = d.droppedCautionCount,
+                droppedUngroundedCount = d.droppedUngroundedCount,
+                mfdsMatchedCount = d.mfdsMatchedCount,
+                unmatchedFallbackCount = d.unmatchedFallbackCount,
+                mfdsBrandMismatchBlockedCount = d.mfdsBrandMismatchBlockedCount,
+                latencyMs = d.latencyMs,
+            )
+        } ?: ScanClassificationDiagnostics(
+            acceptedCount = parsed.drugs.size,
+            mfdsMatchedCount = mfdsMatched,
+            unmatchedFallbackCount = unmatchedFallback,
+        )
+
         return ScannedPrescription(
             drugs = parsed.drugs,
             dailyCount = parsed.dailyCount.coerceIn(1, 4),
             totalDays = parsed.totalDays.coerceIn(1, 90),
             mealRelation = parsed.mealRelation.ifBlank { "식후 30분" },
+            diagnostics = diagnostics,
         )
     }
 

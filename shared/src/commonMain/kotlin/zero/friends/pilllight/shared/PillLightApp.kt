@@ -364,6 +364,7 @@ fun PillLightApp(
                     LaunchedEffect(durVm) {
                         seenSpinningInCurrentEntry = false
                         loggedResultShown = false
+                        AnalyticsRegistry.current().setCustomKey("scan_stage", "analyzing")
                         durVm.onIntent(DurResultIntent.StartAnalysis)
                     }
 
@@ -375,12 +376,33 @@ fun PillLightApp(
                         val prescription = durState.prescription
                         if (seenSpinningInCurrentEntry && !loggedResultShown && prescription != null) {
                             loggedResultShown = true
-                            AnalyticsRegistry.current().logEvent(
+                            val tracker = AnalyticsRegistry.current()
+                            tracker.setCustomKey("scan_stage", "result_shown")
+                            tracker.logEvent(
                                 name = "dur_result_shown",
                                 params = mapOf(
                                     "signal" to durState.durResult.overallSignal.name.lowercase(),
                                     "drug_count" to prescription.drugs.size,
                                     "conflict_count" to durState.durResult.alerts.size,
+                                ),
+                            )
+                            val diag = prescription.diagnostics
+                            val mfdsMatched = diag?.mfdsMatchedCount
+                                ?: prescription.drugs.count { !it.itemSeq.startsWith("ocr_") }
+                            val unmatchedFallback = diag?.unmatchedFallbackCount
+                                ?: (prescription.drugs.size - mfdsMatched)
+                            tracker.logEvent(
+                                name = "bag_scan_classified",
+                                params = mapOf(
+                                    "total_count" to prescription.drugs.size,
+                                    "mfds_matched_count" to mfdsMatched,
+                                    "unmatched_fallback_count" to unmatchedFallback,
+                                    "extended_release_count" to prescription.drugs.count { it.isExtendedRelease },
+                                    "caution_dropped_count" to (diag?.droppedCautionCount ?: 0),
+                                    "ungrounded_dropped_count" to (diag?.droppedUngroundedCount ?: 0),
+                                    "brand_mismatch_blocked" to (diag?.mfdsBrandMismatchBlockedCount ?: 0),
+                                    "model_used" to (diag?.modelUsed?.ifBlank { "local" } ?: "local"),
+                                    "latency_ms" to (diag?.latencyMs ?: 0L),
                                 ),
                             )
                         }
@@ -390,6 +412,7 @@ fun PillLightApp(
                         durVm.effect.collect { eff ->
                             when (eff) {
                                 is DurResultEffect.AlarmsRegistered -> {
+                                    AnalyticsRegistry.current().setCustomKey("scan_stage", "alarms_registered")
                                     AnalyticsRegistry.current().logEvent(
                                         name = "dur_alarms_registered",
                                         params = mapOf("total_doses" to eff.totalDoses),
@@ -409,6 +432,34 @@ fun PillLightApp(
 
                                 DurResultEffect.NavigateToQuickAdd -> {
                                     AnalyticsRegistry.current().logEvent("dur_quick_add_tapped")
+                                }
+
+                                is DurResultEffect.ScanFailed -> {
+                                    val tracker = AnalyticsRegistry.current()
+                                    tracker.setCustomKey("scan_stage", "failed")
+                                    tracker.setCustomKey("last_scan_error", eff.errorCode)
+                                    tracker.logBreadcrumb("scan_fail:${eff.errorCode}")
+                                    tracker.logEvent(
+                                        name = "bag_scan_failed",
+                                        params = mapOf(
+                                            "error_code" to eff.errorCode,
+                                            "is_system_failure" to eff.isSystemFailure,
+                                        ),
+                                    )
+                                    if (eff.isSystemFailure) {
+                                        tracker.recordNonFatal("bag_scan", "scan_failed:${eff.errorCode}")
+                                    }
+                                }
+
+                                is DurResultEffect.WrongDrugRemoved -> {
+                                    AnalyticsRegistry.current().logEvent(
+                                        name = "dur_wrong_drug_removed",
+                                        params = mapOf(
+                                            "remaining_count" to eff.remainingCount,
+                                            "was_mfds_matched" to eff.wasMfdsMatched,
+                                            "resolved_conflict" to eff.resolvedConflict,
+                                        ),
+                                    )
                                 }
                             }
                         }

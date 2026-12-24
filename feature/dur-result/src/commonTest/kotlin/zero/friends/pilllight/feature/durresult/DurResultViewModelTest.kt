@@ -144,6 +144,10 @@ class DurResultViewModelTest {
 
         assertFalse(vm.state.value.isRouletteSpinning)
         assertEquals("약봉투에서 약 이름을 찾지 못했어요.", vm.state.value.errorMessage)
+        assertEquals(
+            DurResultEffect.ScanFailed(errorCode = "illegalstateexception", isSystemFailure = true),
+            vm.effect.first(),
+        )
 
         vm.onIntent(DurResultIntent.RetryCapture)
         advanceUntilIdle()
@@ -220,5 +224,43 @@ class DurResultViewModelTest {
         assertTrue(medRepo.getActiveMedications().isEmpty())
         assertTrue(alarmScheduler.scheduledPlans.isEmpty())
         assertEquals(DurResultEffect.Dismissed, vm.effect.first())
+    }
+
+    @Test
+    fun removeWrongRecognizedDrugReevaluatesDurAndTurnsSignalSafe() = runTest(dispatcher) {
+        val medRepo = FakeMedicationRepository()
+        val existingTylenol = DrugSummary("202100001", "타이레놀정 500mg", "INGR_ACET", "아세트아미노펜", "해열진통", "해열")
+        medRepo.addMedications(
+            listOf(ActiveMedication("m1", existingTylenol, 3, 3, 1, 100L)),
+        )
+        val phantomTylenol = DrugSummary("202106092", "타이레놀정500밀리그람", "INGR_ACET", "아세트아미노펜", "해열진통", "해열")
+        val realDrug = DrugSummary("197000049", "셉트린정", "INGR_TMP", "트리메토프림·설파메톡사졸", "항균제", "항균")
+        val vm = DurResultViewModel(
+            bagScannerRepository = FakeBagScannerRepository(
+                ScannedPrescription(listOf(phantomTylenol, realDrug), dailyCount = 3, totalDays = 3),
+            ),
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(epochMinutes = 12 * 60L, hour = 12, minute = 0),
+        )
+
+        vm.onIntent(DurResultIntent.StartAnalysis)
+        advanceUntilIdle()
+        assertEquals(DurSignal.WARN, vm.state.value.durResult.overallSignal)
+
+        vm.onIntent(DurResultIntent.RemoveRecognizedDrug("202106092"))
+        advanceUntilIdle()
+
+        assertEquals(DurSignal.SAFE, vm.state.value.durResult.overallSignal)
+        assertEquals(listOf("셉트린정"), vm.state.value.prescription?.drugs?.map { it.name })
+        assertEquals(
+            DurResultEffect.WrongDrugRemoved(
+                remainingCount = 1,
+                wasMfdsMatched = true,
+                resolvedConflict = true,
+            ),
+            vm.effect.first(),
+        )
     }
 }

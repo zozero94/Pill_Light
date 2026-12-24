@@ -14,6 +14,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import zero.friends.pilllight.core.model.BagScanError
 import zero.friends.pilllight.core.model.DrugSummary
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
@@ -24,10 +25,10 @@ object PillLightEdgeConfig {
 }
 
 class BagScanException(
-    val errorCode: String,
-    val userMessage: String,
+    errorCode: String,
+    userMessage: String,
     cause: Throwable? = null,
-) : Exception(userMessage, cause)
+) : BagScanError(errorCode, userMessage, cause)
 
 data class EdgeHttpResponse(
     val statusCode: Int,
@@ -103,12 +104,26 @@ data class EdgeContraindicationDto(
 )
 
 @Serializable
+data class EdgeParseDiagnosticsDto(
+    val modelUsed: String = "",
+    val rawCandidateCount: Int = 0,
+    val acceptedCount: Int = 0,
+    val droppedCautionCount: Int = 0,
+    val droppedUngroundedCount: Int = 0,
+    val mfdsMatchedCount: Int = 0,
+    val unmatchedFallbackCount: Int = 0,
+    val mfdsBrandMismatchBlockedCount: Int = 0,
+    val latencyMs: Long = 0L,
+)
+
+@Serializable
 data class EdgeBagParseResponse(
     val drugs: List<DrugSummary> = emptyList(),
     val dailyCount: Int = 3,
     val totalDays: Int = 3,
     val mealRelation: String = "식후 30분",
     val contraindicationPairs: List<EdgeContraindicationDto> = emptyList(),
+    val diagnostics: EdgeParseDiagnosticsDto? = null,
 )
 
 @Serializable

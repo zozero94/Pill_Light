@@ -73,6 +73,7 @@ import zero.friends.pilllight.core.designsystem.PillThumbnail
 import zero.friends.pilllight.core.designsystem.YakColors
 import zero.friends.pilllight.core.designsystem.YakTestTags
 import zero.friends.pilllight.core.model.ActiveMedication
+import zero.friends.pilllight.core.model.BagScanError
 import zero.friends.pilllight.core.model.DoseAlarmPlan
 import zero.friends.pilllight.core.model.DrugSummary
 import zero.friends.pilllight.core.model.DurAlert
@@ -150,6 +151,7 @@ sealed interface DurResultIntent : UiIntent {
     data object OnRouletteAnimationFinished : DurResultIntent
     data class SelectFirstDoseSlot(val slot: FirstDoseSlot) : DurResultIntent
     data object DismissTooltip : DurResultIntent
+    data class RemoveRecognizedDrug(val itemSeq: String) : DurResultIntent
     data object RetryCapture : DurResultIntent
     data object DismissWithoutAlarms : DurResultIntent
     data object OpenQuickAdd : DurResultIntent
@@ -161,6 +163,12 @@ sealed interface DurResultEffect : UiEffect {
     data object NavigateBackToCamera : DurResultEffect
     data object Dismissed : DurResultEffect
     data object NavigateToQuickAdd : DurResultEffect
+    data class ScanFailed(val errorCode: String, val isSystemFailure: Boolean) : DurResultEffect
+    data class WrongDrugRemoved(
+        val remainingCount: Int,
+        val wasMfdsMatched: Boolean,
+        val resolvedConflict: Boolean,
+    ) : DurResultEffect
 }
 
 class DurResultViewModel(
@@ -181,6 +189,8 @@ class DurResultViewModel(
                     updateState { copy(isTooltipVisible = false) }
                 }
             }
+
+            is DurResultIntent.RemoveRecognizedDrug -> removeRecognizedDrug(intent.itemSeq)
 
             DurResultIntent.RetryCapture -> {
                 sendEffect(DurResultEffect.NavigateBackToCamera)
@@ -232,6 +242,14 @@ class DurResultViewModel(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
+                val errorCode = (t as? BagScanError)?.errorCode
+                    ?: t::class.simpleName?.lowercase()
+                    ?: "unknown_error"
+                val isSystemFailure = errorCode !in setOf(
+                    "no_drugs_detected",
+                    "daily_quota_exceeded",
+                    "missing_image",
+                )
                 updateState {
                     copy(
                         isRouletteSpinning = false,
@@ -240,7 +258,52 @@ class DurResultViewModel(
                             ?: "약봉투를 분석하지 못했어요. 밝은 곳에서 다시 촬영해 주세요.",
                     )
                 }
+                sendEffect(
+                    DurResultEffect.ScanFailed(
+                        errorCode = errorCode,
+                        isSystemFailure = isSystemFailure,
+                    ),
+                )
             }
+        }
+    }
+
+    private fun removeRecognizedDrug(itemSeq: String) {
+        val prescription = currentState.prescription ?: return
+        val removed = prescription.drugs.firstOrNull { it.itemSeq == itemSeq } ?: return
+        val remaining = prescription.drugs.filterNot { it.itemSeq == itemSeq }
+        val wasMfdsMatched = !removed.itemSeq.startsWith("ocr_")
+        val hadConflictBefore = currentState.hasConflicts
+
+        if (remaining.isEmpty()) {
+            sendEffect(
+                DurResultEffect.WrongDrugRemoved(
+                    remainingCount = 0,
+                    wasMfdsMatched = wasMfdsMatched,
+                    resolvedConflict = hadConflictBefore,
+                ),
+            )
+            sendEffect(DurResultEffect.NavigateBackToCamera)
+            return
+        }
+
+        viewModelScope.launch {
+            val existing = medicationRepository.getActiveMedications().map { it.drug }
+            val updatedDur = evaluateDurSignalUseCase(remaining, existing)
+            updateState {
+                copy(
+                    prescription = prescription.copy(drugs = remaining),
+                    durResult = updatedDur,
+                    isTooltipVisible = false,
+                )
+            }
+            sendEffect(
+                DurResultEffect.WrongDrugRemoved(
+                    remainingCount = remaining.size,
+                    wasMfdsMatched = wasMfdsMatched,
+                    resolvedConflict = hadConflictBefore && updatedDur.alerts.isEmpty(),
+                ),
+            )
         }
     }
 
@@ -456,23 +519,35 @@ fun DurResultScreen(
                             )
                         }
 
-                        if (!state.hasConflicts) {
-                            val drugs = state.prescription?.drugs.orEmpty()
-                            if (drugs.isNotEmpty()) {
+                        val drugs = state.prescription?.drugs.orEmpty()
+                        if (drugs.isNotEmpty()) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
                                 Column(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    modifier = Modifier.padding(top = 4.dp, start = 4.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
                                     Text(
-                                        text = "확인된 처방약 (${drugs.size}종)",
+                                        text = "인식된 약봉투 약품 (${drugs.size}종)",
                                         fontSize = 15.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = YakColors.TextPrimary,
-                                        modifier = Modifier.padding(top = 4.dp, start = 4.dp),
                                     )
-                                    drugs.forEach { drug ->
-                                        ScannedDrugCard(drug = drug)
-                                    }
+                                    Text(
+                                        text = "사진에 없는 약이 들어왔다면 제외를 눌러 빼주세요",
+                                        fontSize = 12.sp,
+                                        color = YakColors.TextMuted,
+                                    )
+                                }
+                                drugs.forEach { drug ->
+                                    ScannedDrugCard(
+                                        drug = drug,
+                                        onRemoveClick = {
+                                            onIntent(DurResultIntent.RemoveRecognizedDrug(drug.itemSeq))
+                                        },
+                                    )
                                 }
                             }
                         }
@@ -1177,7 +1252,10 @@ private fun TooltipDownArrow(color: Color) {
 }
 
 @Composable
-private fun ScannedDrugCard(drug: DrugSummary) {
+private fun ScannedDrugCard(
+    drug: DrugSummary,
+    onRemoveClick: () -> Unit,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1185,15 +1263,16 @@ private fun ScannedDrugCard(drug: DrugSummary) {
             .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(20.dp))
             .padding(16.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         PillThumbnail(
             imageUrl = drug.pillImageUrl,
             contentDescription = drug.name,
+            drugName = drug.name,
             tint = YakColors.SafeGreen,
             containerColor = YakColors.SafeGreenTintSoft,
-            modifier = Modifier.size(48.dp),
-            cornerRadius = 12.dp,
+            modifier = Modifier.size(52.dp),
+            cornerRadius = 14.dp,
             iconSize = 22.dp,
         )
         Column(
@@ -1235,6 +1314,23 @@ private fun ScannedDrugCard(drug: DrugSummary) {
                     )
                 }
             }
+        }
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color(0xFFF3F4F6))
+                .clickable(role = Role.Button) { onRemoveClick() }
+                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .testTag("${YakTestTags.DUR_REMOVE_DRUG_BTN_PREFIX}${drug.itemSeq}"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "제외",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = YakColors.TextSecondary,
+                maxLines = 1,
+            )
         }
     }
 }

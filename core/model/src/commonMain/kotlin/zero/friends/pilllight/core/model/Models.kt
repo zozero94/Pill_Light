@@ -95,12 +95,32 @@ data class ActiveMedication(
     val syncedAtEpochMinute: Long = 0L,
 )
 
+open class BagScanError(
+    val errorCode: String,
+    val userMessage: String,
+    cause: Throwable? = null,
+) : Exception(userMessage, cause)
+
+@Serializable
+data class ScanClassificationDiagnostics(
+    val modelUsed: String = "",
+    val rawCandidateCount: Int = 0,
+    val acceptedCount: Int = 0,
+    val droppedCautionCount: Int = 0,
+    val droppedUngroundedCount: Int = 0,
+    val mfdsMatchedCount: Int = 0,
+    val unmatchedFallbackCount: Int = 0,
+    val mfdsBrandMismatchBlockedCount: Int = 0,
+    val latencyMs: Long = 0L,
+)
+
 @Serializable
 data class ScannedPrescription(
     val drugs: List<DrugSummary>,
     val dailyCount: Int,
     val totalDays: Int,
     val mealRelation: String = "식후 30분",
+    val diagnostics: ScanClassificationDiagnostics? = null,
 ) {
     val totalDoses: Int get() = (dailyCount * totalDays).coerceAtLeast(1)
 }

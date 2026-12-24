@@ -99,6 +99,10 @@ class AnalyticsSanitizerTest {
                 calls.add("crumb:$message")
             }
 
+            override fun setCustomKey(key: String, value: String) {
+                calls.add("key:$key:$value")
+            }
+
             override fun recordNonFatal(tag: String, message: String, throwable: Throwable?) {
                 calls.add("nonfatal:$tag:$message")
             }
@@ -111,6 +115,7 @@ class AnalyticsSanitizerTest {
             current.logScreenDwell("camera", 12L)
             current.logEvent("camera_closed")
             current.logBreadcrumb("enter:camera")
+            current.setCustomKey("scan_stage", "analyzing")
             current.recordNonFatal("camera", "failed")
 
             assertEquals(
@@ -119,6 +124,7 @@ class AnalyticsSanitizerTest {
                     "dwell:camera:12",
                     "event:camera_closed:0",
                     "crumb:enter:camera",
+                    "key:scan_stage:analyzing",
                     "nonfatal:camera:failed",
                 ),
                 calls,
@@ -128,5 +134,25 @@ class AnalyticsSanitizerTest {
         }
 
         assertSame(NoOpAnalyticsTracker, AnalyticsRegistry.current())
+    }
+
+    @Test
+    fun classificationTelemetryKeysPassSanitizerWithoutDropping() {
+        val raw = mapOf(
+            "total_count" to 4,
+            "mfds_matched_count" to 3,
+            "unmatched_fallback_count" to 1,
+            "extended_release_count" to 1,
+            "caution_dropped_count" to 2,
+            "ungrounded_dropped_count" to 1,
+            "brand_mismatch_blocked" to 1,
+            "model_used" to "gemini-3.5-flash-lite",
+            "latency_ms" to 3200L,
+        )
+        val sanitized = AnalyticsSanitizer.sanitizeParams(raw)
+        assertEquals(raw.size, sanitized.size)
+        assertEquals(3L, sanitized["mfds_matched_count"])
+        assertEquals(1L, sanitized["unmatched_fallback_count"])
+        assertEquals(1L, sanitized["brand_mismatch_blocked"])
     }
 }
