@@ -10,10 +10,12 @@ import kotlinx.coroutines.IO
 import zero.friends.pilllight.data.source.dao.MedicationDao
 import zero.friends.pilllight.data.source.entity.ActiveMedicationEntity
 import zero.friends.pilllight.data.source.entity.AppMetaEntity
+import zero.friends.pilllight.data.source.entity.DoseScheduleEntity
 
 @Database(
     entities = [
         ActiveMedicationEntity::class,
+        DoseScheduleEntity::class,
         AppMetaEntity::class,
     ],
     version = 1,

@@ -8,7 +8,10 @@ import zero.friends.pilllight.core.model.DrugSummary
 
 @Entity(
     tableName = "active_medication",
-    indices = [Index(value = ["nextAlarmEpochMinute"])],
+    indices = [
+        Index(value = ["nextAlarmEpochMinute"]),
+        Index(value = ["prescriptionId"]),
+    ],
 )
 data class ActiveMedicationEntity(
     @PrimaryKey
@@ -28,6 +31,8 @@ data class ActiveMedicationEntity(
     val dailyCount: Int,
     val nextAlarmEpochMinute: Long,
     val syncedAtEpochMinute: Long = 0L,
+    val prescriptionId: String = "",
+    val mealRelation: String = "식후 30분",
 ) {
     fun toDomain(): ActiveMedication = ActiveMedication(
         id = id,
@@ -48,6 +53,8 @@ data class ActiveMedicationEntity(
         dailyCount = dailyCount,
         nextAlarmEpochMinute = nextAlarmEpochMinute,
         syncedAtEpochMinute = syncedAtEpochMinute,
+        prescriptionId = prescriptionId,
+        mealRelation = mealRelation,
     )
 }
 
@@ -68,4 +75,6 @@ fun ActiveMedication.toEntity(): ActiveMedicationEntity = ActiveMedicationEntity
     dailyCount = dailyCount,
     nextAlarmEpochMinute = nextAlarmEpochMinute,
     syncedAtEpochMinute = syncedAtEpochMinute,
+    prescriptionId = effectivePrescriptionId,
+    mealRelation = mealRelation,
 )

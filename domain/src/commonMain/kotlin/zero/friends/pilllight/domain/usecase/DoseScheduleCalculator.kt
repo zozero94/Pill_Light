@@ -1,5 +1,6 @@
 package zero.friends.pilllight.domain.usecase
 
+import kotlin.math.floor
 import zero.friends.pilllight.core.model.DoseAlarmPlan
 import zero.friends.pilllight.core.model.FirstDoseOption
 import zero.friends.pilllight.core.model.FirstDoseRecommendation
@@ -89,10 +90,18 @@ object DoseScheduleCalculator {
         nowEpochMinute: Long,
         dailyCount: Int,
         totalDoses: Int,
+        localHourMinute: Pair<Int, Int>? = null,
     ): DoseAlarmPlan {
         val safeDaily = dailyCount.coerceIn(1, 3)
         val safeTotal = totalDoses.coerceAtLeast(1)
-        val dayStart = (nowEpochMinute / MINUTES_PER_DAY) * MINUTES_PER_DAY
+        val localMinuteOfDay = localHourMinute?.let { (h, m) ->
+            (h * 60L + m).coerceIn(0L, MINUTES_PER_DAY - 1L)
+        } ?: ((nowEpochMinute % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY
+        val dayStart = if (localHourMinute != null) {
+            nowEpochMinute - localMinuteOfDay
+        } else {
+            (nowEpochMinute / MINUTES_PER_DAY) * MINUTES_PER_DAY
+        }
 
         val dailyOffsets = when (safeDaily) {
             1 -> listOf(MORNING_MINUTE_OF_DAY)
@@ -102,7 +111,7 @@ object DoseScheduleCalculator {
 
         val (startDayOffset, startSlotIndex, firstLabel) = when (firstSlot) {
             FirstDoseSlot.IMMEDIATE_CURRENT_MEAL -> {
-                val minuteOfDay = nowEpochMinute % MINUTES_PER_DAY
+                val minuteOfDay = localMinuteOfDay
                 val slotIdx = when {
                     safeDaily == 1 -> 0
                     safeDaily == 2 -> if (minuteOfDay < 15 * 60) 0 else 1
@@ -140,8 +149,9 @@ object DoseScheduleCalculator {
         }
 
         val lastAlarm = alarms.last()
-        val lastDayDelta = ((lastAlarm / MINUTES_PER_DAY) - (dayStart / MINUTES_PER_DAY)).toInt()
-        val lastMinuteOfDay = lastAlarm % MINUTES_PER_DAY
+        val lastOffset = lastAlarm - dayStart
+        val lastDayDelta = floor(lastOffset.toDouble() / MINUTES_PER_DAY.toDouble()).toInt()
+        val lastMinuteOfDay = ((lastOffset % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY
         val lastMealName = when {
             lastMinuteOfDay < 11 * 60 -> "아침"
             lastMinuteOfDay < 16 * 60 -> "점심"
@@ -161,6 +171,51 @@ object DoseScheduleCalculator {
             firstDoseLabel = firstLabel,
             completionLabel = "$dayPrefix $lastMealName(${safeTotal}포)",
         )
+    }
+
+    fun formatSlotScheduleLabel(
+        slotEpochMinute: Long,
+        nowEpochMinute: Long,
+        localHourMinute: Pair<Int, Int>,
+    ): String {
+        val todayStart = nowEpochMinute - (localHourMinute.first * 60L + localHourMinute.second)
+        val offset = slotEpochMinute - todayStart
+        val dayDelta = floor(offset.toDouble() / MINUTES_PER_DAY.toDouble()).toInt()
+        val minuteOfDay = ((offset % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY
+        val dayPrefix = when {
+            dayDelta == 0 -> "오늘"
+            dayDelta == 1 -> "내일"
+            dayDelta == -1 -> "어제"
+            dayDelta > 1 -> "${dayDelta}일 뒤"
+            else -> "${-dayDelta}일 전"
+        }
+        val mealLabel = when {
+            minuteOfDay < 11 * 60 -> "아침"
+            minuteOfDay < 16 * 60 -> "점심"
+            else -> "저녁"
+        }
+        val clockText = formatKoreanTime((minuteOfDay / 60).toInt(), (minuteOfDay % 60).toInt())
+        return "$dayPrefix $mealLabel · $clockText"
+    }
+
+    fun formatTakenTimeLabel(
+        takenEpochMinute: Long,
+        nowEpochMinute: Long,
+        localHourMinute: Pair<Int, Int>,
+    ): String {
+        val todayStart = nowEpochMinute - (localHourMinute.first * 60L + localHourMinute.second)
+        val offset = takenEpochMinute - todayStart
+        val dayDelta = floor(offset.toDouble() / MINUTES_PER_DAY.toDouble()).toInt()
+        val minuteOfDay = ((offset % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY
+        val dayPrefix = when {
+            dayDelta == 0 -> "오늘"
+            dayDelta == 1 -> "내일"
+            dayDelta == -1 -> "어제"
+            dayDelta > 1 -> "${dayDelta}일 뒤"
+            else -> "${-dayDelta}일 전"
+        }
+        val clockText = formatKoreanTime((minuteOfDay / 60).toInt(), (minuteOfDay % 60).toInt())
+        return "$dayPrefix $clockText 복용 완료"
     }
 
     /**

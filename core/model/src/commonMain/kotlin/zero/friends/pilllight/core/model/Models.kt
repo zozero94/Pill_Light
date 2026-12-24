@@ -6,15 +6,18 @@ import kotlinx.serialization.Serializable
 data class DrugSummary(
     val itemSeq: String,
     val name: String,
-    val ingredientCode: String,
-    val ingredientName: String,
-    val efficacyGroup: String,
-    val oneLineEfficacy: String,
+    val ingredientCode: String = "",
+    val ingredientName: String = "",
+    val efficacyGroup: String = "",
+    val oneLineEfficacy: String = "",
     val cautionTag: String? = null,
     val isExtendedRelease: Boolean = false,
     val pillImageUrl: String? = null,
     val catalogRevision: String? = null,
-)
+) {
+    val isMfdsVerified: Boolean
+        get() = itemSeq.isNotBlank() && !itemSeq.startsWith("ocr_")
+}
 
 @Serializable
 enum class DurSignal {
@@ -93,11 +96,60 @@ data class ActiveMedication(
     val dailyCount: Int,
     val nextAlarmEpochMinute: Long,
     val syncedAtEpochMinute: Long = 0L,
+    val prescriptionId: String = "",
+    val mealRelation: String = "식후 30분",
+) {
+    val effectivePrescriptionId: String
+        get() = prescriptionId.ifBlank { id }
+}
+
+@Serializable
+enum class DoseScheduleStatus {
+    PENDING,
+    TAKEN,
+}
+
+@Serializable
+data class DoseScheduleRecord(
+    val id: String,
+    val prescriptionId: String,
+    val doseNumber: Int,
+    val totalDoses: Int,
+    val dailyCount: Int,
+    val mealRelation: String = "식후 30분",
+    val scheduledEpochMinute: Long,
+    val status: DoseScheduleStatus = DoseScheduleStatus.PENDING,
+    val takenAtEpochMinute: Long? = null,
+)
+
+@Serializable
+data class DoseTimelineSlot(
+    val scheduledEpochMinute: Long,
+    val schedules: List<DoseScheduleRecord>,
+    val drugs: List<DrugSummary>,
+) {
+    val isAllTaken: Boolean
+        get() = schedules.isNotEmpty() && schedules.all { it.status == DoseScheduleStatus.TAKEN }
+    val latestTakenAtEpochMinute: Long?
+        get() = schedules.mapNotNull { it.takenAtEpochMinute }.maxOrNull()
+}
+
+data class DoseTimelineWindow(
+    val slots: List<DoseTimelineSlot>,
+    val hasMoreOlder: Boolean,
+    val hasMoreNewer: Boolean,
+)
+
+data class TakeDoseOutcome(
+    val shiftedAlarm: Boolean,
+    val adjustedNextEpochMinute: Long?,
+    val affectedPrescriptionIds: List<String>,
 )
 
 open class BagScanError(
     val errorCode: String,
     val userMessage: String,
+    val isSystemFailure: Boolean = true,
     cause: Throwable? = null,
 ) : Exception(userMessage, cause)
 
