@@ -290,6 +290,7 @@ fun HomeScreen(
     state: HomeUiState,
     onIntent: (HomeIntent) -> Unit,
     modifier: Modifier = Modifier,
+    bannerSlot: @Composable (Modifier) -> Unit = {},
 ) {
     val scrollState = rememberScrollState()
 
@@ -443,30 +444,15 @@ fun HomeScreen(
             )
         }
 
-        // Fixed 320x50 Banner Ad Placeholder (Home only)
+        // Custom Native Advanced Ad Slot (Home only — collapses cleanly when unloaded; omitted on Camera & DUR Result)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(YakColors.CanvasBg)
-                .padding(vertical = 6.dp),
+                .padding(horizontal = 24.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Box(
-                modifier = Modifier
-                    .width(320.dp)
-                    .height(50.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(SoftSurfaceChip)
-                    .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(8.dp)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = "AD · 320×50 배너 영역",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = YakColors.TextSecondary,
-                )
-            }
+            bannerSlot(Modifier.fillMaxWidth())
         }
 
         // BottomNavBar (Strict 2 tabs: 홈·알리미 / 약봉투 찍기)

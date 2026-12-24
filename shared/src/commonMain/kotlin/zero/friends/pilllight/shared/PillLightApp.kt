@@ -19,6 +19,7 @@ import zero.friends.pilllight.feature.onboarding.OnboardingEffect
 import zero.friends.pilllight.feature.onboarding.OnboardingIntent
 import zero.friends.pilllight.feature.onboarding.OnboardingScreen
 import zero.friends.pilllight.feature.onboarding.OnboardingViewModel
+import zero.friends.pilllight.shared.bridge.BannerAdSlotRegistry
 import zero.friends.pilllight.shared.di.AppComponent
 
 private enum class AppRootRoute {
@@ -126,6 +127,9 @@ fun PillLightApp(
                     HomeScreen(
                         state = homeState,
                         onIntent = homeVm::onIntent,
+                        bannerSlot = { adModifier ->
+                            BannerAdSlotRegistry.current().HomeBannerSlot(adModifier)
+                        },
                     )
                 }
             }
