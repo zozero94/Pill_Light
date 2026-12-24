@@ -403,4 +403,16 @@ class HomeViewModelTest {
             updatedPill.drug.pillImageUrl,
         )
     }
+
+    @Test
+    fun visibleDrugsForHomeCardCapsAtThreeUntilExpanded() {
+        val threeDrugs = (1..3).map { HomeDrugItem(name = "약$it") }
+        assertEquals(0, hiddenDrugCountForHomeCard(threeDrugs.size))
+        assertEquals(threeDrugs, visibleDrugsForHomeCard(threeDrugs, expanded = false))
+
+        val fiveDrugs = (1..5).map { HomeDrugItem(name = "약$it") }
+        assertEquals(2, hiddenDrugCountForHomeCard(fiveDrugs.size))
+        assertEquals(fiveDrugs.take(HOME_COLLAPSED_DRUG_LIMIT), visibleDrugsForHomeCard(fiveDrugs, expanded = false))
+        assertEquals(fiveDrugs, visibleDrugsForHomeCard(fiveDrugs, expanded = true))
+    }
 }

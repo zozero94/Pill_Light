@@ -1,5 +1,6 @@
 package zero.friends.pilllight.feature.home
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,13 +17,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -32,18 +29,15 @@ import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -67,9 +61,12 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import zero.friends.pilllight.core.designsystem.PillThumbnail
 import zero.friends.pilllight.core.designsystem.YakBottomNavBar
-import zero.friends.pilllight.core.designsystem.YakCapsuleBadgeIcon
+import zero.friends.pilllight.core.designsystem.YakCheckIcon
+import zero.friends.pilllight.core.designsystem.YakCollapsingTopBarContainer
 import zero.friends.pilllight.core.designsystem.YakColors
+import zero.friends.pilllight.core.designsystem.YakEmptyStateCard
 import zero.friends.pilllight.core.designsystem.YakMainTab
+import zero.friends.pilllight.core.designsystem.YakMainTopBar
 import zero.friends.pilllight.core.designsystem.YakTestTags
 import zero.friends.pilllight.core.model.ActiveMedication
 import zero.friends.pilllight.core.model.DoseScheduleStatus
@@ -513,6 +510,19 @@ private val BACKFILL_FORM_SUFFIX_REGEX = Regex("(이알서방정|서방정|장�
 private val BACKFILL_NON_ALNUM_REGEX = Regex("[^가-힣a-zA-Z0-9]")
 
 private val WEEK_DAYS = listOf("월", "화", "수", "목", "금", "토", "일")
+internal const val HOME_COLLAPSED_DRUG_LIMIT = 3
+
+internal fun hiddenDrugCountForHomeCard(totalCount: Int): Int =
+    (totalCount - HOME_COLLAPSED_DRUG_LIMIT).coerceAtLeast(0)
+
+internal fun visibleDrugsForHomeCard(
+    drugs: List<HomeDrugItem>,
+    expanded: Boolean,
+): List<HomeDrugItem> = if (expanded || drugs.size <= HOME_COLLAPSED_DRUG_LIMIT) {
+    drugs
+} else {
+    drugs.take(HOME_COLLAPSED_DRUG_LIMIT)
+}
 
 @Composable
 fun HomeScreen(
@@ -527,158 +537,86 @@ fun HomeScreen(
         modifier = modifier
             .fillMaxSize()
             .background(YakColors.CanvasBg)
-            .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        // TopAppBar: Traffic Light Emblem + (optional Streak Badge) + Settings button
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                modifier = Modifier
-                    .clearAndSetSemantics { contentDescription = "약신호등" }
-                    .background(YakColors.TrafficHousing, RoundedCornerShape(999.dp))
-                    .border(1.dp, YakColors.TrafficHousingBorder, RoundedCornerShape(999.dp))
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(Modifier.size(10.dp).background(YakColors.DotRed, CircleShape))
-                Box(Modifier.size(10.dp).background(YakColors.DotYellow, CircleShape))
-                Box(Modifier.size(10.dp).background(YakColors.DotGreen, CircleShape))
-            }
-
-            Spacer(Modifier.width(8.dp))
-
-            Row(
-                modifier = Modifier.weight(1f, fill = false),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (!state.isEmpty && state.streakDays > 0) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f, fill = false)
-                            .background(YakColors.StreakBadgeBg, RoundedCornerShape(999.dp))
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                    ) {
-                        Text(
-                            text = "🔥 ${state.streakDays}일 연속 복약 중",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = YakColors.StreakBadgeInk,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.clearAndSetSemantics {
-                                contentDescription = "${state.streakDays}일 연속 복약 중"
-                            },
-                        )
-                    }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .clickable(role = Role.Button) { onIntent(HomeIntent.OpenSettings) }
-                        .semantics { contentDescription = "설정" },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    SettingsGearIcon(tint = YakColors.TextSecondary, modifier = Modifier.size(22.dp))
-                }
-            }
-        }
-
-        // Scrollable body
-        Column(
+        YakCollapsingTopBarContainer(
+            scrollState = scrollState,
+            resetKey = state.isEmpty,
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(scrollState)
-                .padding(top = 4.dp, bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            if (state.isEmpty) {
-                EmptyMedicationCard(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp),
-                )
-            } else {
-                DoseCardsPager(
-                    cards = state.doseCards,
-                    defaultCardIndex = state.defaultCardIndex,
-                    focusTargetCardId = state.focusTargetCardId,
-                    hasMoreOlder = state.hasMoreOlder,
-                    hasMoreNewer = state.hasMoreNewer,
-                    isLoadingOlder = state.isLoadingOlder,
-                    isLoadingNewer = state.isLoadingNewer,
-                    shiftNotice = state.lastShiftNotice,
-                    onTakeCard = { cardId -> onIntent(HomeIntent.TakeDoseCard(cardId)) },
-                    onLoadOlder = { onIntent(HomeIntent.LoadOlderPage) },
-                    onLoadNewer = { onIntent(HomeIntent.LoadNewerPage) },
-                )
-            }
-
-            // Secondary White Card: 약봉투 1초 촬영하기
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(YakColors.CardWhite)
-                    .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(20.dp))
-                    .clickable(role = Role.Button) { onIntent(HomeIntent.OpenCamera) }
-                    .padding(horizontal = 20.dp, vertical = 16.dp)
-                    .testTag(YakTestTags.HOME_SCAN_BTN),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f),
+                .fillMaxWidth(),
+            topBar = {
+                YakMainTopBar(
+                    onOpenSettings = { onIntent(HomeIntent.OpenSettings) },
+                    settingsTestTag = YakTestTags.HOME_SETTINGS_BTN,
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .background(YakColors.SafeGreenTintSoft, CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        HomeCameraIcon(tint = YakColors.SafeGreenDark, modifier = Modifier.size(21.dp))
-                    }
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "새로 받아온 약봉투가 있나요?",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            lineHeight = 1.35.em,
-                            color = YakColors.TextSecondary,
-                        )
-                        Text(
-                            text = "약봉투 1초 촬영하기",
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                            lineHeight = 1.35.em,
-                            color = YakColors.TextPrimary,
-                        )
+                    if (!state.isEmpty && state.streakDays > 0) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .background(YakColors.StreakBadgeBg, RoundedCornerShape(999.dp))
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = "🔥 ${state.streakDays}일 연속 복약 중",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = YakColors.StreakBadgeInk,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.clearAndSetSemantics {
+                                    contentDescription = "${state.streakDays}일 연속 복약 중"
+                                },
+                            )
+                        }
                     }
                 }
-                Spacer(Modifier.width(8.dp))
-                ArrowForwardIcon(tint = YakColors.TextSecondary, modifier = Modifier.size(20.dp))
-            }
-
-            // Compact Weekly Streak Strip (월~일)
-            WeeklyStreakCard(
-                completedDays = if (state.isEmpty) 0 else state.streakDays.coerceIn(0, 7),
+            },
+        ) {
+            // Scrollable body: Top Weekly Calendar -> Empty Card (with scan CTA) OR Dose Cards Pager
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp),
-            )
+                    .fillMaxSize()
+                    .verticalScroll(scrollState)
+                    .padding(top = 4.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                // Compact Weekly Streak Strip (월~일) moved to top above the dose card
+                WeeklyStreakCard(
+                    completedDays = if (state.isEmpty) 0 else state.streakDays.coerceIn(0, 7),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp),
+                )
+
+                if (state.isEmpty) {
+                    YakEmptyStateCard(
+                        title = "아직 등록된 약이 없어요",
+                        subtitle = "약봉투를 촬영하면 성분 충돌 검사와\n복약 알림을 바로 시작할 수 있어요",
+                        primaryActionLabel = "약봉투 1초 촬영하기",
+                        onPrimaryAction = { onIntent(HomeIntent.OpenCamera) },
+                        primaryActionTestTag = YakTestTags.HOME_SCAN_BTN,
+                        showPrimaryCameraIcon = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp),
+                    )
+                } else {
+                    DoseCardsPager(
+                        cards = state.doseCards,
+                        defaultCardIndex = state.defaultCardIndex,
+                        focusTargetCardId = state.focusTargetCardId,
+                        hasMoreOlder = state.hasMoreOlder,
+                        hasMoreNewer = state.hasMoreNewer,
+                        isLoadingOlder = state.isLoadingOlder,
+                        isLoadingNewer = state.isLoadingNewer,
+                        shiftNotice = state.lastShiftNotice,
+                        onTakeCard = { cardId -> onIntent(HomeIntent.TakeDoseCard(cardId)) },
+                        onLoadOlder = { onIntent(HomeIntent.LoadOlderPage) },
+                        onLoadNewer = { onIntent(HomeIntent.LoadNewerPage) },
+                    )
+                }
+            }
         }
 
         // Custom Native Advanced Ad Slot (Home only — collapses cleanly when unloaded; omitted on Camera & DUR Result)
@@ -686,7 +624,7 @@ fun HomeScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(YakColors.CanvasBg)
-                .padding(start = 24.dp, end = 24.dp, top = 6.dp, bottom = 12.dp),
+                .padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 12.dp),
             contentAlignment = Alignment.Center,
         ) {
             bannerSlot(Modifier.fillMaxWidth())
@@ -703,47 +641,6 @@ fun HomeScreen(
                 }
             },
         )
-    }
-}
-
-@Composable
-private fun EmptyMedicationCard(modifier: Modifier = Modifier) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(20.dp))
-            .background(YakColors.CardWhite)
-            .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(20.dp))
-            .padding(horizontal = 24.dp, vertical = 28.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(18.dp),
-    ) {
-        YakCapsuleBadgeIcon(
-            modifier = Modifier.size(64.dp),
-            cornerRadius = 18.dp,
-        )
-
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                text = "아직 등록된 약이 없어요",
-                fontSize = 22.sp,
-                fontWeight = FontWeight.ExtraBold,
-                lineHeight = 1.35.em,
-                color = YakColors.TextPrimary,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.semantics { heading() },
-            )
-            Text(
-                text = "약봉투를 촬영하면 성분 충돌 검사와\n복약 알림을 바로 시작할 수 있어요",
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
-                lineHeight = 1.5.em,
-                color = YakColors.TextSecondary,
-                textAlign = TextAlign.Center,
-            )
-        }
     }
 }
 
@@ -802,7 +699,7 @@ private fun DoseCardsPager(
     ) {
         HorizontalPager(
             state = pagerState,
-            contentPadding = PaddingValues(horizontal = 24.dp),
+            contentPadding = PaddingValues(horizontal = 20.dp),
             pageSpacing = 12.dp,
             verticalAlignment = Alignment.Top,
             key = { index -> cards.getOrNull(index)?.id ?: "idx-$index" },
@@ -851,6 +748,9 @@ private fun DoseSchedulePagerCard(
     val iconBoxBg = if (isPast) YakColors.CardWhite else YakColors.SafeGreenTintSoft
     val iconTint = if (isPast) YakColors.TextSecondary else YakColors.SafeGreenDark
     val drugTextColor = if (isPast) YakColors.TextSecondary else YakColors.TextPrimary
+    var isDrugsExpanded by rememberSaveable(card.id) { mutableStateOf(false) }
+    val hiddenCount = hiddenDrugCountForHomeCard(card.drugs.size)
+    val visibleDrugs = visibleDrugsForHomeCard(card.drugs, isDrugsExpanded)
 
     Column(
         modifier = modifier
@@ -858,12 +758,13 @@ private fun DoseSchedulePagerCard(
             .background(cardSurface)
             .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(20.dp))
             .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        // 1. Header
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
                 text = card.title,
-                fontSize = 22.sp,
+                fontSize = 21.sp,
                 fontWeight = FontWeight.ExtraBold,
                 lineHeight = 1.32.em,
                 letterSpacing = (-0.4).sp,
@@ -872,7 +773,7 @@ private fun DoseSchedulePagerCard(
             )
             Text(
                 text = card.subtitle,
-                fontSize = 14.sp,
+                fontSize = 13.5.sp,
                 fontWeight = FontWeight.Medium,
                 lineHeight = 1.42.em,
                 color = subColor,
@@ -884,46 +785,15 @@ private fun DoseSchedulePagerCard(
             )
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            card.drugs.forEach { drug ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(rowBg)
-                        .border(1.dp, YakColors.DividerSubtle, RoundedCornerShape(12.dp))
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    PillThumbnail(
-                        imageUrl = drug.pillImageUrl,
-                        contentDescription = drug.name,
-                        drugName = drug.name,
-                        tint = iconTint,
-                        containerColor = iconBoxBg,
-                        modifier = Modifier.size(48.dp),
-                        cornerRadius = 10.dp,
-                    )
-                    Text(
-                        text = drug.name,
-                        fontSize = 15.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        lineHeight = 1.35.em,
-                        color = drugTextColor,
-                    )
-                }
-            }
-        }
-
+        // 2. Primary CTA above drug list so thumb position never shifts regardless of drug count
         if (isActiveActionable) {
             Button(
                 onClick = onTakeClick,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 54.dp)
+                    .heightIn(min = 52.dp)
                     .testTag(YakTestTags.HOME_TAKE_NOW_BTN),
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(14.dp),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
                 elevation = ButtonDefaults.elevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
                 colors = ButtonDefaults.buttonColors(
@@ -943,10 +813,10 @@ private fun DoseSchedulePagerCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 54.dp)
-                    .clip(RoundedCornerShape(16.dp))
+                    .heightIn(min = 52.dp)
+                    .clip(RoundedCornerShape(14.dp))
                     .background(if (isPast) YakColors.PastIconBoxBg else YakColors.SoftSurfaceChip)
-                    .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(16.dp))
+                    .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(14.dp))
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -969,6 +839,88 @@ private fun DoseSchedulePagerCard(
                 color = YakColors.SafeGreenDark,
             )
         }
+
+        // 3. Divider + Compact Drug List (shows first 3 by default when >= 4 drugs)
+        if (card.drugs.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(YakColors.DividerSubtle),
+            )
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (hiddenCount > 0) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "이번에 드실 약 ${card.drugs.size}종",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = YakColors.TextSecondary,
+                        )
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = 36.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(role = Role.Button) {
+                                    isDrugsExpanded = !isDrugsExpanded
+                                }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .testTag("${YakTestTags.HOME_EXPAND_DRUGS_BTN}_${card.id}"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (isDrugsExpanded) "접기 ▴" else "+ ${hiddenCount}종 더 보기 ▾",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = YakColors.SafeGreen,
+                            )
+                        }
+                    }
+                }
+
+                visibleDrugs.forEach { drug ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(rowBg)
+                            .border(1.dp, YakColors.DividerSubtle, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        PillThumbnail(
+                            imageUrl = drug.pillImageUrl,
+                            contentDescription = drug.name,
+                            drugName = drug.name,
+                            tint = iconTint,
+                            containerColor = iconBoxBg,
+                            modifier = Modifier.size(36.dp),
+                            cornerRadius = 8.dp,
+                        )
+                        Text(
+                            text = drug.name,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            lineHeight = 1.35.em,
+                            color = drugTextColor,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -982,10 +934,10 @@ private fun WeeklyStreakCard(
             .clearAndSetSemantics {
                 contentDescription = "이번 주 복약 현황, 7일 중 ${completedDays}일 완료"
             }
-            .clip(RoundedCornerShape(20.dp))
+            .clip(RoundedCornerShape(18.dp))
             .background(YakColors.CardWhite)
-            .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(20.dp))
-            .padding(horizontal = 16.dp, vertical = 16.dp),
+            .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(18.dp))
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1012,142 +964,10 @@ private fun WeeklyStreakCard(
                     contentAlignment = Alignment.Center,
                 ) {
                     if (checked) {
-                        CheckMarkIcon(tint = Color.White, modifier = Modifier.size(14.dp))
+                        YakCheckIcon(tint = Color.White, modifier = Modifier.size(14.dp))
                     }
                 }
             }
         }
     }
-}
-
-@Composable
-private fun HomeCameraIcon(tint: Color, modifier: Modifier = Modifier) {
-    Spacer(
-        modifier = modifier.drawWithCache {
-            val stroke = Stroke(width = 1.9.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-            val w = size.width
-            val h = size.height
-            val body = Path().apply {
-                moveTo(w * 0.14f, h * 0.28f)
-                lineTo(w * 0.31f, h * 0.28f)
-                lineTo(w * 0.38f, h * 0.16f)
-                lineTo(w * 0.62f, h * 0.16f)
-                lineTo(w * 0.69f, h * 0.28f)
-                lineTo(w * 0.86f, h * 0.28f)
-                quadraticTo(w * 0.94f, h * 0.28f, w * 0.94f, h * 0.36f)
-                lineTo(w * 0.94f, h * 0.78f)
-                quadraticTo(w * 0.94f, h * 0.86f, w * 0.86f, h * 0.86f)
-                lineTo(w * 0.14f, h * 0.86f)
-                quadraticTo(w * 0.06f, h * 0.86f, w * 0.06f, h * 0.78f)
-                lineTo(w * 0.06f, h * 0.36f)
-                quadraticTo(w * 0.06f, h * 0.28f, w * 0.14f, h * 0.28f)
-                close()
-            }
-            val lensCenter = Offset(w * 0.50f, h * 0.57f)
-            val lensRadius = w * 0.17f
-            onDrawBehind {
-                drawPath(path = body, color = tint, style = stroke)
-                drawCircle(color = tint, radius = lensRadius, center = lensCenter, style = stroke)
-            }
-        },
-    )
-}
-
-@Composable
-private fun HomeFilledIcon(tint: Color, modifier: Modifier = Modifier) {
-    Spacer(
-        modifier = modifier.drawWithCache {
-            val w = size.width
-            val h = size.height
-            val house = Path().apply {
-                moveTo(w * 0.50f, h * 0.12f)
-                lineTo(w * 0.88f, h * 0.45f)
-                lineTo(w * 0.78f, h * 0.45f)
-                lineTo(w * 0.78f, h * 0.86f)
-                lineTo(w * 0.58f, h * 0.86f)
-                lineTo(w * 0.58f, h * 0.60f)
-                lineTo(w * 0.42f, h * 0.60f)
-                lineTo(w * 0.42f, h * 0.86f)
-                lineTo(w * 0.22f, h * 0.86f)
-                lineTo(w * 0.22f, h * 0.45f)
-                lineTo(w * 0.12f, h * 0.45f)
-                close()
-            }
-            onDrawBehind {
-                drawPath(path = house, color = tint)
-            }
-        },
-    )
-}
-
-@Composable
-private fun ArrowForwardIcon(tint: Color, modifier: Modifier = Modifier) {
-    Spacer(
-        modifier = modifier.drawWithCache {
-            val strokeWidth = 2.dp.toPx()
-            val stroke = Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
-            val w = size.width
-            val h = size.height
-            val shaftStart = Offset(w * 0.18f, h * 0.50f)
-            val shaftEnd = Offset(w * 0.80f, h * 0.50f)
-            val head = Path().apply {
-                moveTo(w * 0.54f, h * 0.22f)
-                lineTo(w * 0.82f, h * 0.50f)
-                lineTo(w * 0.54f, h * 0.78f)
-            }
-            onDrawBehind {
-                drawLine(color = tint, start = shaftStart, end = shaftEnd, strokeWidth = strokeWidth, cap = StrokeCap.Round)
-                drawPath(path = head, color = tint, style = stroke)
-            }
-        },
-    )
-}
-
-@Composable
-private fun CheckMarkIcon(tint: Color, modifier: Modifier = Modifier) {
-    Spacer(
-        modifier = modifier.drawWithCache {
-            val stroke = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-            val w = size.width
-            val h = size.height
-            val check = Path().apply {
-                moveTo(w * 0.18f, h * 0.52f)
-                lineTo(w * 0.42f, h * 0.76f)
-                lineTo(w * 0.84f, h * 0.26f)
-            }
-            onDrawBehind {
-                drawPath(path = check, color = tint, style = stroke)
-            }
-        },
-    )
-}
-
-@Composable
-private fun SettingsGearIcon(tint: Color, modifier: Modifier = Modifier) {
-    Spacer(
-        modifier = modifier.drawWithCache {
-            val strokeWidth = 1.9.dp.toPx()
-            val stroke = Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
-            val w = size.width
-            val h = size.height
-            val center = Offset(w * 0.50f, h * 0.50f)
-            val outerR = w * 0.28f
-            val innerR = w * 0.11f
-            val ticksPath = Path().apply {
-                moveTo(w * 0.50f, h * 0.10f); lineTo(w * 0.50f, h * 0.20f)
-                moveTo(w * 0.50f, h * 0.80f); lineTo(w * 0.50f, h * 0.90f)
-                moveTo(w * 0.10f, h * 0.50f); lineTo(w * 0.20f, h * 0.50f)
-                moveTo(w * 0.80f, h * 0.50f); lineTo(w * 0.90f, h * 0.50f)
-                moveTo(w * 0.22f, h * 0.22f); lineTo(w * 0.29f, h * 0.29f)
-                moveTo(w * 0.71f, h * 0.71f); lineTo(w * 0.78f, h * 0.78f)
-                moveTo(w * 0.78f, h * 0.22f); lineTo(w * 0.71f, h * 0.29f)
-                moveTo(w * 0.29f, h * 0.71f); lineTo(w * 0.22f, h * 0.78f)
-            }
-            onDrawBehind {
-                drawCircle(color = tint, radius = outerR, center = center, style = stroke)
-                drawCircle(color = tint, radius = innerR, center = center, style = stroke)
-                drawPath(path = ticksPath, color = tint, style = stroke)
-            }
-        },
-    )
 }
