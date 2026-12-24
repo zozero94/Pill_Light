@@ -43,3 +43,14 @@ CREATE TABLE IF NOT EXISTS scan_quotas (
   scan_count INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (device_hash, kst_date)
 );
+
+CREATE TABLE IF NOT EXISTS unmatched_drugs (
+  raw_name TEXT NOT NULL,
+  stripped_query TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  miss_count INTEGER NOT NULL DEFAULT 1,
+  last_seen_at TEXT NOT NULL,
+  PRIMARY KEY (raw_name, reason)
+);
+
+CREATE INDEX IF NOT EXISTS idx_unmatched_drugs_count ON unmatched_drugs(miss_count DESC);

@@ -31,7 +31,7 @@ export const CAUTION_LINE_REGEX =
   /(중복\s*복용|병용\s*금지|함께\s*(복용하지|드시지)|복용하지\s*마|드시지\s*마|타\s*(진통제|해열제|감기약)|다른\s*(진통제|해열제|감기약)|등과\s*함께|등의?\s*(해열|진통|감기)|예\s*[:：]|성분이?\s*포함되어)/;
 
 const DOSAGE_UNIT_REGEX =
-  /\d+(\.\d+)?\s*(mg|mcg|g|ml|iu|밀리그램|밀리그람|그램|밀리리터|정|캡슐|포|회)(\s*\/\s*\d*(\.\d+)?\s*(mg|mcg|g|ml|iu|밀리그램|밀리그람|그램|밀리리터|정|캡슐|포))?/gi;
+  /(?:\d+(?:\.\d+)?(?:\s*\/\s*\d+(?:\.\d+)?)?\s*(?:mg|mcg|g|ml|iu|밀리그램|밀리그람|밀리그|밀리|그램|그람|밀리리터|정|캡슐|포|회)(?:\s*\/\s*\d*(?:\.\d+)?\s*(?:mg|mcg|g|ml|iu|밀리그램|밀리그람|밀리그|밀리|그램|그람|밀리리터|정|캡슐|포)?)?|\d+(?:\.\d+)?\s*\/\s*\d+(?:\.\d+)?)/gi;
 const FORM_SUFFIX_REGEX = /(이알서방정|서방정|장용정|연질캡슐|경질캡슐|캡슐|과립|현탁액|시럽|산|정)$/;
 const NON_PILL_NAME_REGEX =
   /(건조시럽|시럽|현탁액|과립|연고|크림|점안액|점이액|비강분무액|패치|주사액?|로션|외용액|산제|액$|산$|겔$)/;
@@ -169,6 +169,12 @@ export function stripDosageSuffix(name: string): string {
   if (cleaned.length >= 2) return cleaned;
   const fallback = beforeParen.replace(/[^가-힣a-zA-Z0-9]/g, "").trim();
   return fallback.length >= 2 ? fallback : name.trim();
+}
+
+export function extractDosageNumbers(name: string): string[] {
+  const beforeParen = name.split(/[(\[]/)[0] ?? name;
+  const matches = beforeParen.match(/\d+(?:\.\d+)?/g);
+  return matches ?? [];
 }
 
 export function isNonPillDosageForm(name: string, formName: string = ""): boolean {

@@ -10,6 +10,7 @@
 
 import { DurableObject } from "cloudflare:workers";
 import {
+  extractDosageNumbers,
   type GeminiExtractedPrescription,
   isLegacyBroadEfficacyGroup,
   isNonPillDosageForm,
@@ -101,14 +102,22 @@ interface DurRuleRow {
   reason: string;
 }
 
+interface UnmatchedDrugEntry {
+  rawName: string;
+  strippedQuery: string;
+  reason: "mfds_no_match" | "brand_mismatch" | "missing_image";
+}
+
 const DAILY_SCAN_LIMIT = 30;
 const DAILY_IP_SCAN_LIMIT = 45;
 const DAILY_IP_SEARCH_UPSTREAM_LIMIT = 200;
+const DAILY_IP_ENRICH_LIMIT = 60;
 const QUOTA_HASH_SALT = "pill-light-quota-v1:";
 const MAX_BODY_CHARS = 5_000_000;
 const MAX_DRUGS_PER_BAG = 8;
 const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const DRUG_PRUNE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const UNMATCHED_PRUNE_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 const GEMINI_TOTAL_BUDGET_MS = 20_000;
 const GEMINI_PER_MODEL_TIMEOUT_MS = 9_500;
 const DEFAULT_EFFICACY_FALLBACK = "처방약 (약봉투 복약안내 확인)";
@@ -136,6 +145,10 @@ export default {
 
       if (url.pathname === "/v1/drugs/search" && request.method === "GET") {
         return await handleDrugSearch(request, url, env, ctx);
+      }
+
+      if (url.pathname === "/v1/drugs/enrich" && request.method === "POST") {
+        return await handleDrugEnrich(request, env, ctx);
       }
 
       if (url.pathname === "/v1/bag/parse" && request.method === "POST") {
@@ -166,15 +179,17 @@ export default {
   async scheduled(_controller: ScheduledController, env: WorkerEnv, _ctx: ExecutionContext): Promise<void> {
     const quotaCutoff = kstDateString(Date.now() - 7 * 24 * 60 * 60 * 1000);
     const drugCutoff = new Date(Date.now() - DRUG_PRUNE_TTL_MS).toISOString();
+    const unmatchedCutoff = new Date(Date.now() - UNMATCHED_PRUNE_TTL_MS).toISOString();
     const legacyValues = Array.from(LEGACY_BROAD_EFFICACY_GROUPS);
     const placeholders = legacyValues.map((_, i) => `?${i + 1}`).join(", ");
 
-    const [, legacyCleanseRes, staleDrugsRes] = await env.PILL_LIGHT_DB.batch([
+    const [, legacyCleanseRes, staleDrugsRes, staleUnmatchedRes] = await env.PILL_LIGHT_DB.batch([
       env.PILL_LIGHT_DB.prepare("DELETE FROM scan_quotas WHERE kst_date < ?1").bind(quotaCutoff),
       env.PILL_LIGHT_DB.prepare(
         `UPDATE drugs SET efficacy_group = '' WHERE efficacy_group IN (${placeholders})`,
       ).bind(...legacyValues),
       env.PILL_LIGHT_DB.prepare("DELETE FROM drugs WHERE updated_at < ?1").bind(drugCutoff),
+      env.PILL_LIGHT_DB.prepare("DELETE FROM unmatched_drugs WHERE last_seen_at < ?1").bind(unmatchedCutoff),
     ]);
 
     console.log(
@@ -182,8 +197,10 @@ export default {
         event: "cron_db_cleansed",
         quotaCutoff,
         drugCutoff,
+        unmatchedCutoff,
         legacyCleared: legacyCleanseRes.meta?.changes ?? 0,
         staleDrugsDeleted: staleDrugsRes.meta?.changes ?? 0,
+        staleUnmatchedDeleted: staleUnmatchedRes.meta?.changes ?? 0,
       }),
     );
   },
@@ -349,11 +366,33 @@ async function handleBagParse(
     }
   }
 
-  if (drugsToCache.length > 0 || newPairsToCache.length > 0) {
+  const unmatchedEntries: UnmatchedDrugEntry[] = [];
+  for (let idx = 0; idx < enrichedResults.length; idx += 1) {
+    const r = enrichedResults[idx];
+    const rawName = (uniqueNames[idx] ?? r.drug.name).trim();
+    if (!rawName) continue;
+    const strippedQuery = stripDosageSuffix(rawName);
+    if (r.drug.itemSeq.startsWith("ocr_")) {
+      unmatchedEntries.push({
+        rawName,
+        strippedQuery,
+        reason: r.brandMismatchBlocked ? "brand_mismatch" : "mfds_no_match",
+      });
+    } else if (!r.isNonPill && !r.drug.pillImageUrl) {
+      unmatchedEntries.push({
+        rawName,
+        strippedQuery,
+        reason: "missing_image",
+      });
+    }
+  }
+
+  if (drugsToCache.length > 0 || newPairsToCache.length > 0 || unmatchedEntries.length > 0) {
     ctx.waitUntil(
       Promise.all([
         upsertDrugsToD1(env.PILL_LIGHT_DB, drugsToCache),
         upsertDurRulesToD1(env.PILL_LIGHT_DB, newPairsToCache),
+        recordUnmatchedDrugsToD1(env.PILL_LIGHT_DB, unmatchedEntries),
       ]),
     );
   }
@@ -429,30 +468,55 @@ async function handleDrugSearch(
   }
   const cleanedQ = stripDosageSuffix(q).slice(0, 40);
   const effectiveQ = cleanedQ.length >= 2 ? cleanedQ : q;
+  const compactQ = effectiveQ.replace(/\s+/g, "");
 
   const escaped = escapeLikePattern(effectiveQ);
+  const escapedCompact = escapeLikePattern(compactQ);
   const prefixRes = await env.PILL_LIGHT_DB.prepare(
     `SELECT item_seq, item_name, ingr_code, ingr_name, efficacy_group, one_line_efficacy,
             caution_tag, pill_image_url, is_extended_release, catalog_revision, updated_at
      FROM drugs
-     WHERE item_name LIKE ?1 ESCAPE '\\' OR choseong LIKE ?1 ESCAPE '\\'
-     ORDER BY updated_at DESC
+     WHERE item_name LIKE ?1 ESCAPE '\\'
+        OR choseong LIKE ?1 ESCAPE '\\'
+        OR REPLACE(item_name, ' ', '') LIKE ?2 ESCAPE '\\'
+        OR ingr_name LIKE ?1 ESCAPE '\\'
+     ORDER BY
+       CASE
+         WHEN item_name LIKE ?1 ESCAPE '\\' OR REPLACE(item_name, ' ', '') LIKE ?2 ESCAPE '\\' THEN 0
+         WHEN choseong LIKE ?1 ESCAPE '\\' THEN 1
+         ELSE 2
+       END,
+       CASE
+         WHEN ingr_code IS NOT NULL AND ingr_code NOT LIKE 'MFDS_%' AND ingr_code NOT LIKE 'OCR_%' THEN 0
+         ELSE 1
+       END,
+       updated_at DESC,
+       LENGTH(item_name) ASC
      LIMIT 20`,
   )
-    .bind(`${escaped}%`)
+    .bind(`${escaped}%`, `${escapedCompact}%`)
     .all<DrugRow>();
 
   const rows: DrugRow[] = [...(prefixRes.results ?? [])];
-  if (rows.length < 3 && effectiveQ.length >= 2) {
+  if (rows.length < 5 && effectiveQ.length >= 2) {
     const containsRes = await env.PILL_LIGHT_DB.prepare(
       `SELECT item_seq, item_name, ingr_code, ingr_name, efficacy_group, one_line_efficacy,
               caution_tag, pill_image_url, is_extended_release, catalog_revision, updated_at
        FROM drugs
-       WHERE item_name LIKE ?1 ESCAPE '\\' OR choseong LIKE ?1 ESCAPE '\\'
-       ORDER BY updated_at DESC
+       WHERE item_name LIKE ?1 ESCAPE '\\'
+          OR choseong LIKE ?1 ESCAPE '\\'
+          OR REPLACE(item_name, ' ', '') LIKE ?2 ESCAPE '\\'
+          OR ingr_name LIKE ?1 ESCAPE '\\'
+       ORDER BY
+         CASE
+           WHEN ingr_code IS NOT NULL AND ingr_code NOT LIKE 'MFDS_%' AND ingr_code NOT LIKE 'OCR_%' THEN 0
+           ELSE 1
+         END,
+         updated_at DESC,
+         LENGTH(item_name) ASC
        LIMIT 20`,
     )
-      .bind(`%${escaped}%`)
+      .bind(`%${escaped}%`, `%${escapedCompact}%`)
       .all<DrugRow>();
     const seenRowSeq = new Set(rows.map((r) => r.item_seq));
     for (const r of containsRes.results ?? []) {
@@ -505,6 +569,96 @@ async function handleDrugSearch(
   }
 
   return jsonResponse({ items: items.slice(0, 20) }, 200);
+}
+
+async function handleDrugEnrich(
+  request: Request,
+  env: WorkerEnv,
+  ctx: ExecutionContext,
+): Promise<Response> {
+  let parsedRaw: unknown;
+  try {
+    parsedRaw = await request.json();
+  } catch {
+    return jsonResponse({ error: "invalid_json" }, 400);
+  }
+  const body = parsedRaw as { itemSeq?: unknown; name?: unknown } | null;
+  const itemSeq = typeof body?.itemSeq === "string" ? body.itemSeq.trim().slice(0, 40) : "";
+  const name = typeof body?.name === "string" ? body.name.trim().slice(0, 80) : "";
+  if (!name || name.length < 2) {
+    return jsonResponse({ error: "missing_name" }, 400);
+  }
+
+  // Fast path: verified fresh row in D1 -> 0 MFDS calls, 0 D1 writes
+  if (itemSeq) {
+    const cached = await env.PILL_LIGHT_DB.prepare(
+      `SELECT item_seq, item_name, ingr_code, ingr_name, efficacy_group, one_line_efficacy,
+              caution_tag, pill_image_url, is_extended_release, catalog_revision, updated_at
+       FROM drugs
+       WHERE item_seq = ?1
+       LIMIT 1`,
+    )
+      .bind(itemSeq)
+      .first<DrugRow>();
+
+    if (
+      cached &&
+      isCacheFresh(cached.updated_at) &&
+      hasVerifiedDurIngredient(cached.ingr_code) &&
+      !isLegacyBroadEfficacyGroup(cached.efficacy_group)
+    ) {
+      const dto = rowToDrugDto(cached);
+      const cachedPairs = await fetchCachedContraindications(env.PILL_LIGHT_DB, [dto.ingredientCode]);
+      return jsonResponse({ drug: dto, contraindicationPairs: cachedPairs }, 200);
+    }
+  }
+
+  const ipRaw = request.headers.get("CF-Connecting-IP")?.trim() || "unknown-ip";
+  const enrichQuotaKey = `enrich_ip:${await sha256Hex(QUOTA_HASH_SALT + ipRaw)}`;
+  const kstDate = kstDateString(Date.now());
+  const allowed = await tryConsumeQuota(
+    env.PILL_LIGHT_DB,
+    enrichQuotaKey,
+    kstDate,
+    DAILY_IP_ENRICH_LIMIT,
+  );
+  if (!allowed) {
+    console.log(JSON.stringify({ event: "drug_enrich_quota_exceeded", kstDate }));
+    return jsonResponse({ error: "daily_quota_exceeded" }, 429);
+  }
+
+  const enriched = await resolveAndEnrichDrug(name, env);
+  if (enriched.shouldCache || enriched.contraindications.length > 0) {
+    ctx.waitUntil(
+      Promise.all([
+        enriched.shouldCache ? upsertDrugsToD1(env.PILL_LIGHT_DB, [enriched.drug]) : Promise.resolve(),
+        upsertDurRulesToD1(env.PILL_LIGHT_DB, enriched.contraindications),
+      ]),
+    );
+  }
+
+  const pairMap = new Map<string, ContraindicationPairDto>();
+  for (const pair of enriched.contraindications) {
+    const normalized = normalizePair(pair);
+    pairMap.set(`${normalized.codeA}|${normalized.codeB}`, normalized);
+  }
+  if (hasVerifiedDurIngredient(enriched.drug.ingredientCode)) {
+    const cachedPairs = await fetchCachedContraindications(env.PILL_LIGHT_DB, [
+      enriched.drug.ingredientCode,
+    ]);
+    for (const pair of cachedPairs) {
+      const normalized = normalizePair(pair);
+      pairMap.set(`${normalized.codeA}|${normalized.codeB}`, normalized);
+    }
+  }
+
+  return jsonResponse(
+    {
+      drug: enriched.drug,
+      contraindicationPairs: Array.from(pairMap.values()),
+    },
+    200,
+  );
 }
 
 async function tryConsumeQuota(
@@ -745,7 +899,31 @@ function findVerifiedMfdsItem(
   res: PromiseSettledResult<MfdsFetchResult>,
   rawName: string,
 ): Record<string, unknown> | undefined {
-  return allOf(res).find((item) => isVerifiedProductNameMatch(rawName, str(item.ITEM_NAME)));
+  const candidates = allOf(res).filter((item) =>
+    isVerifiedProductNameMatch(rawName, str(item.ITEM_NAME)),
+  );
+  if (candidates.length <= 1) return candidates[0];
+
+  const targetNums = extractDosageNumbers(rawName);
+  const score = (item: Record<string, unknown>): number => {
+    let s = 0;
+    const itemName = str(item.ITEM_NAME);
+    const candNums = extractDosageNumbers(itemName);
+    if (
+      targetNums.length > 0 &&
+      targetNums.length === candNums.length &&
+      targetNums.every((n, i) => n === candNums[i])
+    ) {
+      s += 100;
+    } else if (targetNums.length > 0) {
+      const overlap = targetNums.filter((n) => candNums.includes(n)).length;
+      s += overlap * 20;
+    }
+    if (str(item.ITEM_IMAGE)) s += 5;
+    return s;
+  };
+
+  return candidates.sort((a, b) => score(b) - score(a))[0];
 }
 
 function isMfdsFailed(res: PromiseSettledResult<MfdsFetchResult>): boolean {
@@ -1157,6 +1335,27 @@ async function upsertDurRulesToD1(
       )
       .bind(pair.codeA, pair.codeB, pair.reason);
   });
+  await db.batch(statements);
+}
+
+async function recordUnmatchedDrugsToD1(
+  db: D1Database,
+  entries: UnmatchedDrugEntry[],
+): Promise<void> {
+  if (entries.length === 0) return;
+  const nowIso = new Date().toISOString();
+  const statements = entries.slice(0, 16).map((entry) =>
+    db
+      .prepare(
+        `INSERT INTO unmatched_drugs (raw_name, stripped_query, reason, miss_count, last_seen_at)
+         VALUES (?1, ?2, ?3, 1, ?4)
+         ON CONFLICT(raw_name, reason) DO UPDATE SET
+           stripped_query = excluded.stripped_query,
+           miss_count = unmatched_drugs.miss_count + 1,
+           last_seen_at = excluded.last_seen_at`,
+      )
+      .bind(entry.rawName.slice(0, 80), entry.strippedQuery.slice(0, 80), entry.reason, nowIso),
+  );
   await db.batch(statements);
 }
 

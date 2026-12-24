@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  extractDosageNumbers,
   isLegacyBroadEfficacyGroup,
   isNonPillDosageForm,
   isVerifiedProductNameMatch,
@@ -181,4 +182,15 @@ test("legacy broad efficacy group detection and sanitization strip broad MFDS cl
   assert.equal(sanitizeEfficacyGroup("항히스타민제"), "항히스타민제");
   assert.equal(sanitizeEfficacyGroup("영양제"), "영양제");
   assert.equal(sanitizeEfficacyGroup(null), "");
+});
+
+test("stripDosageSuffix and extractDosageNumbers handle combination and truncated dosages", () => {
+  assert.equal(stripDosageSuffix("립스타플러스정10/5밀리"), "립스타플러스정");
+  assert.equal(stripDosageSuffix("립스타플러스정10/5밀리그램"), "립스타플러스정");
+  assert.equal(stripDosageSuffix("코자플러스정50/12.5밀리그램"), "코자플러스정");
+  assert.equal(stripDosageSuffix("오메가3"), "오메가3");
+  assert.equal(stripDosageSuffix("비타민C 1000"), "비타민C 1000");
+  assert.deepEqual(extractDosageNumbers("립스타플러스정10/5밀리"), ["10", "5"]);
+  assert.deepEqual(extractDosageNumbers("립스타플러스정10/5밀리그램"), ["10", "5"]);
+  assert.deepEqual(extractDosageNumbers("코자플러스정50/12.5밀리그램"), ["50", "12.5"]);
 });
