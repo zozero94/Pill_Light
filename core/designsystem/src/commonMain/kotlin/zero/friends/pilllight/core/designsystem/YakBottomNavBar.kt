@@ -75,7 +75,7 @@ fun YakBottomNavBar(
             testTag = YakTestTags.NAV_TAB_CAMERA,
             onClick = { onSelectTab(YakMainTab.CAMERA) },
             icon = { tint, _ ->
-                CameraNavIcon(tint = tint, modifier = Modifier.size(20.dp))
+                YakCameraIcon(tint = tint, modifier = Modifier.size(20.dp))
             },
             modifier = Modifier.weight(1f),
         )
@@ -158,39 +158,6 @@ private fun HomeNavIcon(tint: Color, filled: Boolean, modifier: Modifier = Modif
                 } else {
                     drawPath(path = house, color = tint, style = stroke)
                 }
-            }
-        },
-    )
-}
-
-@Composable
-private fun CameraNavIcon(tint: Color, modifier: Modifier = Modifier) {
-    Spacer(
-        modifier = modifier.drawWithCache {
-            val stroke = Stroke(width = 1.9.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-            val w = size.width
-            val h = size.height
-            val body = Path().apply {
-                moveTo(w * 0.14f, h * 0.28f)
-                lineTo(w * 0.31f, h * 0.28f)
-                lineTo(w * 0.38f, h * 0.16f)
-                lineTo(w * 0.62f, h * 0.16f)
-                lineTo(w * 0.69f, h * 0.28f)
-                lineTo(w * 0.86f, h * 0.28f)
-                quadraticTo(w * 0.94f, h * 0.28f, w * 0.94f, h * 0.36f)
-                lineTo(w * 0.94f, h * 0.78f)
-                quadraticTo(w * 0.94f, h * 0.86f, w * 0.86f, h * 0.86f)
-                lineTo(w * 0.14f, h * 0.86f)
-                quadraticTo(w * 0.06f, h * 0.86f, w * 0.06f, h * 0.78f)
-                lineTo(w * 0.06f, h * 0.36f)
-                quadraticTo(w * 0.06f, h * 0.28f, w * 0.14f, h * 0.28f)
-                close()
-            }
-            val lensCenter = Offset(w * 0.50f, h * 0.57f)
-            val lensRadius = w * 0.17f
-            onDrawBehind {
-                drawPath(path = body, color = tint, style = stroke)
-                drawCircle(color = tint, radius = lensRadius, center = lensCenter, style = stroke)
             }
         },
     )

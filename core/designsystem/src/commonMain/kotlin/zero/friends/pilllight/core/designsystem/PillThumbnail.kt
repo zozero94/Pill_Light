@@ -404,23 +404,12 @@ fun PillImageZoomDialog(
                             color = YakColors.TextMuted,
                         )
                     }
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .background(YakColors.CardInnerRowBg)
-                            .clickable(role = Role.Button, onClick = onDismiss)
-                            .semantics { semanticsContentDescription = "닫기" }
-                            .testTag(YakTestTags.PILL_ZOOM_CLOSE_BTN),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "✕",
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = YakColors.TextPrimary,
-                        )
-                    }
+                    YakCloseIconButton(
+                        onClick = onDismiss,
+                        tint = YakColors.TextPrimary,
+                        containerColor = YakColors.CardInnerRowBg,
+                        modifier = Modifier.testTag(YakTestTags.PILL_ZOOM_CLOSE_BTN),
+                    )
                 }
 
                 Box(

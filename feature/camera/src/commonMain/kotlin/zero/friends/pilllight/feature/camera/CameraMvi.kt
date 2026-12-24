@@ -57,6 +57,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import zero.friends.pilllight.core.designsystem.LightYakColors
+import zero.friends.pilllight.core.designsystem.YakCloseIconButton
 import zero.friends.pilllight.core.designsystem.YakColors
 import zero.friends.pilllight.core.designsystem.YakTestTags
 import zero.friends.pilllight.core.mvi.MviViewModel
@@ -287,17 +288,12 @@ fun CameraScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .clickable(role = Role.Button) { onIntent(CameraIntent.Close) }
-                        .semantics { contentDescription = "닫기" }
-                        .testTag(YakTestTags.CAMERA_CLOSE_BTN),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    CloseIcon(modifier = Modifier.size(22.dp))
-                }
+                YakCloseIconButton(
+                    onClick = { onIntent(CameraIntent.Close) },
+                    tint = Color.White,
+                    iconSize = 22.dp,
+                    modifier = Modifier.testTag(YakTestTags.CAMERA_CLOSE_BTN),
+                )
 
                 Box(
                     modifier = Modifier
@@ -637,32 +633,6 @@ private fun CameraPermissionPromptCard(
             )
         }
     }
-}
-
-@Composable
-private fun CloseIcon(modifier: Modifier = Modifier) {
-    Box(
-        modifier = modifier.drawWithCache {
-            val stroke = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
-            val inset = size.minDimension * 0.2f
-            onDrawBehind {
-                drawLine(
-                    color = Color.White,
-                    start = Offset(inset, inset),
-                    end = Offset(size.width - inset, size.height - inset),
-                    strokeWidth = stroke.width,
-                    cap = StrokeCap.Round,
-                )
-                drawLine(
-                    color = Color.White,
-                    start = Offset(size.width - inset, inset),
-                    end = Offset(inset, size.height - inset),
-                    strokeWidth = stroke.width,
-                    cap = StrokeCap.Round,
-                )
-            }
-        },
-    )
 }
 
 @Composable

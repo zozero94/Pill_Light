@@ -211,6 +211,8 @@ object YakTestTags {
     const val HOME_REMAINING_TEXT = "home_remaining_text"
     const val HOME_SCAN_BTN = "home_scan_btn"
     const val HOME_ADD_SUPPLEMENT_BTN = "home_add_supplement_btn"
+    const val HOME_SETTINGS_BTN = "home_settings_btn"
+    const val HOME_EXPAND_DRUGS_BTN = "home_expand_drugs_btn"
     const val NAV_TAB_HOME = "nav_tab_home"
     const val NAV_TAB_CAMERA = "nav_tab_camera"
     const val NAV_TAB_MY_BAGS = "nav_tab_my_bags"

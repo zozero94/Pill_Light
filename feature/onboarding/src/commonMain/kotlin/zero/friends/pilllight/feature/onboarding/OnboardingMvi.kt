@@ -53,8 +53,10 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import zero.friends.pilllight.core.designsystem.YakCameraIcon
 import zero.friends.pilllight.core.designsystem.YakColors
 import zero.friends.pilllight.core.designsystem.YakTestTags
+import zero.friends.pilllight.core.designsystem.YakTrafficLightEmblem
 import zero.friends.pilllight.core.mvi.MviViewModel
 import zero.friends.pilllight.core.mvi.UiEffect
 import zero.friends.pilllight.core.mvi.UiIntent
@@ -197,18 +199,7 @@ fun OnboardingScreen(
                 .padding(top = 24.dp, bottom = 16.dp),
         ) {
             // Decorative horizontal pill traffic-light emblem
-            Row(
-                modifier = Modifier
-                    .clearAndSetSemantics {}
-                    .background(YakColors.PillHousingDark, RoundedCornerShape(999.dp))
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(Modifier.size(10.dp).background(YakColors.DotRed, CircleShape))
-                Box(Modifier.size(10.dp).background(YakColors.DotYellow, CircleShape))
-                Box(Modifier.size(10.dp).background(YakColors.DotGreen, CircleShape))
-            }
+            YakTrafficLightEmblem(decorativeOnly = true)
 
             Spacer(Modifier.height(20.dp))
 
@@ -258,7 +249,7 @@ fun OnboardingScreen(
                             .background(YakColors.SafeGreenTintSoft, CircleShape),
                         contentAlignment = Alignment.Center,
                     ) {
-                        CameraOutlineIcon(tint = YakColors.SafeGreenDark, modifier = Modifier.size(22.dp))
+                        YakCameraIcon(tint = YakColors.SafeGreenDark, modifier = Modifier.size(22.dp))
                     }
 
                     Column(modifier = Modifier.weight(1f)) {
@@ -499,42 +490,6 @@ fun OnboardingScreen(
             )
         }
     }
-}
-
-@Composable
-private fun CameraOutlineIcon(
-    tint: Color,
-    modifier: Modifier = Modifier,
-) {
-    Spacer(
-        modifier = modifier.drawWithCache {
-            val stroke = Stroke(width = 1.9.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-            val w = size.width
-            val h = size.height
-            val body = Path().apply {
-                moveTo(w * 0.14f, h * 0.28f)
-                lineTo(w * 0.31f, h * 0.28f)
-                lineTo(w * 0.38f, h * 0.16f)
-                lineTo(w * 0.62f, h * 0.16f)
-                lineTo(w * 0.69f, h * 0.28f)
-                lineTo(w * 0.86f, h * 0.28f)
-                quadraticTo(w * 0.94f, h * 0.28f, w * 0.94f, h * 0.36f)
-                lineTo(w * 0.94f, h * 0.78f)
-                quadraticTo(w * 0.94f, h * 0.86f, w * 0.86f, h * 0.86f)
-                lineTo(w * 0.14f, h * 0.86f)
-                quadraticTo(w * 0.06f, h * 0.86f, w * 0.06f, h * 0.78f)
-                lineTo(w * 0.06f, h * 0.36f)
-                quadraticTo(w * 0.06f, h * 0.28f, w * 0.14f, h * 0.28f)
-                close()
-            }
-            val lensCenter = Offset(w * 0.50f, h * 0.57f)
-            val lensRadius = w * 0.17f
-            onDrawBehind {
-                drawPath(path = body, color = tint, style = stroke)
-                drawCircle(color = tint, radius = lensRadius, center = lensCenter, style = stroke)
-            }
-        },
-    )
 }
 
 @Composable

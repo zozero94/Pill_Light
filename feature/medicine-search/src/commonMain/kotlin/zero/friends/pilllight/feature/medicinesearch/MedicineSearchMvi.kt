@@ -36,6 +36,7 @@ import kotlin.concurrent.Volatile
 import kotlin.random.Random
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import zero.friends.pilllight.core.designsystem.YakCloseIconButton
 import zero.friends.pilllight.core.designsystem.YakColors
 import zero.friends.pilllight.core.designsystem.YakTestTags
 import zero.friends.pilllight.core.model.ActiveMedication
@@ -190,21 +191,11 @@ fun MedicineSearchScreen(
                 color = YakColors.TextPrimary,
                 modifier = Modifier.weight(1f),
             )
-            Box(
-                modifier = Modifier
-                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                    .clip(CircleShape)
-                    .clickable(role = Role.Button) { onIntent(MedicineSearchIntent.Close) }
-                    .semantics { contentDescription = "닫기" }
-                    .testTag(YakTestTags.SEARCH_CLOSE_BTN),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = "✕",
-                    fontSize = 18.sp,
-                    color = YakColors.TextPrimary,
-                )
-            }
+            YakCloseIconButton(
+                onClick = { onIntent(MedicineSearchIntent.Close) },
+                tint = YakColors.TextPrimary,
+                modifier = Modifier.testTag(YakTestTags.SEARCH_CLOSE_BTN),
+            )
         }
 
         Row(

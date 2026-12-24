@@ -87,9 +87,14 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import zero.friends.pilllight.core.designsystem.PillThumbnail
 import zero.friends.pilllight.core.designsystem.YakBottomNavBar
-import zero.friends.pilllight.core.designsystem.YakCapsuleBadgeIcon
+import zero.friends.pilllight.core.designsystem.YakCheckIcon
+import zero.friends.pilllight.core.designsystem.YakCloseIconButton
+import zero.friends.pilllight.core.designsystem.YakCollapsingTopBarContainer
 import zero.friends.pilllight.core.designsystem.YakColors
+import zero.friends.pilllight.core.designsystem.YakEmptyStateCard
 import zero.friends.pilllight.core.designsystem.YakMainTab
+import zero.friends.pilllight.core.designsystem.YakMainTopBar
+import zero.friends.pilllight.core.designsystem.YakPlusIcon
 import zero.friends.pilllight.core.designsystem.YakTestTags
 import zero.friends.pilllight.core.model.BagFolder
 
@@ -111,73 +116,45 @@ fun MyBagsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .background(YakColors.CanvasBg)
-                .statusBarsPadding()
                 .navigationBarsPadding(),
         ) {
-            // TopAppBar: Traffic-light emblem + "+ 상비약 추가" + Settings
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    modifier = Modifier
-                        .clearAndSetSemantics { contentDescription = "약신호등" }
-                        .background(YakColors.TrafficHousing, RoundedCornerShape(999.dp))
-                        .padding(horizontal = 12.dp, vertical = 7.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(Modifier.size(9.dp).background(YakColors.DotRed, CircleShape))
-                    Box(Modifier.size(9.dp).background(YakColors.DotYellow, CircleShape))
-                    Box(Modifier.size(9.dp).background(YakColors.DotGreen, CircleShape))
-                }
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .heightIn(min = 44.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable(role = Role.Button) { onIntent(MyBagsIntent.OpenQuickAdd) }
-                            .padding(horizontal = 10.dp, vertical = 8.dp)
-                            .testTag(YakTestTags.MY_BAGS_ADD_SUPPLEMENT_TOP_BTN),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "+ 상비약 추가",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = YakColors.SafeGreen,
-                        )
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .clickable(role = Role.Button) { onIntent(MyBagsIntent.OpenSettings) }
-                            .semantics { contentDescription = "설정" }
-                            .testTag(YakTestTags.MY_BAGS_SETTINGS_BTN),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        SettingsGearIcon(tint = YakColors.TextSecondary, modifier = Modifier.size(21.dp))
-                    }
-                }
-            }
-
-            Column(
+            YakCollapsingTopBarContainer(
+                scrollState = scrollState,
+                resetKey = state.selectedFilter,
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(scrollState)
-                    .padding(horizontal = 20.dp, vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                    .fillMaxWidth(),
+                topBar = {
+                    YakMainTopBar(
+                        onOpenSettings = { onIntent(MyBagsIntent.OpenSettings) },
+                        settingsTestTag = YakTestTags.MY_BAGS_SETTINGS_BTN,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = 44.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(role = Role.Button) { onIntent(MyBagsIntent.OpenQuickAdd) }
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                .testTag(YakTestTags.MY_BAGS_ADD_SUPPLEMENT_TOP_BTN),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "+ 상비약 추가",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = YakColors.SafeGreen,
+                            )
+                        }
+                    }
+                },
             ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(scrollState)
+                        .padding(horizontal = 20.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
                 // Page Title & Summary
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
@@ -265,22 +242,14 @@ fun MyBagsScreen(
                             modifier = Modifier.weight(1f),
                         )
                         Spacer(Modifier.width(8.dp))
-                        Box(
-                            modifier = Modifier
-                                .sizeIn(minWidth = 40.dp, minHeight = 40.dp)
-                                .clip(CircleShape)
-                                .clickable(role = Role.Button) { onIntent(MyBagsIntent.DismissDragHint) }
-                                .semantics { contentDescription = "안내 닫기" }
-                                .testTag(YakTestTags.MY_BAGS_DRAG_HINT_CLOSE_BTN),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = "✕",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = YakColors.TextSecondary,
-                            )
-                        }
+                        YakCloseIconButton(
+                            onClick = { onIntent(MyBagsIntent.DismissDragHint) },
+                            tint = YakColors.TextSecondary,
+                            buttonSize = 40.dp,
+                            iconSize = 14.dp,
+                            contentDescription = "안내 닫기",
+                            modifier = Modifier.testTag(YakTestTags.MY_BAGS_DRAG_HINT_CLOSE_BTN),
+                        )
                     }
                 }
 
@@ -430,6 +399,7 @@ fun MyBagsScreen(
                 }
 
                 Spacer(Modifier.height(16.dp))
+                }
             }
 
             // Shared 3-tab BottomNavBar (no ad banner on MyBags per AGENTS.md)
@@ -527,7 +497,7 @@ private fun FilterChipsRow(
                 .testTag(YakTestTags.MY_BAGS_ADD_FOLDER_BTN),
             contentAlignment = Alignment.Center,
         ) {
-            PlusIcon(tint = YakColors.SafeGreen, modifier = Modifier.size(16.dp))
+            YakPlusIcon(tint = YakColors.SafeGreen, modifier = Modifier.size(16.dp))
         }
 
         // Fixed "전체" chip
@@ -672,89 +642,18 @@ private fun MyBagsEmptyCard(
         )
     }
 
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(20.dp))
-            .background(YakColors.CardWhite)
-            .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(20.dp))
-            .padding(horizontal = 24.dp, vertical = 28.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(18.dp),
-    ) {
-        YakCapsuleBadgeIcon(
-            modifier = Modifier.size(64.dp),
-            cornerRadius = 18.dp,
-        )
-
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                text = title,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.ExtraBold,
-                lineHeight = 1.35.em,
-                color = YakColors.TextPrimary,
-                textAlign = TextAlign.Center,
-            )
-            Text(
-                text = subtitle,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
-                lineHeight = 1.5.em,
-                color = YakColors.TextSecondary,
-                textAlign = TextAlign.Center,
-            )
-        }
-
-        if (showActions) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Button(
-                    onClick = onOpenCamera,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 52.dp)
-                        .testTag(YakTestTags.MY_BAGS_EMPTY_SCAN_BTN),
-                    shape = RoundedCornerShape(16.dp),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                    elevation = ButtonDefaults.elevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        backgroundColor = YakColors.SafeGreenDark,
-                        contentColor = Color.White,
-                    ),
-                ) {
-                    Text(
-                        text = "약봉투 1초 촬영하기",
-                        fontSize = 15.5.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 46.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(YakColors.SafeGreenTint)
-                        .clickable(role = Role.Button, onClick = onOpenQuickAdd)
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
-                        .testTag(YakTestTags.MY_BAGS_EMPTY_QUICK_ADD_BTN),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "+ 상비약·영양제 초성으로 추가",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = YakColors.SafeGreenDark,
-                    )
-                }
-            }
-        }
-    }
+    YakEmptyStateCard(
+        title = title,
+        subtitle = subtitle,
+        modifier = modifier,
+        primaryActionLabel = if (showActions) "약봉투 1초 촬영하기" else null,
+        onPrimaryAction = if (showActions) onOpenCamera else null,
+        primaryActionTestTag = YakTestTags.MY_BAGS_EMPTY_SCAN_BTN,
+        showPrimaryCameraIcon = true,
+        secondaryActionLabel = if (showActions) "+ 상비약·영양제 초성으로 추가" else null,
+        onSecondaryAction = if (showActions) onOpenQuickAdd else null,
+        secondaryActionTestTag = YakTestTags.MY_BAGS_EMPTY_QUICK_ADD_BTN,
+    )
 }
 
 @Composable
@@ -1151,16 +1050,10 @@ private fun CreateFolderBottomSheet(
                     fontWeight = FontWeight.ExtraBold,
                     color = YakColors.TextPrimary,
                 )
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .clickable(role = Role.Button, onClick = onDismiss)
-                        .testTag(YakTestTags.FOLDER_SHEET_CLOSE_BTN),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("✕", fontSize = 18.sp, color = YakColors.TextMuted)
-                }
+                YakCloseIconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag(YakTestTags.FOLDER_SHEET_CLOSE_BTN),
+                )
             }
 
             Spacer(Modifier.height(16.dp))
@@ -1338,7 +1231,7 @@ private fun CreateFolderBottomSheet(
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         if (isSelected) {
-                                            Text("✓", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                            YakCheckIcon(tint = Color.White, modifier = Modifier.size(12.dp))
                                         }
                                     }
 
@@ -1469,21 +1362,10 @@ private fun CardQuickActionSheet(
                     color = YakColors.TextPrimary,
                     modifier = Modifier.weight(1f),
                 )
-                Box(
-                    modifier = Modifier
-                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                        .clip(CircleShape)
-                        .clickable(role = Role.Button, onClick = onDismiss)
-                        .semantics { contentDescription = "닫기" }
-                        .testTag(YakTestTags.CARD_ACTION_SHEET_CLOSE_BTN),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "✕",
-                        fontSize = 18.sp,
-                        color = YakColors.TextMuted,
-                    )
-                }
+                YakCloseIconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag(YakTestTags.CARD_ACTION_SHEET_CLOSE_BTN),
+                )
             }
 
             if (card.isCompleted) {
@@ -1605,21 +1487,10 @@ private fun FolderManageBottomSheet(
                     fontWeight = FontWeight.ExtraBold,
                     color = YakColors.TextPrimary,
                 )
-                Box(
-                    modifier = Modifier
-                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                        .clip(CircleShape)
-                        .clickable(role = Role.Button, onClick = onDismiss)
-                        .semantics { contentDescription = "닫기" }
-                        .testTag(YakTestTags.FOLDER_MANAGE_CLOSE_BTN),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "✕",
-                        fontSize = 18.sp,
-                        color = YakColors.TextMuted,
-                    )
-                }
+                YakCloseIconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag(YakTestTags.FOLDER_MANAGE_CLOSE_BTN),
+                )
             }
 
             Row(
@@ -1682,21 +1553,6 @@ private fun FolderManageBottomSheet(
 }
 
 @Composable
-private fun PlusIcon(tint: Color, modifier: Modifier = Modifier) {
-    Spacer(
-        modifier = modifier.drawWithCache {
-            val stroke = 2.dp.toPx()
-            val w = size.width
-            val h = size.height
-            onDrawBehind {
-                drawLine(tint, Offset(w * 0.5f, h * 0.18f), Offset(w * 0.5f, h * 0.82f), stroke, StrokeCap.Round)
-                drawLine(tint, Offset(w * 0.18f, h * 0.5f), Offset(w * 0.82f, h * 0.5f), stroke, StrokeCap.Round)
-            }
-        },
-    )
-}
-
-@Composable
 private fun DragHandleDotsIcon(tint: Color, modifier: Modifier = Modifier) {
     Spacer(
         modifier = modifier.drawWithCache {
@@ -1709,36 +1565,6 @@ private fun DragHandleDotsIcon(tint: Color, modifier: Modifier = Modifier) {
                         drawCircle(color = tint, radius = r, center = Offset(x, y))
                     }
                 }
-            }
-        },
-    )
-}
-
-@Composable
-private fun SettingsGearIcon(tint: Color, modifier: Modifier = Modifier) {
-    Spacer(
-        modifier = modifier.drawWithCache {
-            val strokeWidth = 1.9.dp.toPx()
-            val stroke = Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
-            val w = size.width
-            val h = size.height
-            val center = Offset(w * 0.50f, h * 0.50f)
-            val outerR = w * 0.28f
-            val innerR = w * 0.11f
-            val ticksPath = Path().apply {
-                moveTo(w * 0.50f, h * 0.10f); lineTo(w * 0.50f, h * 0.20f)
-                moveTo(w * 0.50f, h * 0.80f); lineTo(w * 0.50f, h * 0.90f)
-                moveTo(w * 0.10f, h * 0.50f); lineTo(w * 0.20f, h * 0.50f)
-                moveTo(w * 0.80f, h * 0.50f); lineTo(w * 0.90f, h * 0.50f)
-                moveTo(w * 0.22f, h * 0.22f); lineTo(w * 0.29f, h * 0.29f)
-                moveTo(w * 0.71f, h * 0.71f); lineTo(w * 0.78f, h * 0.78f)
-                moveTo(w * 0.78f, h * 0.22f); lineTo(w * 0.71f, h * 0.29f)
-                moveTo(w * 0.29f, h * 0.71f); lineTo(w * 0.22f, h * 0.78f)
-            }
-            onDrawBehind {
-                drawCircle(color = tint, radius = outerR, center = center, style = stroke)
-                drawCircle(color = tint, radius = innerR, center = center, style = stroke)
-                drawPath(path = ticksPath, color = tint, style = stroke)
             }
         },
     )
