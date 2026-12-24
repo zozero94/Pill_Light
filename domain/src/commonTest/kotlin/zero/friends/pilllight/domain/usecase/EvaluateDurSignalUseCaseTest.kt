@@ -57,6 +57,12 @@ class EvaluateDurSignalUseCaseTest {
         assertEquals(2, result.alerts.size)
         assertEquals(DurSignal.DANGER, result.alerts[0].severity)
         assertEquals(DurAlertType.CONTRAINDICATION, result.alerts[0].type)
+        assertEquals("5", result.alerts[0].newDrugItemSeq)
+        assertEquals("이부프로펜", result.alerts[0].newDrugIngredientName)
+        assertEquals("아스피린", result.alerts[0].conflictingDrugIngredientName)
+        assertEquals(false, result.alerts[0].isIntraPrescription)
         assertEquals(DurSignal.WARN, result.alerts[1].severity)
+        assertEquals("4", result.alerts[1].newDrugItemSeq)
+        assertEquals("아세트아미노펜", result.alerts[1].newDrugIngredientName)
     }
 }

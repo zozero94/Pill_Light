@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+
 <html lang="ko"><head>
 <meta charset="utf-8"/>
 <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
@@ -66,65 +67,131 @@
             "xl": "0.75rem",
             "full": "9999px"
           },
+          "spacing": {},
           "fontFamily": {
-            "headline": ["Plus Jakarta Sans", "Noto Sans KR"],
-            "display": ["Plus Jakarta Sans", "Noto Sans KR"],
-            "body": ["Noto Sans KR", "Noto Sans"],
-            "label": ["Noto Sans KR", "Noto Sans"]
-          }
-        }
-      }
+            "headline": [
+              "Plus Jakarta Sans",
+              "Noto Sans KR"
+            ],
+            "display": [
+              "Plus Jakarta Sans",
+              "Noto Sans KR"
+            ],
+            "body": [
+              "Noto Sans KR",
+              "Noto Sans"
+            ],
+            "label": [
+              "Noto Sans KR",
+              "Noto Sans"
+            ]
+          },
+          "fontSize": {}
+        },
+      },
     }
   </script>
 <style>
-    body { font-family: 'Noto Sans KR', 'Plus Jakarta Sans', sans-serif; -webkit-font-smoothing: antialiased; min-height: max(884px, 100dvh); }
-    .material-symbols-outlined { font-variation-settings: 'FILL' 0, 'wght' 500, 'GRAD' 0, 'opsz' 24; }
+    body {
+      font-family: 'Noto Sans KR', 'Plus Jakarta Sans', sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    .material-symbols-outlined {
+      font-variation-settings: 'FILL' 0, 'wght' 500, 'GRAD' 0, 'opsz' 24;
+    }
+  </style>
+<style>
+    body {
+      min-height: max(844px, 100dvh);
+    }
   </style>
 </head>
-<body class="bg-surface text-on-surface min-h-screen flex flex-col">
-<div class="max-w-md w-full mx-auto min-h-screen flex flex-col bg-surface">
-<header class="bg-surface flex justify-between items-center w-full px-5 py-3 sticky top-0 z-30">
-<div class="flex items-center gap-2">
-<span class="material-symbols-outlined text-primary text-2xl">traffic</span>
-<h1 class="text-xl font-headline font-extrabold text-on-surface tracking-tight">약신호등</h1>
+<body class="bg-[#F7FAF8] text-[#141B2B] min-h-screen flex flex-col">
+<div class="max-w-[390px] w-full mx-auto min-h-[844px] flex flex-col bg-[#F7FAF8]">
+<header class="bg-[#F7FAF8] flex justify-between items-center w-full px-5 py-3 sticky top-0 z-30">
+<div class="inline-flex items-center gap-2">
+<div class="inline-flex items-center gap-[5px] bg-[#00873A] px-2.5 py-1.5 rounded-full">
+<span class="w-1.5 h-1.5 rounded-full bg-white/40"></span>
+<span class="w-1.5 h-1.5 rounded-full bg-white/40"></span>
+<span class="w-1.5 h-1.5 rounded-full bg-white"></span>
 </div>
-<button class="text-sm font-body font-medium text-primary hover:bg-surface-container-low px-3 py-1.5 rounded-full" type="button">+ 상비약 추가</button>
+<span class="text-base font-headline font-bold text-[#141B2B]">약신호등</span>
+</div>
+<button class="text-sm font-body font-semibold text-[#006B2C] hover:bg-[#DCFCE7]/50 px-3 py-1.5 rounded-full active:scale-95 transition-all duration-200" type="button">
+        + 상비약 추가
+      </button>
 </header>
-<main class="flex-1 px-5 pt-4 pb-8 flex flex-col">
-<section class="flex flex-col items-center justify-center pt-2 pb-6">
-<div class="w-60 h-28 bg-inverse-surface rounded-full flex items-center justify-between px-5 shadow-md">
-<div class="w-14 h-14 rounded-full bg-tertiary-container shadow-lg shadow-tertiary-container/50 ring-4 ring-tertiary-fixed/20 animate-pulse"></div>
-<div class="w-14 h-14 rounded-full bg-secondary-container shadow-lg shadow-secondary-container/40 ring-4 ring-secondary-fixed/20"></div>
-<div class="w-14 h-14 rounded-full bg-on-surface/40"></div>
+<main class="flex-1 px-5 pt-2 pb-6 flex flex-col">
+<section class="flex flex-col items-center justify-center pt-1 pb-5">
+<div class="w-56 h-24 rounded-full flex items-center justify-between px-4 shadow-md bg-[#191F28]">
+<div class="w-12 h-12 rounded-full bg-[#DC2626] shadow-[0_0_18px_rgba(220,38,38,0.85)] ring-4 ring-[#DC2626]/25 animate-pulse"></div>
+<div class="w-12 h-12 rounded-full bg-[#FACC15] shadow-[0_0_18px_rgba(250,204,21,0.75)] ring-4 ring-[#FACC15]/25"></div>
+<div class="w-12 h-12 rounded-full bg-[#28303D]"></div>
 </div>
-<h2 class="mt-6 text-2xl font-headline font-bold text-on-surface tracking-tight text-center leading-snug">잠깐! 확인이 필요한 약이 2개 있어요</h2>
+<h2 class="mt-5 text-[22px] font-headline font-extrabold text-[#141B2B] tracking-tight text-center leading-snug">
+          잠깐! 확인이 필요한 약이 2개 있어요
+        </h2>
 </section>
-<section class="flex flex-col gap-4">
-<article class="bg-surface-container-lowest rounded-2xl shadow-sm overflow-hidden">
-<div class="bg-tertiary-fixed/70 px-5 py-3.5 flex items-center">
-<span class="inline-flex items-center gap-1.5 bg-tertiary-container text-on-tertiary text-xs font-label font-bold px-3 py-1 rounded-full">
-<span class="material-symbols-outlined text-sm" style="font-variation-settings: 'FILL' 1;">dangerous</span>병용금기 · 함께 복용 금지</span>
+<section class="flex flex-col gap-3.5">
+<article class="bg-[#FFFFFF] rounded-[20px] border border-[#E2E8E4] shadow-sm overflow-hidden">
+<div class="bg-[#FEE2E2] px-4 py-3 flex items-center">
+<span class="inline-flex items-center gap-1.5 bg-[#DC2626] text-white text-xs font-label font-bold px-3 py-1 rounded-full">
+<span class="material-symbols-outlined text-sm" data-icon="dangerous" style="font-variation-settings: 'FILL' 1;">dangerous</span>
+              병용금기 · 함께 복용 금지
+            </span>
 </div>
-<div class="p-5 flex flex-col gap-2.5">
-<p class="text-base font-headline font-bold text-on-surface leading-snug">[새 약봉투] 이부프로펜정 400mg ↔ [복용 중] 아스피린프로텍트정 100mg</p>
-<p class="text-sm font-body font-medium text-on-surface-variant leading-relaxed">함께 드시면 위장 출혈 위험이 커지고 아스피린 효과를 방해해요</p>
+<div class="p-4 flex flex-col gap-2">
+<p class="text-[16px] font-headline font-bold text-[#141B2B] leading-snug">
+              [새 약봉투] 이부프로펜정 400mg (이부프로펜) ↔ [복용 중] 아스피린프로텍트정 100mg (아스피린)
+            </p>
+<p class="text-[14px] font-body font-medium text-[#3E4A3D] leading-relaxed">
+              함께 드시면 위장 출혈 위험이 커지고 아스피린 효과를 방해해요
+            </p>
 </div>
 </article>
-<article class="bg-surface-container-lowest rounded-2xl shadow-sm overflow-hidden">
-<div class="bg-secondary-fixed/60 px-5 py-3.5 flex items-center">
-<span class="inline-flex items-center gap-1.5 bg-secondary-container text-on-secondary-fixed text-xs font-label font-bold px-3 py-1 rounded-full">
-<span class="material-symbols-outlined text-sm" style="font-variation-settings: 'FILL' 1;">warning</span>성분중복 · 주의</span>
+<article class="bg-[#FFFFFF] rounded-[20px] border border-[#E2E8E4] shadow-sm overflow-hidden">
+<div class="bg-[#FEF9C3] px-4 py-3 flex items-center">
+<span class="inline-flex items-center gap-1.5 bg-[#FACC15] text-[#1F2937] text-xs font-label font-bold px-3 py-1 rounded-full">
+<span class="material-symbols-outlined text-sm" data-icon="warning" style="font-variation-settings: 'FILL' 1;">warning</span>
+              성분중복 · 주의
+            </span>
 </div>
-<div class="p-5 flex flex-col gap-2.5">
-<p class="text-base font-headline font-bold text-on-surface leading-snug">[새 약봉투] 코대원정 (아세트아미노펜) + [상비약] 타이레놀정 500mg</p>
-<p class="text-sm font-body font-medium text-on-surface-variant leading-relaxed">해열진통 성분이 겹쳐요. 처방약을 드시는 동안 타이레놀은 잠시 멈춰주세요</p>
+<div class="p-4 flex flex-col gap-2">
+<p class="text-[16px] font-headline font-bold text-[#141B2B] leading-snug">
+              [새 약봉투] 코대원정 (아세트아미노펜) + [상비약] 타이레놀정 500mg (아세트아미노펜)
+            </p>
+<p class="text-[14px] font-body font-medium text-[#3E4A3D] leading-relaxed">
+              해열진통 성분이 겹쳐요. 처방약을 드시는 동안 타이레놀은 잠시 멈춰주세요
+            </p>
+</div>
+</article>
+<article class="bg-[#FFFFFF] rounded-[20px] border border-[#E2E8E4] shadow-sm p-4 flex flex-col gap-3">
+<h3 class="text-[15px] font-headline font-bold text-[#141B2B]">
+            충돌 없는 약(1종) 첫 복용 시간
+          </h3>
+<div class="grid grid-cols-3 gap-2">
+<button class="bg-[#DCFCE7] border-2 border-[#00873A] text-[#141B2B] font-bold rounded-xl py-2.5 px-2 text-center text-xs leading-tight active:scale-95 transition-all" type="button">
+              지금 바로<br/><span class="font-medium text-[#006B2C]">오늘 점심</span>
+</button>
+<button class="bg-[#F3F4F6] border border-[#E2E8E4] text-[#3E4A3D] font-medium rounded-xl py-2.5 px-2 text-center text-xs leading-tight active:scale-95 transition-all" type="button">
+              오늘 저녁<br/><span class="text-[#6B7280]">오후 6:30</span>
+</button>
+<button class="bg-[#F3F4F6] border border-[#E2E8E4] text-[#3E4A3D] font-medium rounded-xl py-2.5 px-2 text-center text-xs leading-tight active:scale-95 transition-all" type="button">
+              내일 아침<br/><span class="text-[#6B7280]">오전 8:00</span>
+</button>
 </div>
 </article>
 </section>
-<div class="mt-auto pt-8 flex flex-col items-center gap-3">
-<p class="text-xs font-body text-outline text-center leading-relaxed px-2">식약처 공공데이터 기반 참고 정보이며, 정확한 복약 지도는 의사·약사와 상담하세요.</p>
-<button class="w-full h-14 bg-on-surface text-on-primary rounded-2xl font-headline font-bold text-base shadow-sm flex items-center justify-center" type="button">약국·병원에 보여줄 큰 글씨 요약 보기</button>
-<button class="w-full py-2.5 text-sm font-body font-medium text-on-surface-variant" type="button">확인했어요, 충돌 약 빼고 알람 등록</button>
+<div class="mt-auto pt-6 flex flex-col items-center gap-3">
+<p class="text-[11px] font-body text-[#6B7280] text-center leading-relaxed px-2">
+          식약처 공공데이터 기반 참고 정보이며, 정확한 복약 지도는 의사·약사와 상담하세요.
+        </p>
+<button class="w-full h-14 bg-[#00873A] text-white rounded-2xl font-headline font-bold text-[16px] shadow-sm hover:opacity-95 active:scale-95 transition-all duration-200 flex items-center justify-center" type="button">
+          충돌 약 빼고 안전한 약만 알람 켜기
+        </button>
+<button class="w-full py-2 text-[14px] font-body font-medium text-[#6B7280] hover:text-[#141B2B] active:scale-95 transition-all duration-200" type="button">
+          알람 켜지 않고 닫기
+        </button>
 </div>
 </main>
 </div>

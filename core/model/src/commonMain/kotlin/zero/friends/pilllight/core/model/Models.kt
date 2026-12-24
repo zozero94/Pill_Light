@@ -38,6 +38,11 @@ data class DurAlert(
     val newDrugName: String,
     val conflictingDrugName: String,
     val reason: String,
+    val newDrugItemSeq: String = "",
+    val newDrugIngredientName: String = "",
+    val conflictingDrugItemSeq: String = "",
+    val conflictingDrugIngredientName: String = "",
+    val isIntraPrescription: Boolean = false,
 )
 
 @Serializable

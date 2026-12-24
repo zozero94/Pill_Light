@@ -294,6 +294,9 @@ fun PillLightApp(
 
                                 is CameraEffect.NavigateToDurResult -> {
                                     AnalyticsRegistry.current().logEvent("camera_capture_success")
+                                    eff.capturedImageBytes?.let { bytes ->
+                                        appComponent.dataComponent.bagScannerRepository.stageCapturedBag(bytes)
+                                    }
                                     mainSubRouteName = MainSubRoute.DUR_RESULT.name
                                 }
 
@@ -392,6 +395,20 @@ fun PillLightApp(
                                         params = mapOf("total_doses" to eff.totalDoses),
                                     )
                                     mainSubRouteName = MainSubRoute.HOME.name
+                                }
+
+                                DurResultEffect.NavigateBackToCamera -> {
+                                    scanSessionId += 1
+                                    mainSubRouteName = MainSubRoute.CAMERA.name
+                                }
+
+                                DurResultEffect.Dismissed -> {
+                                    AnalyticsRegistry.current().logEvent("dur_dismissed_without_alarm")
+                                    mainSubRouteName = MainSubRoute.HOME.name
+                                }
+
+                                DurResultEffect.NavigateToQuickAdd -> {
+                                    AnalyticsRegistry.current().logEvent("dur_quick_add_tapped")
                                 }
                             }
                         }

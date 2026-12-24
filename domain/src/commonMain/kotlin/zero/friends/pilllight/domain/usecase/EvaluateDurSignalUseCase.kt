@@ -31,6 +31,11 @@ class EvaluateDurSignalUseCase(
                             newDrugName = newDrug.name,
                             conflictingDrugName = existing.name,
                             reason = "함께 드시면 부작용 위험이 커지는 병용금기 조합이에요",
+                            newDrugItemSeq = newDrug.itemSeq,
+                            newDrugIngredientName = newDrug.ingredientName,
+                            conflictingDrugItemSeq = existing.itemSeq,
+                            conflictingDrugIngredientName = existing.ingredientName,
+                            isIntraPrescription = false,
                         )
                     }
 
@@ -40,7 +45,12 @@ class EvaluateDurSignalUseCase(
                             severity = DurSignal.WARN,
                             newDrugName = newDrug.name,
                             conflictingDrugName = existing.name,
-                            reason = "${newDrug.ingredientName} 성분이 겹쳐 과다 복용 주의가 필요해요",
+                            reason = "${newDrug.ingredientName} 성분이 겹쳐요. 처방약을 드시는 동안 기존 약은 잠시 멈춰주세요",
+                            newDrugItemSeq = newDrug.itemSeq,
+                            newDrugIngredientName = newDrug.ingredientName,
+                            conflictingDrugItemSeq = existing.itemSeq,
+                            conflictingDrugIngredientName = existing.ingredientName,
+                            isIntraPrescription = false,
                         )
                     }
 
@@ -50,7 +60,12 @@ class EvaluateDurSignalUseCase(
                             severity = DurSignal.WARN,
                             newDrugName = newDrug.name,
                             conflictingDrugName = existing.name,
-                            reason = "${newDrug.efficacyGroup} 효능이 겹쳐 약사·의사 확인이 필요해요",
+                            reason = "${newDrug.efficacyGroup} 효능이 겹쳐요. 함께 드시기 전 약사·의사에게 확인해 주세요",
+                            newDrugItemSeq = newDrug.itemSeq,
+                            newDrugIngredientName = newDrug.ingredientName,
+                            conflictingDrugItemSeq = existing.itemSeq,
+                            conflictingDrugIngredientName = existing.ingredientName,
+                            isIntraPrescription = false,
                         )
                     }
                 }
@@ -69,6 +84,11 @@ class EvaluateDurSignalUseCase(
                         newDrugName = a.name,
                         conflictingDrugName = b.name,
                         reason = "처방전 내 병용금기 조합이 감지되었어요",
+                        newDrugItemSeq = a.itemSeq,
+                        newDrugIngredientName = a.ingredientName,
+                        conflictingDrugItemSeq = b.itemSeq,
+                        conflictingDrugIngredientName = b.ingredientName,
+                        isIntraPrescription = true,
                     )
                 }
             }

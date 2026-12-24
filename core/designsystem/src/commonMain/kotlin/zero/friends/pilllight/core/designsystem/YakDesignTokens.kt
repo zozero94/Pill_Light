@@ -51,6 +51,9 @@ object YakTestTags {
     const val DUR_TOOLTIP_BUBBLE = "dur_tooltip_bubble"
     const val DUR_SLOT_CHIP_PREFIX = "dur_slot_chip_"
     const val DUR_REGISTER_ALARMS_BTN = "dur_register_alarms_btn"
+    const val DUR_CONFLICT_CARD_PREFIX = "dur_conflict_card_"
+    const val DUR_DISMISS_WITHOUT_ALARM_BTN = "dur_dismiss_without_alarm_btn"
+    const val DUR_QUICK_ADD_BTN = "dur_quick_add_btn"
 
     const val SEARCH_INPUT = "search_input"
     const val SEARCH_RESULT_ADD_PREFIX = "search_result_add_"
