@@ -545,16 +545,19 @@ async function handleDrugSearch(
     if (!upstreamAllowed) {
       console.log(JSON.stringify({ event: "drug_search_upstream_quota_exceeded", kstDate }));
     } else {
-      const [mfdsPillItems, mfdsEasyDrugItems, mfdsDurItems, mfdsHealthFoodItems] = await Promise.all([
-        searchMfdsPillsByName(env.MFDS_SERVICE_KEY, effectiveQ, 8),
-        searchMfdsEasyDrugsByName(env.MFDS_SERVICE_KEY, effectiveQ, 8),
-        searchMfdsDurDrugsByName(env.MFDS_SERVICE_KEY, effectiveQ, 8),
-        searchMfdsHealthFoodsByName(env.MFDS_SERVICE_KEY, effectiveQ, 8),
-      ]);
+      const [mfdsPillItems, mfdsEasyDrugItems, mfdsDurItems, mfdsPermitItems, mfdsHealthFoodItems] =
+        await Promise.all([
+          searchMfdsPillsByName(env.MFDS_SERVICE_KEY, effectiveQ, 8),
+          searchMfdsEasyDrugsByName(env.MFDS_SERVICE_KEY, effectiveQ, 8),
+          searchMfdsDurDrugsByName(env.MFDS_SERVICE_KEY, effectiveQ, 8),
+          searchMfdsProductPermitByName(env.MFDS_SERVICE_KEY, effectiveQ, 8),
+          searchMfdsHealthFoodsByName(env.MFDS_SERVICE_KEY, effectiveQ, 8),
+        ]);
       const mergedMedicines = mergeDrugResultsByItemSeq([
         ...mfdsPillItems,
         ...mfdsEasyDrugItems,
         ...mfdsDurItems,
+        ...mfdsPermitItems,
       ]);
       const combinedRemote: DrugSummaryDto[] = [];
       const maxLen = Math.max(mergedMedicines.length, mfdsHealthFoodItems.length);
@@ -1236,6 +1239,49 @@ async function searchMfdsDurDrugsByName(
       isExtendedRelease,
       pillImageUrl: null,
       catalogRevision: str(item.CHANGE_DATE) || null,
+    });
+  }
+  return out;
+}
+
+async function searchMfdsProductPermitByName(
+  serviceKey: string,
+  query: string,
+  limit: number,
+): Promise<DrugSummaryDto[]> {
+  const svcKey = encodeServiceKey(serviceKey);
+  const url =
+    `https://apis.data.go.kr/1471000/DrugPrdtPrmsnInfoService08/getDrugPrdtPrmsnInq08` +
+    `?serviceKey=${svcKey}&item_name=${encodeURIComponent(query)}&pageNo=1&numOfRows=${limit}&type=json`;
+  const { items } = await fetchMfdsItems(url, 5000, "permit_search");
+  const out: DrugSummaryDto[] = [];
+  for (const item of items) {
+    const cancelDate = str(item.CANCEL_DATE);
+    const cancelName = str(item.CANCEL_NAME);
+    if (cancelDate || (cancelName && cancelName !== "정상")) continue;
+    const itemSeq = str(item.ITEM_SEQ);
+    const itemName = str(item.ITEM_NAME);
+    if (!itemSeq || !itemName) continue;
+    const isExtendedRelease = itemName.includes("서방");
+    const rawIngr = str(item.ITEM_INGR_NAME)
+      .split("/")
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 2)
+      .join("·");
+    const prductType = str(item.PRDUCT_TYPE).replace(/^\[\d+\]\s*/, "");
+    const spclty = str(item.SPCLTY_PBLC);
+    out.push({
+      itemSeq,
+      name: itemName,
+      ingredientCode: `MFDS_${itemSeq}`,
+      ingredientName: rawIngr || stripDosageSuffix(itemName),
+      efficacyGroup: "",
+      oneLineEfficacy: prductType || spclty || "식약처 등록 의약품",
+      cautionTag: isExtendedRelease ? "쪼개 먹기 금지" : null,
+      isExtendedRelease,
+      pillImageUrl: str(item.BIG_PRDT_IMG_URL) || null,
+      catalogRevision: str(item.ITEM_PERMIT_DATE) || null,
     });
   }
   return out;
