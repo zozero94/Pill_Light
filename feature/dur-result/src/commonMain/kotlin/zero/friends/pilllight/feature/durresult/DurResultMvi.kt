@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
@@ -1014,43 +1015,53 @@ private fun DurComparisonDrugBox(
     val chipBg = if (isNewBag) YakColors.SafeGreenTint else YakColors.SoftSurfaceChip
     val chipText = if (isNewBag) YakColors.OnSafeGreenTint else YakColors.TextSecondary
 
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .background(YakColors.CardInnerRowBg)
             .border(1.dp, YakColors.DividerSubtle, RoundedCornerShape(14.dp))
             .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             modifier = Modifier
+                .widthIn(min = 68.dp)
                 .clip(RoundedCornerShape(999.dp))
                 .background(chipBg)
-                .padding(horizontal = 9.dp, vertical = 3.dp),
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+            contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = sourceLabel,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 color = chipText,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
             )
         }
-        Text(
-            text = cleanName,
-            fontSize = 15.5.sp,
-            fontWeight = FontWeight.Bold,
-            color = YakColors.TextPrimary,
-            lineHeight = 21.sp,
-        )
-        if (subIngredient != null) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
             Text(
-                text = subIngredient,
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.Medium,
-                color = YakColors.TextSecondary,
-                lineHeight = 18.sp,
+                text = cleanName,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                color = YakColors.TextPrimary,
+                lineHeight = 20.sp,
             )
+            if (subIngredient != null) {
+                Text(
+                    text = subIngredient,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = YakColors.TextSecondary,
+                    lineHeight = 18.sp,
+                )
+            }
         }
     }
 }
