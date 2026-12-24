@@ -49,11 +49,32 @@ interface BagParseRequest {
   mimeType?: string;
 }
 
+interface GeminiGroundedDrugItem {
+  printed_name: string;
+  evidence_line: string;
+  source_section: "PRESCRIBED_LIST" | "CAUTION_NOTE" | "INGREDIENT_DESC" | "OTHER";
+  is_uncertain: boolean;
+}
+
 interface GeminiExtractedPrescription {
-  drug_names: string[];
+  is_pharmacy_bag: boolean;
+  visible_text: string;
+  drugs: GeminiGroundedDrugItem[];
   daily_count: number;
   total_days: number;
   meal_relation: string;
+}
+
+interface ParseDiagnosticsDto {
+  modelUsed: string;
+  rawCandidateCount: number;
+  acceptedCount: number;
+  droppedCautionCount: number;
+  droppedUngroundedCount: number;
+  mfdsMatchedCount: number;
+  unmatchedFallbackCount: number;
+  mfdsBrandMismatchBlockedCount: number;
+  latencyMs: number;
 }
 
 interface DrugRow {
@@ -207,19 +228,17 @@ async function handleBagParse(
     );
   }
 
-  const uniqueNames = Array.from(
-    new Set(
-      (extracted.result.drug_names ?? [])
-        .map((n) => sanitizeDrugName(n))
-        .filter((n) => n.length >= 2),
-    ),
-  ).slice(0, MAX_DRUGS_PER_BAG);
+  const verification = verifyExtractedDrugs(extracted.result);
+  const uniqueNames = verification.acceptedNames.slice(0, MAX_DRUGS_PER_BAG);
 
   if (uniqueNames.length === 0) {
     console.log(
       JSON.stringify({
         event: "bag_parse_no_drugs",
         model: extracted.model,
+        rawCandidateCount: verification.rawCandidateCount,
+        droppedCautionCount: verification.droppedCautionCount,
+        droppedUngroundedCount: verification.droppedUngroundedCount,
         latencyMs: Date.now() - startedAt,
       }),
     );
@@ -260,13 +279,27 @@ async function handleBagParse(
   const totalDays = clampInt(extracted.result.total_days, 1, 90, 3);
   const mealRelation = (extracted.result.meal_relation || "식후 30분").trim().slice(0, 30);
 
+  const latencyMs = Date.now() - startedAt;
+  const mfdsMatchedCount = drugs.filter((d) => !d.itemSeq.startsWith("ocr_")).length;
+  const unmatchedFallbackCount = drugs.length - mfdsMatchedCount;
+  const mfdsBrandMismatchBlockedCount = enrichedResults.filter((r) => r.brandMismatchBlocked).length;
+  const diagnostics: ParseDiagnosticsDto = {
+    modelUsed: extracted.model,
+    rawCandidateCount: verification.rawCandidateCount,
+    acceptedCount: drugs.length,
+    droppedCautionCount: verification.droppedCautionCount,
+    droppedUngroundedCount: verification.droppedUngroundedCount,
+    mfdsMatchedCount,
+    unmatchedFallbackCount,
+    mfdsBrandMismatchBlockedCount,
+    latencyMs,
+  };
+
   console.log(
     JSON.stringify({
-      event: "bag_parse_ok",
-      model: extracted.model,
-      drugCount: drugs.length,
+      event: "bag_parse_classification",
+      ...diagnostics,
       contraindicationCount: pairMap.size,
-      latencyMs: Date.now() - startedAt,
     }),
   );
 
@@ -277,6 +310,7 @@ async function handleBagParse(
       totalDays,
       mealRelation,
       contraindicationPairs: Array.from(pairMap.values()),
+      diagnostics,
     },
     200,
   );
@@ -391,11 +425,16 @@ async function extractPrescriptionWithGemini(
   cleanBase64: string,
   mimeType: string,
 ): Promise<{ extracted: { model: string; result: GeminiExtractedPrescription } | null; lastHttpStatus: number }> {
+  const systemInstruction =
+    "당신은 한국 약봉투 OCR 검증기입니다. 사진에 실제로 인쇄된 글자만 읽고 절대 추측하거나 없는 상표명을 지어내지 마세요. " +
+    "특히 복약 주의사항 문구(예: '타이레놀 등 타 진통제와 중복 복용 금지', '아스피린 복용 환자 주의')에 예시로 적힌 약이나 성분 설명은 조제 약품이 아니므로 반드시 CAUTION_NOTE 또는 INGREDIENT_DESC로 분류하세요. " +
+    "사진에 성분명(예: 아세트아미노펜)만 적혀 있을 때 임의의 유명 상표명(예: 타이레놀)으로 바꾸지 마세요.";
+
   const prompt =
-    "한국 약국 약봉투 또는 처방약 사진입니다. 사진에 적힌 의약품 제품명 목록(용량 mg 포함, 수량 '1정/1캡슐' 제외), " +
-    "1일 복용 횟수(daily_count, 1~4, 안 보이면 3), 총 투약 일수(total_days, 1~90, 안 보이면 3), " +
-    "복용 시점(meal_relation, 예: '식후 30분', 안 보이면 '식후 30분')을 정확히 추출하세요. " +
-    "읽을 수 있는 약 이름이 전혀 없으면 drug_names를 빈 배열로 반환하세요.";
+    "1) 이 사진이 실제로 글자가 읽히는 한국 약국 약봉투·처방전 사진인지 is_pharmacy_bag(boolean)로 판별하세요. 빈 이미지·흐린 사진·약봉투가 아닌 사진이면 반드시 false로 하고 drugs를 빈 배열로 반환하세요.\n" +
+    "2) 사진에서 실제로 눈에 보이는 인쇄 글자만 추측 없이 visible_text에 그대로 전사하세요.\n" +
+    "3) 조제된 의약품 목록을 drugs 배열에 추출하세요. 각 항목은 printed_name(용량 mg 포함, 수량 '1정/1캡슐' 제외), evidence_line(해당 약 이름이 적힌 visible_text의 원본 한 줄 그대로), source_section(PRESCRIBED_LIST | CAUTION_NOTE | INGREDIENT_DESC | OTHER), is_uncertain(흐리거나 추측이 섞였으면 true)을 채우세요.\n" +
+    "4) 1일 복용 횟수(daily_count, 1~4, 안 보이면 3), 총 투약 일수(total_days, 1~90, 안 보이면 3), 복용 시점(meal_relation, 안 보이면 '식후 30분')을 추출하세요.";
 
   const responseFormat = {
     type: "text",
@@ -403,15 +442,29 @@ async function extractPrescriptionWithGemini(
     schema: {
       type: "object",
       properties: {
-        drug_names: {
+        is_pharmacy_bag: { type: "boolean" },
+        visible_text: { type: "string" },
+        drugs: {
           type: "array",
-          items: { type: "string" },
+          items: {
+            type: "object",
+            properties: {
+              printed_name: { type: "string" },
+              evidence_line: { type: "string" },
+              source_section: {
+                type: "string",
+                enum: ["PRESCRIBED_LIST", "CAUTION_NOTE", "INGREDIENT_DESC", "OTHER"],
+              },
+              is_uncertain: { type: "boolean" },
+            },
+            required: ["printed_name", "evidence_line", "source_section", "is_uncertain"],
+          },
         },
         daily_count: { type: "integer" },
         total_days: { type: "integer" },
         meal_relation: { type: "string" },
       },
-      required: ["drug_names", "daily_count", "total_days", "meal_relation"],
+      required: ["is_pharmacy_bag", "visible_text", "drugs", "daily_count", "total_days", "meal_relation"],
     },
   };
 
@@ -422,6 +475,10 @@ async function extractPrescriptionWithGemini(
       const body = JSON.stringify({
         model,
         store: false,
+        system_instruction: systemInstruction,
+        generation_config: {
+          temperature: 0,
+        },
         input: [
           { type: "text", text: prompt },
           { type: "image", data: cleanBase64, mime_type: mimeType },
@@ -487,11 +544,122 @@ async function extractPrescriptionWithGemini(
   return { extracted: null, lastHttpStatus };
 }
 
+const CAUTION_LINE_REGEX =
+  /(중복\s*복용|병용\s*금지|함께\s*(복용|드시)|복용하지\s*마|드시지\s*마|피하세|주의하세|삼가세|등과\s*함께|등의?\s*(해열|진통|감기)|예\s*[:：]|성분이?\s*포함)/;
+
+function verifyExtractedDrugs(result: GeminiExtractedPrescription): {
+  acceptedNames: string[];
+  rawCandidateCount: number;
+  droppedCautionCount: number;
+  droppedUngroundedCount: number;
+} {
+  const candidates = Array.isArray(result.drugs) ? result.drugs : [];
+  const rawCandidateCount = candidates.length;
+  const compactVisible = compactHangulAlnum(result.visible_text ?? "");
+
+  // Gate 1: Reject blank, blurry, or non-pharmacy-bag images
+  if (!result.is_pharmacy_bag || compactVisible.length < 6) {
+    return {
+      acceptedNames: [],
+      rawCandidateCount,
+      droppedCautionCount: 0,
+      droppedUngroundedCount: rawCandidateCount,
+    };
+  }
+
+  let droppedCautionCount = 0;
+  let droppedUngroundedCount = 0;
+  const accepted: string[] = [];
+  const seenStems = new Set<string>();
+
+  for (const item of candidates) {
+    if (!item || typeof item.printed_name !== "string") continue;
+
+    // Gate 2: Only accept prescribed drug list entries with high certainty
+    if (item.source_section !== "PRESCRIBED_LIST") {
+      droppedCautionCount += 1;
+      continue;
+    }
+    if (item.is_uncertain) {
+      droppedUngroundedCount += 1;
+      continue;
+    }
+
+    // Gate 4: Drop items whose evidence line is a warning/boilerplate sentence
+    const evidenceLine = (item.evidence_line ?? "").trim();
+    if (CAUTION_LINE_REGEX.test(evidenceLine)) {
+      droppedCautionCount += 1;
+      continue;
+    }
+
+    // Gate 3: Deterministic verbatim grounding against visible_text & evidence_line
+    const cleanName = sanitizeDrugName(item.printed_name);
+    const stem = extractCoreProductStem(cleanName);
+    const compactEvidence = compactHangulAlnum(evidenceLine);
+    if (
+      cleanName.length < 2 ||
+      stem.length < 2 ||
+      !compactVisible.includes(stem) ||
+      !compactEvidence.includes(stem)
+    ) {
+      droppedUngroundedCount += 1;
+      continue;
+    }
+
+    if (!seenStems.has(stem)) {
+      seenStems.add(stem);
+      accepted.push(cleanName);
+    }
+  }
+
+  return {
+    acceptedNames: accepted,
+    rawCandidateCount,
+    droppedCautionCount,
+    droppedUngroundedCount,
+  };
+}
+
+function compactHangulAlnum(text: string): string {
+  return text.replace(/[^가-힣a-zA-Z0-9]/g, "").toUpperCase();
+}
+
+function extractCoreProductStem(name: string): string {
+  const beforeParen = name.split("(")[0] ?? name;
+  const withoutDosage = beforeParen
+    .replace(/\d+(\.\d+)?\s*(mg|mcg|g|ml|mL|밀리그램|밀리그람|그램|정|캡슐|포|회)/gi, "")
+    .trim();
+  const withoutForm = withoutDosage.replace(
+    /(이알서방정|서방정|장용정|연질캡슐|경질캡슐|캡슐|과립|현탁액|시럽|산|정)$/,
+    "",
+  );
+  const candidate = withoutForm.trim().length >= 2 ? withoutForm : withoutDosage;
+  return compactHangulAlnum(candidate);
+}
+
+function isVerifiedProductNameMatch(scannedRawName: string, candidateItemName: string): boolean {
+  const scannedStem = extractCoreProductStem(scannedRawName);
+  const candidateStem = extractCoreProductStem(candidateItemName);
+  if (scannedStem.length < 2 || candidateStem.length < 2) return false;
+  return candidateStem.startsWith(scannedStem) || scannedStem.startsWith(candidateStem);
+}
+
+function findVerifiedMfdsItem(
+  res: PromiseSettledResult<Array<Record<string, unknown>>>,
+  rawName: string,
+): Record<string, unknown> | undefined {
+  return allOf(res).find((item) => isVerifiedProductNameMatch(rawName, str(item.ITEM_NAME)));
+}
+
 async function resolveAndEnrichDrug(
   rawName: string,
   env: WorkerEnv,
   ctx: ExecutionContext,
-): Promise<{ drug: DrugSummaryDto; contraindications: ContraindicationPairDto[] }> {
+): Promise<{
+  drug: DrugSummaryDto;
+  contraindications: ContraindicationPairDto[];
+  brandMismatchBlocked: boolean;
+}> {
   const baseQuery = stripDosageSuffix(rawName);
   const cached = await env.PILL_LIGHT_DB.prepare(
     `SELECT item_seq, item_name, ingr_code, ingr_name, efficacy_group, one_line_efficacy,
@@ -504,12 +672,12 @@ async function resolveAndEnrichDrug(
     .bind(rawName, `${baseQuery}%`)
     .first<DrugRow>();
 
-  if (cached && isCacheFresh(cached.updated_at)) {
-    return { drug: rowToDrugDto(cached), contraindications: [] };
+  if (cached && isCacheFresh(cached.updated_at) && isVerifiedProductNameMatch(rawName, cached.item_name)) {
+    return { drug: rowToDrugDto(cached), contraindications: [], brandMismatchBlocked: false };
   }
 
   if (!env.MFDS_SERVICE_KEY) {
-    return { drug: buildFallbackDrug(rawName), contraindications: [] };
+    return { drug: buildFallbackDrug(rawName), contraindications: [], brandMismatchBlocked: false };
   }
 
   const svcKey = encodeServiceKey(env.MFDS_SERVICE_KEY);
@@ -517,11 +685,11 @@ async function resolveAndEnrichDrug(
 
   const [pillRes, durPrdRes, tabooRes, efcyRes, splitRes] = await Promise.allSettled([
     fetchMfdsItems(
-      `https://apis.data.go.kr/1471000/MdcinGrnIdntfcInfoService03/getMdcinGrnIdntfcInfoList03?serviceKey=${svcKey}&pageNo=1&numOfRows=3&item_name=${queryTerm}&type=json`,
+      `https://apis.data.go.kr/1471000/MdcinGrnIdntfcInfoService03/getMdcinGrnIdntfcInfoList03?serviceKey=${svcKey}&pageNo=1&numOfRows=5&item_name=${queryTerm}&type=json`,
       4500,
     ),
     fetchMfdsItems(
-      `https://apis.data.go.kr/1471000/DURPrdlstInfoService03/getDurPrdlstInfoList03?serviceKey=${svcKey}&pageNo=1&numOfRows=3&itemName=${queryTerm}&type=json`,
+      `https://apis.data.go.kr/1471000/DURPrdlstInfoService03/getDurPrdlstInfoList03?serviceKey=${svcKey}&pageNo=1&numOfRows=5&itemName=${queryTerm}&type=json`,
       4500,
     ),
     fetchMfdsItems(
@@ -529,21 +697,21 @@ async function resolveAndEnrichDrug(
       4500,
     ),
     fetchMfdsItems(
-      `https://apis.data.go.kr/1471000/DURPrdlstInfoService03/getEfcyDplctInfoList03?serviceKey=${svcKey}&pageNo=1&numOfRows=3&itemName=${queryTerm}&type=json`,
+      `https://apis.data.go.kr/1471000/DURPrdlstInfoService03/getEfcyDplctInfoList03?serviceKey=${svcKey}&pageNo=1&numOfRows=5&itemName=${queryTerm}&type=json`,
       4500,
     ),
     fetchMfdsItems(
-      `https://apis.data.go.kr/1471000/DURPrdlstInfoService03/getSeobangjeongPartitnAtentInfoList03?serviceKey=${svcKey}&pageNo=1&numOfRows=1&itemName=${queryTerm}&type=json`,
+      `https://apis.data.go.kr/1471000/DURPrdlstInfoService03/getSeobangjeongPartitnAtentInfoList03?serviceKey=${svcKey}&pageNo=1&numOfRows=3&itemName=${queryTerm}&type=json`,
       4500,
     ),
   ]);
 
-  const pillItem = firstOf(pillRes);
-  const durPrdItem = firstOf(durPrdRes);
-  const tabooItems = allOf(tabooRes);
+  const pillItem = findVerifiedMfdsItem(pillRes, rawName);
+  const durPrdItem = findVerifiedMfdsItem(durPrdRes, rawName);
+  const tabooItems = allOf(tabooRes).filter((item) => isVerifiedProductNameMatch(rawName, str(item.ITEM_NAME)));
   const tabooFirst = tabooItems[0];
-  const efcyItem = firstOf(efcyRes);
-  const splitItem = firstOf(splitRes);
+  const efcyItem = findVerifiedMfdsItem(efcyRes, rawName);
+  const splitItem = findVerifiedMfdsItem(splitRes, rawName);
 
   const itemSeq =
     str(pillItem?.ITEM_SEQ) ||
@@ -552,7 +720,12 @@ async function resolveAndEnrichDrug(
     str(efcyItem?.ITEM_SEQ);
 
   if (!itemSeq) {
-    return { drug: buildFallbackDrug(rawName), contraindications: [] };
+    const hadUnverifiedCandidates = allOf(pillRes).length > 0 || allOf(durPrdRes).length > 0;
+    return {
+      drug: buildFallbackDrug(rawName),
+      contraindications: [],
+      brandMismatchBlocked: hadUnverifiedCandidates,
+    };
   }
 
   const itemName =
@@ -623,7 +796,7 @@ async function resolveAndEnrichDrug(
     ]),
   );
 
-  return { drug, contraindications };
+  return { drug, contraindications, brandMismatchBlocked: false };
 }
 
 async function searchMfdsPillsByName(
@@ -820,9 +993,23 @@ function stripDosageSuffix(name: string): string {
 
 function parsePrimaryMaterialName(materialName: string): string {
   if (!materialName) return "";
-  const firstPart = materialName.split(";")[0] ?? "";
-  const tokens = firstPart.split("|").map((t) => t.trim()).filter(Boolean);
-  return tokens[1] || tokens[0] || "";
+  const segments = materialName.split(/[;/]/).map((s) => s.trim()).filter(Boolean);
+  const names: string[] = [];
+  for (const seg of segments) {
+    const candidate = seg.includes("|")
+      ? (seg.split("|").map((t) => t.trim()).filter(Boolean)[1] ?? "")
+      : (seg.split(",").map((t) => t.trim()).filter(Boolean)[0] ?? "");
+    const cleaned = candidate.replace(/\s+/g, " ").trim();
+    if (
+      cleaned.length >= 2 &&
+      !/^(KP|USP|BP|JP|NF|EP|밀리그램|그램|mg|g|\d+(\.\d+)?)$/i.test(cleaned) &&
+      !names.includes(cleaned)
+    ) {
+      names.push(cleaned);
+    }
+    if (names.length >= 2) break;
+  }
+  return names.join("·");
 }
 
 function encodeServiceKey(raw: string): string {
