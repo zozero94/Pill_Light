@@ -932,10 +932,14 @@ private fun DurConflictCard(
     }
 }
 
-private fun formatDrugWithIngredient(name: String, ingredientName: String): String {
+private val INGREDIENT_DEDUPE_REGEX = Regex("[\\s·(),/-]")
+
+internal fun formatDrugWithIngredient(name: String, ingredientName: String): String {
     val cleanName = name.trim()
     val cleanIngredient = ingredientName.trim()
-    return if (cleanIngredient.isNotBlank() && cleanIngredient != cleanName) {
+    val compactName = cleanName.replace(INGREDIENT_DEDUPE_REGEX, "").lowercase()
+    val compactIngredient = cleanIngredient.replace(INGREDIENT_DEDUPE_REGEX, "").lowercase()
+    return if (compactIngredient.isNotBlank() && !compactName.contains(compactIngredient)) {
         "$cleanName ($cleanIngredient)"
     } else {
         cleanName

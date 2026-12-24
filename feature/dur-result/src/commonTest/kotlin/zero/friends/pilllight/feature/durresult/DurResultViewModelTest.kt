@@ -300,4 +300,20 @@ class DurResultViewModelTest {
 
         assertEquals(listOf("약C"), vm.state.value.prescription?.drugs?.map { it.name })
     }
+
+    @Test
+    fun formatDrugWithIngredientSkipsDuplicateParentheticalIngredient() {
+        assertEquals(
+            "뮤테란캡슐200밀리그램(아세틸시스테인)",
+            formatDrugWithIngredient("뮤테란캡슐200밀리그램(아세틸시스테인)", "아세틸시스테인"),
+        )
+        assertEquals(
+            "이부프로펜정 400mg",
+            formatDrugWithIngredient("이부프로펜정 400mg", "이부프로펜"),
+        )
+        assertEquals(
+            "코대원정 (아세트아미노펜)",
+            formatDrugWithIngredient("코대원정", "아세트아미노펜"),
+        )
+    }
 }
