@@ -144,4 +144,72 @@ class MedicineSearchViewModelTest {
         runCurrent()
         assertEquals(listOf("비타민C"), recordedQueries)
     }
+
+    @Test
+    fun filterChipsSeparateMedicineAndSupplementResults() = runTest(dispatcher) {
+        val mixed = listOf(
+            DrugSummary("202100001", "타이레놀정 500mg", "MFDS_202100001", "아세트아미노펜", "", "해열진통제"),
+            DrugSummary("HTFS_100", "고려은단 비타민C", "HTFS_100", "고려은단", "영양제", "항산화"),
+            DrugSummary("v1", "비타민D", "INGR_VITD", "비타민D", "영양제", "뼈 건강"),
+        )
+        val vm = MedicineSearchViewModel(
+            searchDrugsUseCase = SearchDrugsByChoseongUseCase(FakeDrugCatalogRepository(drugs = mixed)),
+            medicationRepository = FakeMedicationRepository(),
+            clockProvider = FakeClockProvider(),
+        )
+        advanceUntilIdle()
+
+        assertEquals(3, vm.state.value.filteredResults.size)
+
+        vm.onIntent(MedicineSearchIntent.SelectFilter(MedicineSearchFilter.MEDICINE))
+        assertEquals(listOf("202100001"), vm.state.value.filteredResults.map { it.itemSeq })
+
+        vm.onIntent(MedicineSearchIntent.SelectFilter(MedicineSearchFilter.SUPPLEMENT))
+        assertEquals(listOf("HTFS_100", "v1"), vm.state.value.filteredResults.map { it.itemSeq })
+    }
+
+    @Test
+    fun addDrugEnrichesUnverifiedSearchResultBeforeSaving() = runTest(dispatcher) {
+        val medRepo = FakeMedicationRepository()
+        val enrichedCalls = mutableListOf<String>()
+        val catalog = object : DrugCatalogRepository {
+            override suspend fun getAllDrugs(): List<DrugSummary> = emptyList()
+            override suspend fun getContraindicationPairs(): Set<Pair<String, String>> = emptySet()
+            override suspend fun enrichDrugForRegistration(drug: DrugSummary): DrugSummary {
+                enrichedCalls += drug.itemSeq
+                return drug.copy(
+                    ingredientCode = "D000123",
+                    ingredientName = "아세트아미노펜",
+                    efficacyGroup = "해열진통제",
+                    pillImageUrl = "https://example.com/tylenol.png",
+                )
+            }
+        }
+        val vm = MedicineSearchViewModel(
+            searchDrugsUseCase = SearchDrugsByChoseongUseCase(catalog),
+            medicationRepository = medRepo,
+            clockProvider = FakeClockProvider(),
+            drugCatalogRepository = catalog,
+        )
+        advanceUntilIdle()
+
+        val stub = DrugSummary(
+            itemSeq = "202100001",
+            name = "타이레놀정 500mg",
+            ingredientCode = "MFDS_202100001",
+            ingredientName = "타이레놀정",
+            efficacyGroup = "",
+            oneLineEfficacy = "해열진통제",
+        )
+        vm.onIntent(MedicineSearchIntent.SelectAlarmMode(false))
+        vm.onIntent(MedicineSearchIntent.AddDrug(stub))
+        advanceUntilIdle()
+
+        assertEquals(listOf("202100001"), enrichedCalls)
+        val saved = medRepo.getActiveMedications().single()
+        assertEquals("D000123", saved.drug.ingredientCode)
+        assertEquals("해열진통제", saved.drug.efficacyGroup)
+        assertEquals("https://example.com/tylenol.png", saved.drug.pillImageUrl)
+        assertEquals(null, vm.state.value.addingItemSeq)
+    }
 }

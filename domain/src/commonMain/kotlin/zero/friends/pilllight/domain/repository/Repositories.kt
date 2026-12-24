@@ -14,6 +14,7 @@ interface DrugCatalogRepository {
     suspend fun getAllDrugs(): List<DrugSummary>
     suspend fun getContraindicationPairs(): Set<Pair<String, String>>
     suspend fun searchRemoteDrugs(query: String): List<DrugSummary> = emptyList()
+    suspend fun enrichDrugForRegistration(drug: DrugSummary): DrugSummary = drug
     fun recordContraindicationPairs(pairs: Set<Pair<String, String>>) = Unit
 }
 

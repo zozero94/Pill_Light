@@ -84,6 +84,35 @@ class HybridDrugCatalogRepository(
         return remote
     }
 
+    override suspend fun enrichDrugForRegistration(drug: DrugSummary): DrugSummary {
+        val isHealthFood = drug.itemSeq.startsWith("HTFS_")
+        val isFallback = drug.itemSeq.startsWith("ocr_")
+        val hasVerifiedIngredient =
+            drug.ingredientCode.isNotBlank() &&
+                !drug.ingredientCode.startsWith("MFDS_") &&
+                !drug.ingredientCode.startsWith("OCR_")
+        if (isHealthFood || isFallback || hasVerifiedIngredient) {
+            return drug
+        }
+
+        val enriched = edgeApi.enrichDrug(itemSeq = drug.itemSeq, name = drug.name) ?: return drug
+        if (enriched.contraindicationPairs.isNotEmpty()) {
+            recordContraindicationPairs(
+                enriched.contraindicationPairs
+                    .filter { it.codeA.isNotBlank() && it.codeB.isNotBlank() }
+                    .map { it.codeA to it.codeB }
+                    .toSet(),
+            )
+        }
+        val nextDrug = enriched.drug
+        if (!nextDrug.itemSeq.startsWith("ocr_")) {
+            val updated = LinkedHashMap(dynamicDrugs)
+            updated[nextDrug.itemSeq] = nextDrug
+            dynamicDrugs = updated
+        }
+        return nextDrug
+    }
+
     override fun recordContraindicationPairs(pairs: Set<Pair<String, String>>) {
         if (pairs.isEmpty()) return
         dynamicContraindications = dynamicContraindications + pairs

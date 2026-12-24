@@ -137,6 +137,18 @@ private data class EdgeDrugSearchResponse(
 )
 
 @Serializable
+private data class EdgeDrugEnrichRequest(
+    val itemSeq: String,
+    val name: String,
+)
+
+@Serializable
+data class EdgeDrugEnrichResponse(
+    val drug: DrugSummary,
+    val contraindicationPairs: List<EdgeContraindicationDto> = emptyList(),
+)
+
+@Serializable
 private data class EdgeErrorResponse(
     val error: String = "unknown_error",
     val message: String? = null,
@@ -237,5 +249,27 @@ class PillLightEdgeApi(
         return runCatching {
             json.decodeFromString<EdgeDrugSearchResponse>(response.body).items
         }.getOrDefault(emptyList())
+    }
+
+    suspend fun enrichDrug(itemSeq: String, name: String): EdgeDrugEnrichResponse? {
+        val trimmedName = name.trim()
+        if (trimmedName.length < 2) return null
+        val body = json.encodeToString(
+            EdgeDrugEnrichRequest(itemSeq = itemSeq.trim(), name = trimmedName),
+        )
+        val response = try {
+            transport.postJson(
+                path = "/v1/drugs/enrich",
+                body = body,
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            return null
+        }
+        if (response.statusCode !in 200..299) return null
+        return runCatching {
+            json.decodeFromString<EdgeDrugEnrichResponse>(response.body)
+        }.getOrNull()
     }
 }
