@@ -29,6 +29,8 @@ CREATE TABLE IF NOT EXISTS dur_rules (
   PRIMARY KEY (ingr_code_a, ingr_code_b, rule_type)
 );
 
+CREATE INDEX IF NOT EXISTS idx_dur_rules_ingr_b ON dur_rules(ingr_code_b);
+
 CREATE TABLE IF NOT EXISTS drug_recalls (
   item_seq TEXT PRIMARY KEY,
   recall_reason TEXT NOT NULL,

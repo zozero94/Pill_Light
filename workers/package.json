@@ -5,6 +5,7 @@
   "scripts": {
     "types": "wrangler types",
     "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test test/verifier.test.ts",
     "deploy": "wrangler deploy"
   },
   "devDependencies": {

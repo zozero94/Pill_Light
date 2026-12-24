@@ -1,0 +1,155 @@
+export interface GeminiGroundedDrugItem {
+  printed_name: string;
+  evidence_line: string;
+  source_section: "PRESCRIBED_LIST" | "CAUTION_NOTE" | "INGREDIENT_DESC" | "OTHER";
+  is_uncertain: boolean;
+}
+
+export interface GeminiExtractedPrescription {
+  is_pharmacy_bag: boolean;
+  visible_text: string;
+  drugs: GeminiGroundedDrugItem[];
+  daily_count: number;
+  total_days: number;
+  meal_relation: string;
+}
+
+export interface DrugVerificationResult {
+  acceptedNames: string[];
+  rawCandidateCount: number;
+  droppedCautionCount: number;
+  droppedUngroundedCount: number;
+}
+
+/**
+ * Matches cross-drug warning prose (e.g. "타이레놀 등 타 진통제와 중복 복용 금지")
+ * while allowing inline single-drug dosage notes ("음주를 피하세요", "졸음 주의하세요").
+ */
+export const CAUTION_LINE_REGEX =
+  /(중복\s*복용|병용\s*금지|함께\s*(복용하지|드시지)|복용하지\s*마|드시지\s*마|타\s*(진통제|해열제|감기약)|다른\s*(진통제|해열제|감기약)|등과\s*함께|등의?\s*(해열|진통|감기)|예\s*[:：]|성분이?\s*포함되어)/;
+
+const DOSAGE_UNIT_REGEX = /\d+(\.\d+)?\s*(mg|mcg|g|ml|밀리그램|밀리그람|그램|정|캡슐|포|회)/gi;
+const FORM_SUFFIX_REGEX = /(이알서방정|서방정|장용정|연질캡슐|경질캡슐|캡슐|과립|현탁액|시럽|산|정)$/;
+
+export function verifyExtractedDrugs(result: GeminiExtractedPrescription): DrugVerificationResult {
+  const candidates = Array.isArray(result.drugs) ? result.drugs : [];
+  const rawCandidateCount = candidates.length;
+  const compactVisible = compactHangulAlnum(result.visible_text ?? "");
+
+  // Gate 1: Reject blank, blurry, or non-pharmacy-bag images
+  if (!result.is_pharmacy_bag || compactVisible.length < 6) {
+    return {
+      acceptedNames: [],
+      rawCandidateCount,
+      droppedCautionCount: 0,
+      droppedUngroundedCount: rawCandidateCount,
+    };
+  }
+
+  let droppedCautionCount = 0;
+  let droppedUngroundedCount = 0;
+  const accepted: string[] = [];
+  const seenStems = new Set<string>();
+
+  for (const item of candidates) {
+    if (!item || typeof item.printed_name !== "string") continue;
+
+    // Gate 2: Only accept prescribed drug list entries with high certainty
+    if (item.source_section !== "PRESCRIBED_LIST") {
+      droppedCautionCount += 1;
+      continue;
+    }
+    if (item.is_uncertain) {
+      droppedUngroundedCount += 1;
+      continue;
+    }
+
+    // Gate 3: Drop items whose evidence line is cross-drug warning prose
+    const evidenceLine = (item.evidence_line ?? "").trim();
+    if (CAUTION_LINE_REGEX.test(evidenceLine)) {
+      droppedCautionCount += 1;
+      continue;
+    }
+
+    // Gate 4: Deterministic verbatim grounding against visible_text & evidence_line
+    const cleanName = sanitizeDrugName(item.printed_name);
+    const stem = extractCoreProductStem(cleanName);
+    const compactEvidence = compactHangulAlnum(evidenceLine);
+    if (
+      cleanName.length < 2 ||
+      stem.length < 2 ||
+      !compactVisible.includes(stem) ||
+      !compactEvidence.includes(stem)
+    ) {
+      droppedUngroundedCount += 1;
+      continue;
+    }
+
+    if (!seenStems.has(stem)) {
+      seenStems.add(stem);
+      accepted.push(cleanName);
+    }
+  }
+
+  return {
+    acceptedNames: accepted,
+    rawCandidateCount,
+    droppedCautionCount,
+    droppedUngroundedCount,
+  };
+}
+
+export function compactHangulAlnum(text: string): string {
+  return text.replace(/[^가-힣a-zA-Z0-9]/g, "").toUpperCase();
+}
+
+export function extractCoreProductStem(name: string): string {
+  const beforeParen = name.split("(")[0] ?? name;
+  const withoutDosage = beforeParen.replace(DOSAGE_UNIT_REGEX, "").trim();
+  const withoutForm = withoutDosage.replace(FORM_SUFFIX_REGEX, "");
+  const candidate = withoutForm.trim().length >= 2 ? withoutForm : withoutDosage;
+  return compactHangulAlnum(candidate);
+}
+
+export function isVerifiedProductNameMatch(scannedRawName: string, candidateItemName: string): boolean {
+  const scannedStem = extractCoreProductStem(scannedRawName);
+  const candidateStem = extractCoreProductStem(candidateItemName);
+  if (scannedStem.length < 2 || candidateStem.length < 2) return false;
+  return candidateStem.startsWith(scannedStem) || scannedStem.startsWith(candidateStem);
+}
+
+export function sanitizeDrugName(raw: string): string {
+  return raw
+    .replace(/\s+/g, " ")
+    .replace(/\s*(1정|2정|1캡슐|1포|1일\s*\d+회).*$/g, "")
+    .trim();
+}
+
+export function stripDosageSuffix(name: string): string {
+  const cleaned = name
+    .replace(/\([^)]*\)/g, "")
+    .replace(DOSAGE_UNIT_REGEX, "")
+    .trim();
+  return cleaned.length >= 2 ? cleaned : name.trim();
+}
+
+export function parsePrimaryMaterialName(materialName: string): string {
+  if (!materialName) return "";
+  const segments = materialName.split(/[;/]/).map((s) => s.trim()).filter(Boolean);
+  const names: string[] = [];
+  for (const seg of segments) {
+    const candidate = seg.includes("|")
+      ? (seg.split("|").map((t) => t.trim()).filter(Boolean)[1] ?? "")
+      : (seg.split(",").map((t) => t.trim()).filter(Boolean)[0] ?? "");
+    const cleaned = candidate.replace(/\s+/g, " ").trim();
+    if (
+      cleaned.length >= 2 &&
+      !/^(KP|USP|BP|JP|NF|EP|밀리그램|그램|mg|g|\d+(\.\d+)?)$/i.test(cleaned) &&
+      !names.includes(cleaned)
+    ) {
+      names.push(cleaned);
+    }
+    if (names.length >= 2) break;
+  }
+  return names.join("·");
+}
