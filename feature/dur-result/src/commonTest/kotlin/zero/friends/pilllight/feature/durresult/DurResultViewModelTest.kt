@@ -62,6 +62,7 @@ class DurResultViewModelTest {
         assertEquals(DurSignal.SAFE, vm.state.value.durResult.overallSignal)
         assertEquals(FirstDoseSlot.IMMEDIATE_CURRENT_MEAL, vm.state.value.selectedSlot)
         assertTrue(vm.state.value.recommendation!!.showProximityTooltip)
+        assertTrue(vm.state.value.isTooltipVisible)
 
         vm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
         assertFalse(vm.state.value.isRouletteSpinning)
@@ -69,6 +70,7 @@ class DurResultViewModelTest {
         vm.onIntent(DurResultIntent.SelectFirstDoseSlot(FirstDoseSlot.TODAY_DINNER))
         assertEquals(FirstDoseSlot.TODAY_DINNER, vm.state.value.selectedSlot)
         assertEquals("오늘 저녁(1포)", vm.state.value.alarmPlan!!.firstDoseLabel)
+        assertFalse(vm.state.value.isTooltipVisible)
 
         vm.onIntent(DurResultIntent.ConfirmRegisterAlarms)
         advanceUntilIdle()
@@ -77,5 +79,46 @@ class DurResultViewModelTest {
         assertEquals(9, alarmScheduler.scheduledPlans.first().second.totalDoses)
         assertEquals(1, medRepo.getActiveMedications().size)
         assertEquals(DurResultEffect.AlarmsRegistered(9), vm.effect.first())
+    }
+
+    @Test
+    fun dismissTooltipHidesBubbleWithoutChangingSelectedSlot() = runTest(dispatcher) {
+        val sampleDrug = DrugSummary("1", "록소프로펜나트륨정 60mg", "INGR_LOXO", "록소프로펜", "소염진통", "소염 완화")
+        val vm = DurResultViewModel(
+            bagScannerRepository = FakeBagScannerRepository(ScannedPrescription(listOf(sampleDrug), dailyCount = 3, totalDays = 3)),
+            medicationRepository = FakeMedicationRepository(),
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(epochMinutes = 10 * 60L + 20L, hour = 10, minute = 20),
+        )
+
+        vm.onIntent(DurResultIntent.StartAnalysis)
+        advanceUntilIdle()
+
+        assertEquals(FirstDoseSlot.IMMEDIATE_CURRENT_MEAL, vm.state.value.selectedSlot)
+        assertTrue(vm.state.value.isTooltipVisible)
+
+        vm.onIntent(DurResultIntent.DismissTooltip)
+
+        assertFalse(vm.state.value.isTooltipVisible)
+        assertEquals(FirstDoseSlot.IMMEDIATE_CURRENT_MEAL, vm.state.value.selectedSlot)
+    }
+
+    @Test
+    fun nonProximityHourKeepsTooltipHidden() = runTest(dispatcher) {
+        val sampleDrug = DrugSummary("1", "록소프로펜나트륨정 60mg", "INGR_LOXO", "록소프로펜", "소염진통", "소염 완화")
+        val vm = DurResultViewModel(
+            bagScannerRepository = FakeBagScannerRepository(ScannedPrescription(listOf(sampleDrug), dailyCount = 3, totalDays = 3)),
+            medicationRepository = FakeMedicationRepository(),
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(epochMinutes = 15 * 60L, hour = 15, minute = 0),
+        )
+
+        vm.onIntent(DurResultIntent.StartAnalysis)
+        advanceUntilIdle()
+
+        assertFalse(vm.state.value.recommendation!!.showProximityTooltip)
+        assertFalse(vm.state.value.isTooltipVisible)
     }
 }
