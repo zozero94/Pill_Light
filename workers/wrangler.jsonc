@@ -2,12 +2,37 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "pill-light-edge",
   "main": "src/index.ts",
-  "compatibility_date": "2026-12-01",
+  "compatibility_date": "2026-12-24",
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.1
+    }
+  },
   "d1_databases": [
     {
       "binding": "PILL_LIGHT_DB",
       "database_name": "pill-light-db",
       "database_id": "ad76c63d-3f21-46ad-a978-9e9987a3bd6e"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "GEMINI_PROXY",
+        "class_name": "GeminiRegionProxy"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["GeminiRegionProxy"]
     }
   ],
   "triggers": {
