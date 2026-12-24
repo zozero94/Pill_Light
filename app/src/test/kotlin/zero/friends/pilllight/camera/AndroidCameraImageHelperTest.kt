@@ -2,7 +2,9 @@ package zero.friends.pilllight.camera
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
 
@@ -23,36 +25,89 @@ class AndroidCameraImageHelperTest {
     }
 
     @Test
-    fun `computeScaledTargetSize keeps dimensions unchanged when already within maxDimension`() {
-        val (width, height) = computeScaledTargetSize(width = 1200, height = 900, maxDimension = 1600)
-        assertEquals(1200, width)
-        assertEquals(900, height)
+    fun `computeScaledTargetSize keeps dimensions unchanged when at or below maxDimension`() {
+        assertEquals(1200 to 900, computeScaledTargetSize(1200, 900, 1600))
+        assertEquals(1600 to 1600, computeScaledTargetSize(1600, 1600, 1600))
     }
 
     @Test
-    fun `computeScaledTargetSize clamps extreme aspect ratio short edge to at least 1px`() {
-        val (width, height) = computeScaledTargetSize(width = 16000, height = 1, maxDimension = 1600)
-        assertEquals(1600, width)
-        assertEquals(1, height)
+    fun `computeScaledTargetSize clamps extreme aspect ratio and guards non-positive inputs`() {
+        assertEquals(1600 to 1, computeScaledTargetSize(16000, 1, 1600))
+        assertEquals(0 to 1000, computeScaledTargetSize(0, 1000, 1600))
+        assertEquals(-10 to 1000, computeScaledTargetSize(-10, 1000, 1600))
+        assertEquals(4000 to 3000, computeScaledTargetSize(4000, 3000, 0))
     }
 
     @Test
-    fun `readStreamBounded reads full payload in single pass within limit`() {
-        val expected = ByteArray(1024) { (it % 251).toByte() }
-        val actual = readStreamBounded(ByteArrayInputStream(expected), maxBytes = 2048)
-        assertArrayEquals(expected, actual)
+    fun `computeSampleSize returns power-of-two subsampling and guards non-positive maxDimension`() {
+        assertEquals(2, computeSampleSize(4000, 3000, 1600))
+        assertEquals(4, computeSampleSize(8000, 6000, 1600))
+        assertEquals(1, computeSampleSize(1200, 900, 1600))
+        assertEquals(1, computeSampleSize(4000, 3000, 0))
+        assertEquals(1, computeSampleSize(4000, 3000, -100))
+        assertEquals(1, computeSampleSize(0, 3000, 1600))
     }
 
     @Test
-    fun `readStreamBounded returns null when stream exceeds maxBytes`() {
-        val oversized = ByteArray(4096) { 0x5A }
-        val actual = readStreamBounded(ByteArrayInputStream(oversized), maxBytes = 2048)
-        assertNull(actual)
+    fun `isWithinSourcePixelLimits blocks decompression bomb dimensions`() {
+        assertTrue(isWithinSourcePixelLimits(4000, 3000))
+        assertTrue(isWithinSourcePixelLimits(10_000, 10_000))
+        assertFalse(isWithinSourcePixelLimits(0, 1000))
+        assertFalse(isWithinSourcePixelLimits(25_000, 1000))
+        assertFalse(isWithinSourcePixelLimits(15_000, 15_000))
     }
 
     @Test
-    fun `readStreamBounded returns null for empty stream`() {
-        val actual = readStreamBounded(ByteArrayInputStream(ByteArray(0)), maxBytes = 2048)
-        assertNull(actual)
+    fun `readStreamBounded handles exact boundary, overflow, multi-chunk, and invalid limits`() {
+        val exact = ByteArray(2048) { (it % 251).toByte() }
+        assertArrayEquals(exact, readStreamBounded(ByteArrayInputStream(exact), maxBytes = 2048))
+
+        val overflow = ByteArray(2049) { 0x5A }
+        assertNull(readStreamBounded(ByteArrayInputStream(overflow), maxBytes = 2048))
+
+        val multiChunk = ByteArray(40 * 1024) { (it % 199).toByte() }
+        assertArrayEquals(multiChunk, readStreamBounded(ByteArrayInputStream(multiChunk), maxBytes = 64 * 1024))
+
+        assertNull(readStreamBounded(ByteArrayInputStream(ByteArray(0)), maxBytes = 2048))
+        assertNull(readStreamBounded(ByteArrayInputStream(exact), maxBytes = 0))
+        assertNull(readStreamBounded(ByteArrayInputStream(exact), maxBytes = -1))
+    }
+
+    @Test
+    fun `decodeGalleryWithFallback switches to fallback when primary returns null, empty, or throws`() {
+        val primaryBytes = byteArrayOf(1, 2, 3)
+        val fallbackBytes = byteArrayOf(4, 5, 6)
+        var fallbackInvocations = 0
+
+        val ok = decodeGalleryWithFallback(
+            primary = { primaryBytes },
+            fallback = {
+                fallbackInvocations++
+                fallbackBytes
+            },
+        )
+        assertArrayEquals(primaryBytes, ok)
+        assertEquals(0, fallbackInvocations)
+
+        val onNull = decodeGalleryWithFallback(
+            primary = { null },
+            fallback = { fallbackBytes },
+        )
+        assertArrayEquals(fallbackBytes, onNull)
+
+        val onEmpty = decodeGalleryWithFallback(
+            primary = { byteArrayOf() },
+            fallback = { fallbackBytes },
+        )
+        assertArrayEquals(fallbackBytes, onEmpty)
+
+        var errorRecorded = false
+        val onThrow = decodeGalleryWithFallback(
+            primary = { throw IllegalStateException("decoder failed") },
+            fallback = { fallbackBytes },
+            onPrimaryError = { errorRecorded = true },
+        )
+        assertTrue(errorRecorded)
+        assertArrayEquals(fallbackBytes, onThrow)
     }
 }

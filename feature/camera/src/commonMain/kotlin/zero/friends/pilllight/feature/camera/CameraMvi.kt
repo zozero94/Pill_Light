@@ -162,12 +162,11 @@ class CameraViewModel : MviViewModel<CameraUiState, CameraIntent, CameraEffect>(
                     updateState {
                         copy(
                             isCapturing = false,
-                            captureTrigger = 0,
                             errorMessage = "사진을 읽지 못했어요. 다시 촬영해 주세요.",
                         )
                     }
                 } else {
-                    updateState { copy(isCapturing = false, captureTrigger = 0, errorMessage = null) }
+                    updateState { copy(isCapturing = false, errorMessage = null) }
                     sendEffect(CameraEffect.NavigateToDurResult(intent.imageBytes))
                 }
             }
@@ -177,18 +176,17 @@ class CameraViewModel : MviViewModel<CameraUiState, CameraIntent, CameraEffect>(
                     updateState {
                         copy(
                             isCapturing = false,
-                            captureTrigger = 0,
                             errorMessage = "선택한 사진을 불러오지 못했어요.",
                         )
                     }
                 } else {
-                    updateState { copy(isCapturing = false, captureTrigger = 0, errorMessage = null) }
+                    updateState { copy(isCapturing = false, errorMessage = null) }
                     sendEffect(CameraEffect.NavigateToDurResult(intent.imageBytes))
                 }
             }
 
             is CameraIntent.OnCaptureError -> {
-                updateState { copy(isCapturing = false, captureTrigger = 0, errorMessage = intent.message) }
+                updateState { copy(isCapturing = false, errorMessage = intent.message) }
             }
 
             CameraIntent.DismissError -> {

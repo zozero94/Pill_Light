@@ -3,7 +3,9 @@ package zero.friends.pilllight.feature.camera
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -90,7 +92,7 @@ class CameraViewModelTest {
     }
 
     @Test
-    fun `on image captured resets trigger and navigates to dur result with captured bytes`() = runTest(dispatcher) {
+    fun `on image captured clears capturing and navigates to dur result with captured bytes`() = runTest(dispatcher) {
         val vm = CameraViewModel()
         vm.onIntent(CameraIntent.SyncCameraPermission(granted = true))
         val bytes = byteArrayOf(1, 2, 3, 4)
@@ -101,32 +103,38 @@ class CameraViewModelTest {
         advanceUntilIdle()
 
         assertFalse(vm.state.value.isCapturing)
-        assertEquals(0, vm.state.value.captureTrigger)
+        assertEquals(1, vm.state.value.captureTrigger)
         assertNull(vm.state.value.errorMessage)
         assertEquals(CameraEffect.NavigateToDurResult(bytes), vm.effect.first())
     }
 
     @Test
-    fun `on capture error clears capturing state and resets trigger`() {
+    fun `on capture error clears capturing state and keeps monotonic trigger for retry`() {
         val vm = CameraViewModel()
         vm.onIntent(CameraIntent.SyncCameraPermission(granted = true))
         vm.onIntent(CameraIntent.CaptureBag)
+        assertEquals(1, vm.state.value.captureTrigger)
         vm.onIntent(CameraIntent.OnCaptureError("촬영에 실패했어요."))
 
         assertFalse(vm.state.value.isCapturing)
-        assertEquals(0, vm.state.value.captureTrigger)
+        assertEquals(1, vm.state.value.captureTrigger)
         assertEquals("촬영에 실패했어요.", vm.state.value.errorMessage)
+
+        vm.onIntent(CameraIntent.CaptureBag)
+        assertTrue(vm.state.value.isCapturing)
+        assertEquals(2, vm.state.value.captureTrigger)
+        assertNull(vm.state.value.errorMessage)
     }
 
     @Test
-    fun `on empty captured image shows recoverable error and resets trigger`() {
+    fun `on empty captured image shows recoverable error and keeps monotonic trigger`() {
         val vm = CameraViewModel()
         vm.onIntent(CameraIntent.SyncCameraPermission(granted = true))
         vm.onIntent(CameraIntent.CaptureBag)
         vm.onIntent(CameraIntent.OnImageCaptured(byteArrayOf()))
 
         assertFalse(vm.state.value.isCapturing)
-        assertEquals(0, vm.state.value.captureTrigger)
+        assertEquals(1, vm.state.value.captureTrigger)
         assertTrue(!vm.state.value.errorMessage.isNullOrBlank())
 
         vm.onIntent(CameraIntent.DismissError)
@@ -136,10 +144,16 @@ class CameraViewModelTest {
     @Test
     fun `open gallery emits launch gallery picker effect only when not capturing`() = runTest(dispatcher) {
         val vm = CameraViewModel()
+        val effects = mutableListOf<CameraEffect>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.effect.collect { effects += it }
+        }
+
         vm.onIntent(CameraIntent.SyncCameraPermission(granted = true))
         vm.onIntent(CameraIntent.CaptureBag)
         vm.onIntent(CameraIntent.OpenGallery)
         advanceUntilIdle()
+        assertTrue(effects.isEmpty())
 
         // Complete capture error to unlock gallery, then open gallery
         vm.onIntent(CameraIntent.OnCaptureError("실패"))
@@ -147,17 +161,39 @@ class CameraViewModelTest {
         advanceUntilIdle()
 
         assertNull(vm.state.value.errorMessage)
-        assertEquals(CameraEffect.LaunchGalleryPicker, vm.effect.first())
+        assertEquals(listOf<CameraEffect>(CameraEffect.LaunchGalleryPicker), effects)
     }
 
     @Test
-    fun `empty gallery image shows error without navigating`() {
+    fun `open gallery works even when camera permission is not granted`() = runTest(dispatcher) {
         val vm = CameraViewModel()
+        val effects = mutableListOf<CameraEffect>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.effect.collect { effects += it }
+        }
+
+        assertFalse(vm.state.value.cameraPermissionGranted)
+        vm.onIntent(CameraIntent.OpenGallery)
+        advanceUntilIdle()
+
+        assertEquals(listOf<CameraEffect>(CameraEffect.LaunchGalleryPicker), effects)
+    }
+
+    @Test
+    fun `empty gallery image shows error without navigating`() = runTest(dispatcher) {
+        val vm = CameraViewModel()
+        val effects = mutableListOf<CameraEffect>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.effect.collect { effects += it }
+        }
+
         vm.onIntent(CameraIntent.OnGalleryImagePicked(byteArrayOf()))
+        advanceUntilIdle()
 
         assertFalse(vm.state.value.isCapturing)
         assertEquals(0, vm.state.value.captureTrigger)
         assertEquals("선택한 사진을 불러오지 못했어요.", vm.state.value.errorMessage)
+        assertTrue(effects.isEmpty())
     }
 
     @Test

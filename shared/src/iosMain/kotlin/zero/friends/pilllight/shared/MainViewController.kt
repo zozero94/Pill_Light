@@ -32,6 +32,7 @@ import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
 import zero.friends.pilllight.shared.bridge.CameraPreviewRegistry
 import zero.friends.pilllight.shared.bridge.IosCameraPreviewProvider
+import zero.friends.pilllight.shared.bridge.NoOpCameraPreviewProvider
 import zero.friends.pilllight.shared.di.AppComponent
 import zero.friends.pilllight.shared.di.createAppComponent
 
@@ -39,88 +40,90 @@ internal val sharedAppComponent: AppComponent by lazy { createAppComponent() }
 
 @Suppress("unused")
 fun MainViewController(): UIViewController {
-    CameraPreviewRegistry.install(IosCameraPreviewProvider)
+    if (CameraPreviewRegistry.current() === NoOpCameraPreviewProvider) {
+        CameraPreviewRegistry.install(IosCameraPreviewProvider)
+    }
     return ComposeUIViewController(
-    configure = {
-        enforceStrictPlistSanityCheck = false
-    },
-) {
-    var cameraGranted by remember {
-        mutableStateOf(
-            AVCaptureDevice.authorizationStatusForMediaType(AVMediaTypeVideo) == AVAuthorizationStatusAuthorized,
-        )
-    }
-    var notificationGranted by remember { mutableStateOf(false) }
-    var permissionResultSeq by remember { mutableIntStateOf(0) }
-
-    val refreshPermissions: () -> Unit = remember {
-        {
-            cameraGranted =
-                AVCaptureDevice.authorizationStatusForMediaType(AVMediaTypeVideo) == AVAuthorizationStatusAuthorized
-            UNUserNotificationCenter.currentNotificationCenter()
-                .getNotificationSettingsWithCompletionHandler { settings ->
-                    val granted = settings?.authorizationStatus in setOf(
-                        UNAuthorizationStatusAuthorized,
-                        UNAuthorizationStatusProvisional,
-                        UNAuthorizationStatusEphemeral,
-                    )
-                    dispatch_async(dispatch_get_main_queue()) {
-                        notificationGranted = granted
-                    }
-                }
+        configure = {
+            enforceStrictPlistSanityCheck = false
+        },
+    ) {
+        var cameraGranted by remember {
+            mutableStateOf(
+                AVCaptureDevice.authorizationStatusForMediaType(AVMediaTypeVideo) == AVAuthorizationStatusAuthorized,
+            )
         }
-    }
+        var notificationGranted by remember { mutableStateOf(false) }
+        var permissionResultSeq by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(Unit) {
-        refreshPermissions()
-    }
+        val refreshPermissions: () -> Unit = remember {
+            {
+                cameraGranted =
+                    AVCaptureDevice.authorizationStatusForMediaType(AVMediaTypeVideo) == AVAuthorizationStatusAuthorized
+                UNUserNotificationCenter.currentNotificationCenter()
+                    .getNotificationSettingsWithCompletionHandler { settings ->
+                        val granted = settings?.authorizationStatus in setOf(
+                            UNAuthorizationStatusAuthorized,
+                            UNAuthorizationStatusProvisional,
+                            UNAuthorizationStatusEphemeral,
+                        )
+                        dispatch_async(dispatch_get_main_queue()) {
+                            notificationGranted = granted
+                        }
+                    }
+            }
+        }
 
-    DisposableEffect(Unit) {
-        val observer = NSNotificationCenter.defaultCenter.addObserverForName(
-            name = UIApplicationDidBecomeActiveNotification,
-            `object` = null,
-            queue = NSOperationQueue.mainQueue,
-        ) { _ ->
+        LaunchedEffect(Unit) {
             refreshPermissions()
         }
-        onDispose {
-            NSNotificationCenter.defaultCenter.removeObserver(observer)
-        }
-    }
 
-    PillLightApp(
-        appComponent = sharedAppComponent,
-        initialCameraGranted = cameraGranted,
-        initialNotificationGranted = notificationGranted,
-        permissionResultSeq = permissionResultSeq,
-        onRequestPermissions = {
-            val center = UNUserNotificationCenter.currentNotificationCenter()
-            val options = UNAuthorizationOptionAlert or UNAuthorizationOptionSound or UNAuthorizationOptionBadge
-            center.requestAuthorizationWithOptions(options) { notifOk, _ ->
-                AVCaptureDevice.requestAccessForMediaType(AVMediaTypeVideo) { camOk ->
-                    dispatch_async(dispatch_get_main_queue()) {
-                        cameraGranted = camOk
-                        notificationGranted = notifOk
-                        permissionResultSeq += 1
+        DisposableEffect(Unit) {
+            val observer = NSNotificationCenter.defaultCenter.addObserverForName(
+                name = UIApplicationDidBecomeActiveNotification,
+                `object` = null,
+                queue = NSOperationQueue.mainQueue,
+            ) { _ ->
+                refreshPermissions()
+            }
+            onDispose {
+                NSNotificationCenter.defaultCenter.removeObserver(observer)
+            }
+        }
+
+        PillLightApp(
+            appComponent = sharedAppComponent,
+            initialCameraGranted = cameraGranted,
+            initialNotificationGranted = notificationGranted,
+            permissionResultSeq = permissionResultSeq,
+            onRequestPermissions = {
+                val center = UNUserNotificationCenter.currentNotificationCenter()
+                val options = UNAuthorizationOptionAlert or UNAuthorizationOptionSound or UNAuthorizationOptionBadge
+                center.requestAuthorizationWithOptions(options) { notifOk, _ ->
+                    AVCaptureDevice.requestAccessForMediaType(AVMediaTypeVideo) { camOk ->
+                        dispatch_async(dispatch_get_main_queue()) {
+                            cameraGranted = camOk
+                            notificationGranted = notifOk
+                            permissionResultSeq += 1
+                        }
                     }
                 }
-            }
-        },
-        onOpenAppSettings = { openNotificationSettings ->
-            val urlString = if (openNotificationSettings) {
-                UIApplicationOpenNotificationSettingsURLString
-            } else {
-                UIApplicationOpenSettingsURLString
-            }
-            val url = NSURL.URLWithString(urlString)
-                ?: NSURL.URLWithString(UIApplicationOpenSettingsURLString)
-                ?: return@PillLightApp
-            UIApplication.sharedApplication.openURL(
-                url = url,
-                options = emptyMap<Any?, Any?>(),
-                completionHandler = null,
-            )
-        },
-    )
+            },
+            onOpenAppSettings = { openNotificationSettings ->
+                val urlString = if (openNotificationSettings) {
+                    UIApplicationOpenNotificationSettingsURLString
+                } else {
+                    UIApplicationOpenSettingsURLString
+                }
+                val url = NSURL.URLWithString(urlString)
+                    ?: NSURL.URLWithString(UIApplicationOpenSettingsURLString)
+                    ?: return@PillLightApp
+                UIApplication.sharedApplication.openURL(
+                    url = url,
+                    options = emptyMap<Any?, Any?>(),
+                    completionHandler = null,
+                )
+            },
+        )
     }
 }

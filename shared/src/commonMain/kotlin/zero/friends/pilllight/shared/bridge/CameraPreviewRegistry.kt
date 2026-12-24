@@ -37,7 +37,11 @@ object NoOpCameraPreviewProvider : CameraPreviewProvider {
     ) {
         var lastHandledTrigger by remember { mutableIntStateOf(captureTrigger) }
         LaunchedEffect(captureTrigger) {
-            if (captureTrigger > 0 && captureTrigger != lastHandledTrigger) {
+            if (captureTrigger <= 0) {
+                lastHandledTrigger = 0
+                return@LaunchedEffect
+            }
+            if (captureTrigger != lastHandledTrigger) {
                 lastHandledTrigger = captureTrigger
                 // Fallback for previews/tests/non-camera environments
                 onCaptured(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte()))

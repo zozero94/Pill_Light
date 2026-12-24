@@ -4,15 +4,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.uikit.LocalUIViewController
 import androidx.compose.ui.viewinterop.UIKitView
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.autoreleasepool
 import kotlinx.cinterop.readValue
 import kotlinx.cinterop.useContents
 import kotlinx.cinterop.usePinned
@@ -24,6 +23,7 @@ import platform.AVFoundation.AVCapturePhotoOutput
 import platform.AVFoundation.AVCapturePhotoSettings
 import platform.AVFoundation.AVCaptureSession
 import platform.AVFoundation.AVCaptureSessionPresetPhoto
+import platform.AVFoundation.AVCaptureSessionRuntimeErrorNotification
 import platform.AVFoundation.AVCaptureTorchModeOff
 import platform.AVFoundation.AVCaptureTorchModeOn
 import platform.AVFoundation.AVCaptureVideoPreviewLayer
@@ -32,11 +32,32 @@ import platform.AVFoundation.AVMediaTypeVideo
 import platform.AVFoundation.fileDataRepresentation
 import platform.AVFoundation.hasTorch
 import platform.AVFoundation.torchMode
+import platform.CoreFoundation.CFDataRef
+import platform.CoreFoundation.CFDictionaryRef
+import platform.CoreFoundation.CFRelease
+import platform.CoreFoundation.CFRetain
+import platform.CoreFoundation.CFStringRef
+import platform.CoreGraphics.CGImageRelease
 import platform.CoreGraphics.CGRectMake
 import platform.CoreGraphics.CGRectZero
 import platform.CoreGraphics.CGSizeMake
+import platform.Foundation.CFBridgingRelease
+import platform.Foundation.CFBridgingRetain
 import platform.Foundation.NSData
 import platform.Foundation.NSError
+import platform.Foundation.NSNotificationCenter
+import platform.Foundation.NSNumber
+import platform.Foundation.NSOperationQueue
+import platform.Foundation.NSProgress
+import platform.ImageIO.CGImageSourceCopyPropertiesAtIndex
+import platform.ImageIO.CGImageSourceCreateThumbnailAtIndex
+import platform.ImageIO.CGImageSourceCreateWithData
+import platform.ImageIO.kCGImagePropertyPixelHeight
+import platform.ImageIO.kCGImagePropertyPixelWidth
+import platform.ImageIO.kCGImageSourceCreateThumbnailFromImageAlways
+import platform.ImageIO.kCGImageSourceCreateThumbnailWithTransform
+import platform.ImageIO.kCGImageSourceShouldCacheImmediately
+import platform.ImageIO.kCGImageSourceThumbnailMaxPixelSize
 import platform.PhotosUI.PHPickerConfiguration
 import platform.PhotosUI.PHPickerConfigurationAssetRepresentationModeCompatible
 import platform.PhotosUI.PHPickerFilter
@@ -44,27 +65,52 @@ import platform.PhotosUI.PHPickerResult
 import platform.PhotosUI.PHPickerViewController
 import platform.PhotosUI.PHPickerViewControllerDelegateProtocol
 import platform.QuartzCore.CATransaction
+import platform.UIKit.UIAdaptivePresentationControllerDelegateProtocol
 import platform.UIKit.UIApplication
+import platform.UIKit.UIApplicationDidEnterBackgroundNotification
+import platform.UIKit.UIApplicationWillEnterForegroundNotification
 import platform.UIKit.UIColor
 import platform.UIKit.UIGraphicsImageRenderer
 import platform.UIKit.UIGraphicsImageRendererFormat
 import platform.UIKit.UIGraphicsImageRendererFormatRangeStandard
 import platform.UIKit.UIImage
 import platform.UIKit.UIImageJPEGRepresentation
+import platform.UIKit.UIPresentationController
 import platform.UIKit.UIView
 import platform.UIKit.UIViewController
 import platform.UIKit.UIWindow
 import platform.UIKit.UIWindowScene
+import platform.UIKit.presentationController
 import platform.darwin.NSObject
 import platform.darwin.dispatch_async
+import platform.darwin.dispatch_get_global_queue
 import platform.darwin.dispatch_get_main_queue
 import platform.darwin.dispatch_queue_create
+import platform.posix.QOS_CLASS_USER_INITIATED
 import platform.posix.memcpy
 import kotlin.math.roundToInt
 
 private const val IOS_MAX_IMAGE_DIMENSION_PX = 1600.0
 private const val IOS_JPEG_OUTPUT_QUALITY = 0.82
+private const val IOS_MAX_RAW_IMAGE_BYTES = 32L * 1024L * 1024L
+private const val IOS_MAX_SOURCE_DIMENSION_PX = 20_000
+private const val IOS_MAX_SOURCE_PIXELS = 100_000_000L
 private const val PUBLIC_IMAGE_UTI = "public.image"
+
+private class IosCameraHolder(
+    var isSessionConfigured: Boolean = false,
+    var isDisposed: Boolean = false,
+    var lastHandledTrigger: Int = 0,
+    var activePhotoDelegate: AVCapturePhotoCaptureDelegateProtocol? = null,
+)
+
+private class IosGalleryHolder(
+    var isDisposed: Boolean = false,
+    var isBusy: Boolean = false,
+    var activePickerDelegate: PHPickerViewControllerDelegateProtocol? = null,
+    var activePresentationDelegate: UIAdaptivePresentationControllerDelegateProtocol? = null,
+    var activeProgress: NSProgress? = null,
+)
 
 @OptIn(ExperimentalForeignApi::class)
 object IosCameraPreviewProvider : CameraPreviewProvider {
@@ -87,102 +133,139 @@ object IosCameraPreviewProvider : CameraPreviewProvider {
         val session = remember { AVCaptureSession() }
         val photoOutput = remember { AVCapturePhotoOutput() }
         val previewView = remember { CameraPreviewUIView() }
-        var isSessionConfigured by remember { mutableStateOf(false) }
-        var isDisposed by remember { mutableStateOf(false) }
-        var lastHandledTrigger by remember { mutableIntStateOf(captureTrigger) }
-        var activePhotoDelegate by remember { mutableStateOf<AVCapturePhotoCaptureDelegateProtocol?>(null) }
+        val holder = remember { IosCameraHolder(lastHandledTrigger = captureTrigger) }
 
         DisposableEffect(captureDevice) {
-            isDisposed = false
+            holder.isDisposed = false
+            previewView.attachSession(session)
+
             if (captureDevice != null) {
-                val input = AVCaptureDeviceInput.deviceInputWithDevice(captureDevice, error = null)
-                if (input != null) {
-                    session.beginConfiguration()
-                    if (session.canSetSessionPreset(AVCaptureSessionPresetPhoto)) {
-                        session.sessionPreset = AVCaptureSessionPresetPhoto
-                    }
-                    if (session.canAddInput(input)) {
-                        session.addInput(input)
-                    }
-                    if (session.canAddOutput(photoOutput)) {
-                        session.addOutput(photoOutput)
-                    }
-                    session.commitConfiguration()
-                    previewView.attachSession(session)
-                    isSessionConfigured = true
-                    dispatch_async(sessionQueue) {
-                        if (!session.running) {
-                            session.startRunning()
+                dispatch_async(sessionQueue) {
+                    if (holder.isDisposed) return@dispatch_async
+                    val configured = configureCaptureSession(
+                        session = session,
+                        device = captureDevice,
+                        photoOutput = photoOutput,
+                    )
+                    holder.isSessionConfigured = configured
+                    if (configured && !holder.isDisposed && !session.running) {
+                        session.startRunning()
+                    } else if (!configured && !holder.isDisposed) {
+                        dispatch_async(dispatch_get_main_queue()) {
+                            if (!holder.isDisposed) {
+                                currentOnError("카메라를 시작하지 못했어요. 잠시 후 다시 시도해 주세요.")
+                            }
                         }
                     }
-                } else {
-                    currentOnError("카메라를 시작하지 못했어요. 잠시 후 다시 시도해 주세요.")
+                }
+            }
+
+            val notificationCenter = NSNotificationCenter.defaultCenter
+            val backgroundObserver = notificationCenter.addObserverForName(
+                name = UIApplicationDidEnterBackgroundNotification,
+                `object` = null,
+                queue = NSOperationQueue.mainQueue,
+            ) { _ ->
+                dispatch_async(sessionQueue) {
+                    setTorch(captureDevice, enabled = false)
+                    if (session.running) {
+                        session.stopRunning()
+                    }
+                }
+            }
+            val foregroundObserver = notificationCenter.addObserverForName(
+                name = UIApplicationWillEnterForegroundNotification,
+                `object` = null,
+                queue = NSOperationQueue.mainQueue,
+            ) { _ ->
+                dispatch_async(sessionQueue) {
+                    if (!holder.isDisposed && holder.isSessionConfigured && !session.running) {
+                        session.startRunning()
+                    }
+                }
+            }
+            val runtimeErrorObserver = notificationCenter.addObserverForName(
+                name = AVCaptureSessionRuntimeErrorNotification,
+                `object` = session,
+                queue = NSOperationQueue.mainQueue,
+            ) { _ ->
+                dispatch_async(sessionQueue) {
+                    if (!holder.isDisposed && holder.isSessionConfigured && !session.running) {
+                        session.startRunning()
+                    }
                 }
             }
 
             onDispose {
-                isDisposed = true
-                activePhotoDelegate = null
-                setTorch(captureDevice, enabled = false)
-                if (isSessionConfigured) {
-                    dispatch_async(sessionQueue) {
-                        if (session.running) {
-                            session.stopRunning()
-                        }
+                holder.isDisposed = true
+                holder.activePhotoDelegate = null
+                notificationCenter.removeObserver(backgroundObserver)
+                notificationCenter.removeObserver(foregroundObserver)
+                notificationCenter.removeObserver(runtimeErrorObserver)
+                previewView.detachSession()
+                dispatch_async(sessionQueue) {
+                    setTorch(captureDevice, enabled = false)
+                    if (session.running) {
+                        session.stopRunning()
                     }
                 }
             }
         }
 
-        LaunchedEffect(captureDevice, flashEnabled, isSessionConfigured) {
-            if (isSessionConfigured) {
-                setTorch(captureDevice, enabled = flashEnabled)
+        LaunchedEffect(captureDevice, flashEnabled) {
+            if (captureDevice == null) return@LaunchedEffect
+            dispatch_async(sessionQueue) {
+                if (!holder.isDisposed && holder.isSessionConfigured) {
+                    setTorch(captureDevice, enabled = flashEnabled)
+                }
             }
         }
 
         LaunchedEffect(captureTrigger) {
-            if (captureTrigger <= 0 || captureTrigger == lastHandledTrigger) return@LaunchedEffect
-            lastHandledTrigger = captureTrigger
+            if (captureTrigger <= 0) {
+                holder.lastHandledTrigger = 0
+                return@LaunchedEffect
+            }
+            if (captureTrigger == holder.lastHandledTrigger) return@LaunchedEffect
+            holder.lastHandledTrigger = captureTrigger
 
-            if (captureDevice == null || !isSessionConfigured) {
+            if (captureDevice == null) {
                 currentOnError("이 기기에서는 카메라를 사용할 수 없어요. 왼쪽 아래 앨범에서 사진을 선택해 주세요.")
                 return@LaunchedEffect
             }
 
-            val delegate = object : NSObject(), AVCapturePhotoCaptureDelegateProtocol {
-                override fun captureOutput(
-                    output: AVCapturePhotoOutput,
-                    didFinishProcessingPhoto: AVCapturePhoto,
-                    error: NSError?,
-                ) {
-                    val jpegBytes = if (error == null) {
-                        val rawData = didFinishProcessingPhoto.fileDataRepresentation()
-                        rawData?.let { UIImage.imageWithData(it) }?.let { image ->
-                            normalizeUiImageToSanitizedJpeg(
-                                image = image,
-                                maxDimension = IOS_MAX_IMAGE_DIMENSION_PX,
-                                quality = IOS_JPEG_OUTPUT_QUALITY,
-                            )
-                        }
+            val delegate = createPhotoCaptureDelegate(
+                isDisposed = { holder.isDisposed },
+                onComplete = { bytes ->
+                    holder.activePhotoDelegate = null
+                    if (bytes == null || bytes.isEmpty()) {
+                        currentOnError("사진 데이터를 읽지 못했어요. 다시 촬영해 주세요.")
                     } else {
-                        null
+                        currentOnCaptured(bytes)
                     }
+                },
+            )
 
+            holder.activePhotoDelegate = delegate
+            dispatch_async(sessionQueue) {
+                val videoConnection = photoOutput.connectionWithMediaType(AVMediaTypeVideo)
+                val ready = !holder.isDisposed &&
+                    holder.isSessionConfigured &&
+                    session.running &&
+                    videoConnection != null &&
+                    videoConnection.isEnabled()
+                if (!ready) {
                     dispatch_async(dispatch_get_main_queue()) {
-                        activePhotoDelegate = null
-                        if (isDisposed) return@dispatch_async
-                        if (jpegBytes == null || jpegBytes.isEmpty()) {
-                            currentOnError("사진 데이터를 읽지 못했어요. 다시 촬영해 주세요.")
-                        } else {
-                            currentOnCaptured(jpegBytes)
+                        holder.activePhotoDelegate = null
+                        if (!holder.isDisposed) {
+                            currentOnError("카메라 준비 중이에요. 잠시 후 다시 눌러주세요.")
                         }
                     }
+                    return@dispatch_async
                 }
+                val settings = AVCapturePhotoSettings.photoSettings()
+                photoOutput.capturePhotoWithSettings(settings, delegate = delegate)
             }
-
-            activePhotoDelegate = delegate
-            val settings = AVCapturePhotoSettings.photoSettings()
-            photoOutput.capturePhotoWithSettings(settings, delegate = delegate)
         }
 
         UIKitView(
@@ -198,77 +281,170 @@ object IosCameraPreviewProvider : CameraPreviewProvider {
     ): () -> Unit {
         val currentOnPicked by rememberUpdatedState(onPicked)
         val currentOnError by rememberUpdatedState(onError)
-        var activePickerDelegate by remember { mutableStateOf<PHPickerViewControllerDelegateProtocol?>(null) }
+        val localViewController = LocalUIViewController.current
+        val currentViewController by rememberUpdatedState(localViewController)
+        val holder = remember { IosGalleryHolder() }
 
         DisposableEffect(Unit) {
+            holder.isDisposed = false
             onDispose {
-                activePickerDelegate = null
+                holder.isDisposed = true
+                holder.isBusy = false
+                holder.activeProgress?.cancel()
+                holder.activeProgress = null
+                holder.activePickerDelegate = null
+                holder.activePresentationDelegate = null
             }
         }
 
         return remember {
             {
-                val presenter = findTopPresentingViewController()
-                if (presenter == null) {
-                    currentOnError("사진첩을 열지 못했어요.")
-                } else {
-                    val configuration = PHPickerConfiguration().apply {
-                        filter = PHPickerFilter.imagesFilter
-                        selectionLimit = 1
-                        preferredAssetRepresentationMode =
-                            PHPickerConfigurationAssetRepresentationModeCompatible
+                if (holder.isBusy) return@remember
+                val presenter = findTopPresentingViewController(currentViewController)
+                if (presenter == null || presenter.presentedViewController != null) {
+                    if (presenter == null) {
+                        currentOnError("사진첩을 열지 못했어요.")
                     }
-                    val picker = PHPickerViewController(configuration = configuration)
-                    val delegate = object : NSObject(), PHPickerViewControllerDelegateProtocol {
-                        override fun picker(
-                            picker: PHPickerViewController,
-                            didFinishPicking: List<*>,
-                        ) {
-                            picker.dismissViewControllerAnimated(true, completion = null)
-                            val firstResult = didFinishPicking.firstOrNull() as? PHPickerResult
-                            if (firstResult == null) {
-                                activePickerDelegate = null
-                                return
-                            }
+                    return@remember
+                }
 
-                            val itemProvider = firstResult.itemProvider
-                            if (!itemProvider.hasItemConformingToTypeIdentifier(PUBLIC_IMAGE_UTI)) {
-                                activePickerDelegate = null
-                                currentOnError("선택한 사진을 불러오지 못했어요.")
-                                return
-                            }
+                val configuration = PHPickerConfiguration().apply {
+                    filter = PHPickerFilter.imagesFilter
+                    selectionLimit = 1
+                    preferredAssetRepresentationMode =
+                        PHPickerConfigurationAssetRepresentationModeCompatible
+                }
+                val picker = PHPickerViewController(configuration = configuration)
 
-                            itemProvider.loadDataRepresentationForTypeIdentifier(PUBLIC_IMAGE_UTI) { data, error ->
-                                val jpegBytes = if (error == null && data != null) {
-                                    UIImage.imageWithData(data)?.let { image ->
-                                        normalizeUiImageToSanitizedJpeg(
-                                            image = image,
-                                            maxDimension = IOS_MAX_IMAGE_DIMENSION_PX,
-                                            quality = IOS_JPEG_OUTPUT_QUALITY,
-                                        )
-                                    }
-                                } else {
-                                    null
-                                }
+                val clearPickerState = {
+                    holder.isBusy = false
+                    holder.activeProgress = null
+                    holder.activePickerDelegate = null
+                    holder.activePresentationDelegate = null
+                }
 
-                                dispatch_async(dispatch_get_main_queue()) {
-                                    activePickerDelegate = null
-                                    if (jpegBytes == null || jpegBytes.isEmpty()) {
-                                        currentOnError("선택한 사진을 불러오지 못했어요.")
-                                    } else {
-                                        currentOnPicked(jpegBytes)
-                                    }
-                                }
-                            }
+                val pickerDelegate = createPhotoPickerDelegate(
+                    isDisposed = { holder.isDisposed },
+                    onRegisterProgress = { progress -> holder.activeProgress = progress },
+                    onCancelled = { clearPickerState() },
+                    onComplete = { bytes ->
+                        clearPickerState()
+                        if (bytes == null || bytes.isEmpty()) {
+                            currentOnError("선택한 사진을 불러오지 못했어요.")
+                        } else {
+                            currentOnPicked(bytes)
                         }
+                    },
+                )
+                val presentationDelegate = object : NSObject(), UIAdaptivePresentationControllerDelegateProtocol {
+                    override fun presentationControllerDidDismiss(presentationController: UIPresentationController) {
+                        clearPickerState()
                     }
+                }
 
-                    activePickerDelegate = delegate
-                    picker.delegate = delegate
-                    presenter.presentViewController(picker, animated = true, completion = null)
+                holder.isBusy = true
+                holder.activePickerDelegate = pickerDelegate
+                holder.activePresentationDelegate = presentationDelegate
+                picker.delegate = pickerDelegate
+                picker.presentationController?.delegate = presentationDelegate
+                presenter.presentViewController(picker, animated = true, completion = null)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private fun configureCaptureSession(
+    session: AVCaptureSession,
+    device: AVCaptureDevice,
+    photoOutput: AVCapturePhotoOutput,
+): Boolean {
+    val input = AVCaptureDeviceInput.deviceInputWithDevice(device, error = null) ?: return false
+    var addedInput = false
+    var addedOutput = false
+    session.beginConfiguration()
+    try {
+        if (session.canSetSessionPreset(AVCaptureSessionPresetPhoto)) {
+            session.sessionPreset = AVCaptureSessionPresetPhoto
+        }
+        if (session.canAddInput(input)) {
+            session.addInput(input)
+            addedInput = true
+        }
+        if (session.canAddOutput(photoOutput)) {
+            session.addOutput(photoOutput)
+            addedOutput = true
+        }
+    } finally {
+        session.commitConfiguration()
+    }
+    return addedInput && addedOutput
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private fun createPhotoCaptureDelegate(
+    isDisposed: () -> Boolean,
+    onComplete: (ByteArray?) -> Unit,
+): AVCapturePhotoCaptureDelegateProtocol = object : NSObject(), AVCapturePhotoCaptureDelegateProtocol {
+    override fun captureOutput(
+        output: AVCapturePhotoOutput,
+        didFinishProcessingPhoto: AVCapturePhoto,
+        error: NSError?,
+    ) {
+        val rawData = if (error == null) didFinishProcessingPhoto.fileDataRepresentation() else null
+        val backgroundQueue = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED.toLong(), 0u)
+        dispatch_async(backgroundQueue) {
+            val jpegBytes = if (isDisposed()) {
+                null
+            } else {
+                decodeImageDataToSanitizedJpeg(rawData)
+            }
+            dispatch_async(dispatch_get_main_queue()) {
+                if (!isDisposed()) {
+                    onComplete(jpegBytes)
                 }
             }
         }
+    }
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private fun createPhotoPickerDelegate(
+    isDisposed: () -> Boolean,
+    onRegisterProgress: (NSProgress?) -> Unit,
+    onCancelled: () -> Unit,
+    onComplete: (ByteArray?) -> Unit,
+): PHPickerViewControllerDelegateProtocol = object : NSObject(), PHPickerViewControllerDelegateProtocol {
+    override fun picker(
+        picker: PHPickerViewController,
+        didFinishPicking: List<*>,
+    ) {
+        picker.dismissViewControllerAnimated(true, completion = null)
+        val firstResult = didFinishPicking.firstOrNull() as? PHPickerResult
+        if (firstResult == null) {
+            onCancelled()
+            return
+        }
+
+        val itemProvider = firstResult.itemProvider
+        if (!itemProvider.hasItemConformingToTypeIdentifier(PUBLIC_IMAGE_UTI)) {
+            onComplete(null)
+            return
+        }
+
+        val progress = itemProvider.loadDataRepresentationForTypeIdentifier(PUBLIC_IMAGE_UTI) { data, error ->
+            val jpegBytes = if (error == null && !isDisposed()) {
+                decodeImageDataToSanitizedJpeg(data)
+            } else {
+                null
+            }
+            dispatch_async(dispatch_get_main_queue()) {
+                if (!isDisposed()) {
+                    onComplete(jpegBytes)
+                }
+            }
+        }
+        onRegisterProgress(progress)
     }
 }
 
@@ -286,6 +462,10 @@ private class CameraPreviewUIView : UIView(frame = CGRectZero.readValue()) {
     fun attachSession(session: AVCaptureSession) {
         previewLayer.session = session
         setNeedsLayout()
+    }
+
+    fun detachSession() {
+        previewLayer.session = null
     }
 
     override fun layoutSubviews() {
@@ -310,21 +490,67 @@ private fun setTorch(device: AVCaptureDevice?, enabled: Boolean) {
 }
 
 @OptIn(ExperimentalForeignApi::class)
-private fun normalizeUiImageToSanitizedJpeg(
-    image: UIImage,
-    maxDimension: Double,
-    quality: Double,
-): ByteArray? {
+private fun decodeImageDataToSanitizedJpeg(data: NSData?): ByteArray? {
+    if (data == null) return null
+    val byteCount = data.length.toLong()
+    if (byteCount <= 0L || byteCount > IOS_MAX_RAW_IMAGE_BYTES) return null
+
+    return autoreleasepool {
+        val cfData = CFBridgingRetain(data) as? CFDataRef ?: return@autoreleasepool null
+        try {
+            val imageSource = CGImageSourceCreateWithData(cfData, null) ?: return@autoreleasepool null
+            try {
+                if (!isWithinIosSourcePixelLimits(imageSource)) return@autoreleasepool null
+
+                val optionsMap: Map<Any?, Any?> = mapOf(
+                    cfKey(kCGImageSourceCreateThumbnailFromImageAlways) to true,
+                    cfKey(kCGImageSourceCreateThumbnailWithTransform) to true,
+                    cfKey(kCGImageSourceThumbnailMaxPixelSize) to IOS_MAX_IMAGE_DIMENSION_PX,
+                    cfKey(kCGImageSourceShouldCacheImmediately) to true,
+                )
+                val optionsRef = CFBridgingRetain(optionsMap) as? CFDictionaryRef
+                val thumbnailCgImage = try {
+                    CGImageSourceCreateThumbnailAtIndex(imageSource, 0u, optionsRef)
+                } finally {
+                    if (optionsRef != null) CFRelease(optionsRef)
+                } ?: return@autoreleasepool null
+
+                try {
+                    val thumbnailImage = UIImage(cGImage = thumbnailCgImage)
+                    renderStandardSdrJpeg(thumbnailImage)
+                } finally {
+                    CGImageRelease(thumbnailCgImage)
+                }
+            } finally {
+                CFRelease(imageSource)
+            }
+        } finally {
+            CFRelease(cfData)
+        }
+    }
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private fun isWithinIosSourcePixelLimits(imageSource: platform.ImageIO.CGImageSourceRef): Boolean {
+    val propsRef = CGImageSourceCopyPropertiesAtIndex(imageSource, 0u, null) ?: return true
+    val props = CFBridgingRelease(propsRef) as? Map<*, *> ?: return true
+    val width = (props[cfKey(kCGImagePropertyPixelWidth)] as? NSNumber)?.intValue ?: return true
+    val height = (props[cfKey(kCGImagePropertyPixelHeight)] as? NSNumber)?.intValue ?: return true
+    if (width <= 0 || height <= 0) return false
+    if (width > IOS_MAX_SOURCE_DIMENSION_PX || height > IOS_MAX_SOURCE_DIMENSION_PX) return false
+    return width.toLong() * height.toLong() <= IOS_MAX_SOURCE_PIXELS
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private fun cfKey(ref: CFStringRef?): Any? = ref?.let { CFBridgingRelease(CFRetain(it)) }
+
+@OptIn(ExperimentalForeignApi::class)
+private fun renderStandardSdrJpeg(image: UIImage): ByteArray? {
     val (logicalWidth, logicalHeight) = image.size.useContents { width to height }
     val scale = if (image.scale > 0.0) image.scale else 1.0
-    val pixelWidth = logicalWidth * scale
-    val pixelHeight = logicalHeight * scale
-    if (pixelWidth <= 0.0 || pixelHeight <= 0.0) return null
-
-    val longEdge = maxOf(pixelWidth, pixelHeight)
-    val ratio = if (longEdge > maxDimension) maxDimension / longEdge else 1.0
-    val targetWidth = (pixelWidth * ratio).roundToInt().coerceAtLeast(1).toDouble()
-    val targetHeight = (pixelHeight * ratio).roundToInt().coerceAtLeast(1).toDouble()
+    val pixelWidth = (logicalWidth * scale).roundToInt().coerceAtLeast(1).toDouble()
+    val pixelHeight = (logicalHeight * scale).roundToInt().coerceAtLeast(1).toDouble()
+    if (logicalWidth <= 0.0 || logicalHeight <= 0.0) return null
 
     val format = UIGraphicsImageRendererFormat.defaultFormat().apply {
         this.scale = 1.0
@@ -332,13 +558,13 @@ private fun normalizeUiImageToSanitizedJpeg(
         preferredRange = UIGraphicsImageRendererFormatRangeStandard
     }
     val renderer = UIGraphicsImageRenderer(
-        size = CGSizeMake(targetWidth, targetHeight),
+        size = CGSizeMake(pixelWidth, pixelHeight),
         format = format,
     )
-    val normalized = renderer.imageWithActions { _ ->
-        image.drawInRect(CGRectMake(0.0, 0.0, targetWidth, targetHeight))
+    val sdrImage = renderer.imageWithActions { _ ->
+        image.drawInRect(CGRectMake(0.0, 0.0, pixelWidth, pixelHeight))
     }
-    val jpegData = UIImageJPEGRepresentation(normalized, quality) ?: return null
+    val jpegData = UIImageJPEGRepresentation(sdrImage, IOS_JPEG_OUTPUT_QUALITY) ?: return null
     return jpegData.toByteArray()
 }
 
@@ -354,18 +580,18 @@ private fun NSData.toByteArray(): ByteArray {
     }
 }
 
-private fun findTopPresentingViewController(): UIViewController? {
-    val windowScenes = UIApplication.sharedApplication.connectedScenes
-        .mapNotNull { it as? UIWindowScene }
-    val windows = windowScenes.flatMap { scene ->
-        scene.windows.mapNotNull { it as? UIWindow }
-    }
-    val root = windows.firstOrNull { it.isKeyWindow() }?.rootViewController
-        ?: windows.firstOrNull()?.rootViewController
-        ?: UIApplication.sharedApplication.keyWindow?.rootViewController
-        ?: return null
+private fun findTopPresentingViewController(preferred: UIViewController?): UIViewController? {
+    val base = preferred ?: run {
+        val windowScenes = UIApplication.sharedApplication.connectedScenes
+            .mapNotNull { it as? UIWindowScene }
+        val windows = windowScenes.flatMap { scene ->
+            scene.windows.mapNotNull { it as? UIWindow }
+        }
+        windows.firstOrNull { it.isKeyWindow() }?.rootViewController
+            ?: windows.firstOrNull()?.rootViewController
+    } ?: return null
 
-    var top: UIViewController = root
+    var top: UIViewController = base
     while (true) {
         val presented = top.presentedViewController ?: break
         top = presented
