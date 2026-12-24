@@ -444,15 +444,24 @@ async function handleDrugSearch(
   const items: DrugSummaryDto[] = rows.map(rowToDrugDto);
   const seenSeq = new Set(items.map((item) => item.itemSeq));
 
-  // On-demand MFDS lookup for full Hangul queries when D1 cache has few matches
-  if (items.length < 3 && /[가-힣]{2,}/.test(effectiveQ) && env.MFDS_SERVICE_KEY) {
-    const mfdsItems = await searchMfdsPillsByName(env.MFDS_SERVICE_KEY, effectiveQ, 6);
+  // On-demand MFDS lookup (medicine + health functional foods) for full Hangul queries when D1 cache has few matches
+  if (items.length < 10 && /[가-힣]{2,}/.test(effectiveQ) && env.MFDS_SERVICE_KEY) {
+    const [mfdsPillItems, mfdsHealthFoodItems] = await Promise.all([
+      searchMfdsPillsByName(env.MFDS_SERVICE_KEY, effectiveQ, 8),
+      searchMfdsHealthFoodsByName(env.MFDS_SERVICE_KEY, effectiveQ, 8),
+    ]);
+    const combinedRemote: DrugSummaryDto[] = [];
+    const maxLen = Math.max(mfdsPillItems.length, mfdsHealthFoodItems.length);
+    for (let i = 0; i < maxLen; i += 1) {
+      if (i < mfdsHealthFoodItems.length) combinedRemote.push(mfdsHealthFoodItems[i]);
+      if (i < mfdsPillItems.length) combinedRemote.push(mfdsPillItems[i]);
+    }
     const toCache: DrugSummaryDto[] = [];
-    for (const pill of mfdsItems) {
-      if (!seenSeq.has(pill.itemSeq)) {
-        seenSeq.add(pill.itemSeq);
-        items.push(pill);
-        toCache.push(pill);
+    for (const entry of combinedRemote) {
+      if (!seenSeq.has(entry.itemSeq)) {
+        seenSeq.add(entry.itemSeq);
+        items.push(entry);
+        toCache.push(entry);
       }
     }
     if (toCache.length > 0) {
@@ -943,6 +952,46 @@ async function searchMfdsPillsByName(
   return out;
 }
 
+async function searchMfdsHealthFoodsByName(
+  serviceKey: string,
+  query: string,
+  limit: number,
+): Promise<DrugSummaryDto[]> {
+  const svcKey = encodeServiceKey(serviceKey);
+  const url =
+    `https://apis.data.go.kr/1471000/HtfsInfoService03/getHtfsList01` +
+    `?serviceKey=${svcKey}&Prduct=${encodeURIComponent(query)}&pageNo=1&numOfRows=${limit}&type=json`;
+  const { items } = await fetchMfdsItems(url, 5000, "htfs_search");
+  const out: DrugSummaryDto[] = [];
+  for (const item of items) {
+    const reportNo = str(item.STTEMNT_NO) || str(item.PRDLST_REPORT_NO);
+    const name = str(item.PRDUCT) || str(item.PRDLST_NM);
+    if (!reportNo || !name) continue;
+    const company = str(item.ENTRPS);
+    const mainFnctn = str(item.MAIN_FNCTN) || str(item.PRIMARY_FNCLTY);
+    const firstLineFnctn = mainFnctn
+      .replace(/\s+/g, " ")
+      .split(/[.\n]/)
+      .map((s) => s.trim())
+      .find((s) => s.length > 0)
+      ?.slice(0, 48);
+    const itemSeq = `HTFS_${reportNo}`;
+    out.push({
+      itemSeq,
+      name,
+      ingredientCode: itemSeq,
+      ingredientName: company || stripDosageSuffix(name),
+      efficacyGroup: "영양제",
+      oneLineEfficacy: firstLineFnctn || company || "식약처 등록 건강기능식품",
+      cautionTag: null,
+      isExtendedRelease: false,
+      pillImageUrl: null,
+      catalogRevision: str(item.REGIST_DT) || str(item.PRMS_DT) || null,
+    });
+  }
+  return out;
+}
+
 async function fetchMfdsItems(
   url: string,
   timeoutMs: number,
@@ -955,11 +1004,35 @@ async function fetchMfdsItems(
       return { items: [], failed: true };
     }
     const data = (await resp.json()) as {
-      body?: { items?: Array<Record<string, unknown>> | Record<string, unknown> | null };
+      body?: {
+        items?:
+          | Array<Record<string, unknown>>
+          | { item?: Array<Record<string, unknown>> | Record<string, unknown> | null }
+          | Record<string, unknown>
+          | null;
+      };
     };
-    const items = data?.body?.items;
-    if (Array.isArray(items)) return { items, failed: false };
-    if (items && typeof items === "object") return { items: [items], failed: false };
+    const rawItems = data?.body?.items;
+    const normalizeItem = (entry: Record<string, unknown>): Record<string, unknown> => {
+      const nested = entry.item;
+      if (nested && typeof nested === "object" && !Array.isArray(nested)) {
+        return nested as Record<string, unknown>;
+      }
+      return entry;
+    };
+    if (Array.isArray(rawItems)) {
+      return { items: rawItems.map(normalizeItem), failed: false };
+    }
+    if (rawItems && typeof rawItems === "object") {
+      const nested = (rawItems as { item?: unknown }).item;
+      if (Array.isArray(nested)) {
+        return { items: (nested as Array<Record<string, unknown>>).map(normalizeItem), failed: false };
+      }
+      if (nested && typeof nested === "object") {
+        return { items: [nested as Record<string, unknown>], failed: false };
+      }
+      return { items: [rawItems as Record<string, unknown>], failed: false };
+    }
     return { items: [], failed: false };
   } catch (err) {
     console.error(
