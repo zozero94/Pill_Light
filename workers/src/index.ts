@@ -19,6 +19,7 @@ import {
   parsePrimaryMaterialName,
   sanitizeEfficacyGroup,
   stripDosageSuffix,
+  summarizeEasyDrugEfficacy,
   verifyExtractedDrugs,
 } from "./verifier";
 
@@ -544,15 +545,22 @@ async function handleDrugSearch(
     if (!upstreamAllowed) {
       console.log(JSON.stringify({ event: "drug_search_upstream_quota_exceeded", kstDate }));
     } else {
-      const [mfdsPillItems, mfdsHealthFoodItems] = await Promise.all([
+      const [mfdsPillItems, mfdsEasyDrugItems, mfdsDurItems, mfdsHealthFoodItems] = await Promise.all([
         searchMfdsPillsByName(env.MFDS_SERVICE_KEY, effectiveQ, 8),
+        searchMfdsEasyDrugsByName(env.MFDS_SERVICE_KEY, effectiveQ, 8),
+        searchMfdsDurDrugsByName(env.MFDS_SERVICE_KEY, effectiveQ, 8),
         searchMfdsHealthFoodsByName(env.MFDS_SERVICE_KEY, effectiveQ, 8),
       ]);
+      const mergedMedicines = mergeDrugResultsByItemSeq([
+        ...mfdsPillItems,
+        ...mfdsEasyDrugItems,
+        ...mfdsDurItems,
+      ]);
       const combinedRemote: DrugSummaryDto[] = [];
-      const maxLen = Math.max(mfdsPillItems.length, mfdsHealthFoodItems.length);
+      const maxLen = Math.max(mergedMedicines.length, mfdsHealthFoodItems.length);
       for (let i = 0; i < maxLen; i += 1) {
         if (i < mfdsHealthFoodItems.length) combinedRemote.push(mfdsHealthFoodItems[i]);
-        if (i < mfdsPillItems.length) combinedRemote.push(mfdsPillItems[i]);
+        if (i < mergedMedicines.length) combinedRemote.push(mergedMedicines[i]);
       }
       const toCache: DrugSummaryDto[] = [];
       for (const entry of combinedRemote) {
@@ -1163,6 +1171,107 @@ async function searchMfdsPillsByName(
     });
   }
   return out;
+}
+
+async function searchMfdsEasyDrugsByName(
+  serviceKey: string,
+  query: string,
+  limit: number,
+): Promise<DrugSummaryDto[]> {
+  const svcKey = encodeServiceKey(serviceKey);
+  const url =
+    `https://apis.data.go.kr/1471000/DrbEasyDrugInfoService/getDrbEasyDrugList` +
+    `?serviceKey=${svcKey}&itemName=${encodeURIComponent(query)}&pageNo=1&numOfRows=${limit}&type=json`;
+  const { items } = await fetchMfdsItems(url, 5000, "easy_drug_search");
+  const out: DrugSummaryDto[] = [];
+  for (const item of items) {
+    const itemSeq = str(item.itemSeq) || str(item.ITEM_SEQ);
+    const itemName = str(item.itemName) || str(item.ITEM_NAME);
+    if (!itemSeq || !itemName) continue;
+    const isExtendedRelease = itemName.includes("서방");
+    const rawEfficacy = str(item.efcyQesitm) || str(item.EFCY_QESITM);
+    out.push({
+      itemSeq,
+      name: itemName,
+      ingredientCode: `MFDS_${itemSeq}`,
+      ingredientName: stripDosageSuffix(itemName),
+      efficacyGroup: "",
+      oneLineEfficacy: summarizeEasyDrugEfficacy(rawEfficacy) || "식약처 등록 의약품",
+      cautionTag: isExtendedRelease ? "쪼개 먹기 금지" : null,
+      isExtendedRelease,
+      pillImageUrl: str(item.itemImage) || str(item.ITEM_IMAGE) || null,
+      catalogRevision: str(item.updateDe) || str(item.UPDATE_DE) || null,
+    });
+  }
+  return out;
+}
+
+async function searchMfdsDurDrugsByName(
+  serviceKey: string,
+  query: string,
+  limit: number,
+): Promise<DrugSummaryDto[]> {
+  const svcKey = encodeServiceKey(serviceKey);
+  const url =
+    `https://apis.data.go.kr/1471000/DURPrdlstInfoService03/getDurPrdlstInfoList03` +
+    `?serviceKey=${svcKey}&itemName=${encodeURIComponent(query)}&pageNo=1&numOfRows=${limit}&type=json`;
+  const { items } = await fetchMfdsItems(url, 5000, "dur_search");
+  const out: DrugSummaryDto[] = [];
+  for (const item of items) {
+    const itemSeq = str(item.ITEM_SEQ);
+    const itemName = str(item.ITEM_NAME);
+    if (!itemSeq || !itemName) continue;
+    const formName = str(item.FORM_CODE_NAME);
+    const isExtendedRelease = itemName.includes("서방") || formName.includes("서방");
+    const primaryIngr = parsePrimaryMaterialName(str(item.MATERIAL_NAME));
+    const className = str(item.CLASS_NAME) || str(item.TYPE_NAME);
+    out.push({
+      itemSeq,
+      name: itemName,
+      ingredientCode: `MFDS_${itemSeq}`,
+      ingredientName: primaryIngr || stripDosageSuffix(itemName),
+      efficacyGroup: "",
+      oneLineEfficacy: className || "식약처 등록 의약품",
+      cautionTag: isExtendedRelease ? "쪼개 먹기 금지" : null,
+      isExtendedRelease,
+      pillImageUrl: null,
+      catalogRevision: str(item.CHANGE_DATE) || null,
+    });
+  }
+  return out;
+}
+
+function mergeDrugResultsByItemSeq(candidates: DrugSummaryDto[]): DrugSummaryDto[] {
+  const bySeq = new Map<string, DrugSummaryDto>();
+  for (const next of candidates) {
+    const prev = bySeq.get(next.itemSeq);
+    if (!prev) {
+      bySeq.set(next.itemSeq, next);
+      continue;
+    }
+    const prevDefaultIngr = stripDosageSuffix(prev.name);
+    const nextDefaultIngr = stripDosageSuffix(next.name);
+    const mergedIngrName =
+      prev.ingredientName && prev.ingredientName !== prevDefaultIngr
+        ? prev.ingredientName
+        : next.ingredientName && next.ingredientName !== nextDefaultIngr
+          ? next.ingredientName
+          : prev.ingredientName || next.ingredientName;
+    const mergedEfficacy =
+      prev.oneLineEfficacy && prev.oneLineEfficacy !== "식약처 등록 의약품"
+        ? prev.oneLineEfficacy
+        : next.oneLineEfficacy || prev.oneLineEfficacy;
+    bySeq.set(next.itemSeq, {
+      ...prev,
+      ingredientName: mergedIngrName,
+      oneLineEfficacy: mergedEfficacy,
+      cautionTag: prev.cautionTag || next.cautionTag,
+      isExtendedRelease: prev.isExtendedRelease || next.isExtendedRelease,
+      pillImageUrl: prev.pillImageUrl || next.pillImageUrl,
+      catalogRevision: prev.catalogRevision || next.catalogRevision,
+    });
+  }
+  return Array.from(bySeq.values());
 }
 
 async function searchMfdsHealthFoodsByName(

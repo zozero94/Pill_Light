@@ -9,6 +9,7 @@ import {
   sanitizeDrugName,
   sanitizeEfficacyGroup,
   stripDosageSuffix,
+  summarizeEasyDrugEfficacy,
   verifyExtractedDrugs,
 } from "../src/verifier.ts";
 
@@ -193,4 +194,12 @@ test("stripDosageSuffix and extractDosageNumbers handle combination and truncate
   assert.deepEqual(extractDosageNumbers("립스타플러스정10/5밀리"), ["10", "5"]);
   assert.deepEqual(extractDosageNumbers("립스타플러스정10/5밀리그램"), ["10", "5"]);
   assert.deepEqual(extractDosageNumbers("코자플러스정50/12.5밀리그램"), ["50", "12.5"]);
+});
+
+test("summarizeEasyDrugEfficacy strips HTML tags and returns concise first sentence", () => {
+  assert.equal(
+    summarizeEasyDrugEfficacy("<p>이 약은 두통, 발열, 근육통&nbsp;완화에 사용합니다.<br/>식후에 복용하세요.</p>"),
+    "이 약은 두통, 발열, 근육통 완화에 사용합니다",
+  );
+  assert.equal(summarizeEasyDrugEfficacy(""), "");
 });

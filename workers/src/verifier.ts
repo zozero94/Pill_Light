@@ -201,6 +201,25 @@ export function sanitizeEfficacyGroup(raw: string | null | undefined): string {
   return trimmed;
 }
 
+export function summarizeEasyDrugEfficacy(raw: string, maxLen: number = 48): string {
+  if (!raw) return "";
+  const stripped = raw
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/p>/gi, "\n")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, "\"")
+    .replace(/&#39;/gi, "'");
+  const firstSentence = stripped
+    .split(/[.\n]/)
+    .map((s) => s.replace(/\s+/g, " ").trim())
+    .find((s) => s.length > 0);
+  return (firstSentence ?? "").slice(0, maxLen).trim();
+}
+
 export function parsePrimaryMaterialName(materialName: string): string {
   if (!materialName) return "";
   const segments = materialName.split(/[;/]/).map((s) => s.trim()).filter(Boolean);
