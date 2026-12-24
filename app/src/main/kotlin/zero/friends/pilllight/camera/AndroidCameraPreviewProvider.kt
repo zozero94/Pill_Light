@@ -1,7 +1,14 @@
 package zero.friends.pilllight.camera
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.util.Size
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -13,12 +20,15 @@ import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.core.SurfaceRequest
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.lifecycle.awaitInstance
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -27,12 +37,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 import zero.friends.pilllight.shared.bridge.CameraPreviewProvider
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+
+private const val MAX_IMAGE_DIMENSION_PX = 1600
+private const val JPEG_OUTPUT_QUALITY = 82
 
 class AndroidCameraPreviewProvider : CameraPreviewProvider {
 
@@ -45,6 +61,7 @@ class AndroidCameraPreviewProvider : CameraPreviewProvider {
         modifier: Modifier,
     ) {
         val context = LocalContext.current
+        val appContext = remember(context) { context.applicationContext }
         val lifecycleOwner = LocalLifecycleOwner.current
         val currentOnCaptured by rememberUpdatedState(onCaptured)
         val currentOnError by rememberUpdatedState(onError)
@@ -52,10 +69,24 @@ class AndroidCameraPreviewProvider : CameraPreviewProvider {
         var surfaceRequest by remember { mutableStateOf<SurfaceRequest?>(null) }
         var boundCamera by remember { mutableStateOf<Camera?>(null) }
         var cameraProviderRef by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+        var lastHandledTrigger by remember { mutableIntStateOf(captureTrigger) }
+        val isDisposed = remember { AtomicBoolean(false) }
 
+        val preview = remember { Preview.Builder().build() }
         val imageCapture = remember {
             ImageCapture.Builder()
                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                .setJpegQuality(JPEG_OUTPUT_QUALITY)
+                .setResolutionSelector(
+                    ResolutionSelector.Builder()
+                        .setResolutionStrategy(
+                            ResolutionStrategy(
+                                Size(1200, MAX_IMAGE_DIMENSION_PX),
+                                ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
+                            ),
+                        )
+                        .build(),
+                )
                 .build()
         }
         val captureExecutor = remember { Executors.newSingleThreadExecutor() }
@@ -63,21 +94,38 @@ class AndroidCameraPreviewProvider : CameraPreviewProvider {
 
         LaunchedEffect(lifecycleOwner) {
             try {
-                val provider = ProcessCameraProvider.awaitInstance(context)
+                val provider = ProcessCameraProvider.awaitInstance(appContext)
+                if (isDisposed.get()) return@LaunchedEffect
                 cameraProviderRef = provider
-                val preview = Preview.Builder().build().apply {
-                    setSurfaceProvider { request -> surfaceRequest = request }
+
+                val selector = when {
+                    provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) -> CameraSelector.DEFAULT_BACK_CAMERA
+                    provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) -> CameraSelector.DEFAULT_FRONT_CAMERA
+                    else -> null
                 }
-                provider.unbindAll()
+                if (selector == null) {
+                    currentOnError("사용 가능한 카메라를 찾지 못했어요.")
+                    return@LaunchedEffect
+                }
+
+                preview.setSurfaceProvider { request ->
+                    if (!isDisposed.get()) {
+                        surfaceRequest = request
+                    }
+                }
+                provider.unbind(preview, imageCapture)
                 boundCamera = provider.bindToLifecycle(
                     lifecycleOwner,
-                    CameraSelector.DEFAULT_BACK_CAMERA,
+                    selector,
                     preview,
                     imageCapture,
                 )
             } catch (t: Throwable) {
+                if (t is CancellationException) throw t
                 Timber.e(t, "Failed to bind CameraX preview")
-                currentOnError("카메라를 시작하지 못했어요. 잠시 후 다시 시도해 주세요.")
+                if (!isDisposed.get()) {
+                    currentOnError("카메라를 시작하지 못했어요. 잠시 후 다시 시도해 주세요.")
+                }
             }
         }
 
@@ -89,7 +137,8 @@ class AndroidCameraPreviewProvider : CameraPreviewProvider {
         }
 
         LaunchedEffect(captureTrigger) {
-            if (captureTrigger <= 0) return@LaunchedEffect
+            if (captureTrigger <= 0 || captureTrigger == lastHandledTrigger) return@LaunchedEffect
+            lastHandledTrigger = captureTrigger
             if (boundCamera == null) {
                 currentOnError("카메라 준비 중이에요. 잠시 후 다시 눌러주세요.")
                 return@LaunchedEffect
@@ -98,7 +147,8 @@ class AndroidCameraPreviewProvider : CameraPreviewProvider {
                 captureExecutor,
                 object : ImageCapture.OnImageCapturedCallback() {
                     override fun onCaptureSuccess(image: ImageProxy) {
-                        val bytes = try {
+                        val rotationDegrees = image.imageInfo.rotationDegrees
+                        val rawBytes = try {
                             val buffer = image.planes.firstOrNull()?.buffer
                             if (buffer != null) {
                                 ByteArray(buffer.remaining()).also { buffer.get(it) }
@@ -111,11 +161,23 @@ class AndroidCameraPreviewProvider : CameraPreviewProvider {
                         } finally {
                             image.close()
                         }
+
+                        val sanitizedBytes = if (rawBytes.isNotEmpty()) {
+                            runCatching {
+                                sanitizeAndDownsampleJpeg(rawBytes, rotationDegrees, MAX_IMAGE_DIMENSION_PX)
+                            }.onFailure {
+                                Timber.e(it, "Failed to downsample/strip EXIF from captured image")
+                            }.getOrNull() ?: byteArrayOf()
+                        } else {
+                            byteArrayOf()
+                        }
+
                         mainHandler.post {
-                            if (bytes.isEmpty()) {
+                            if (isDisposed.get()) return@post
+                            if (sanitizedBytes.isEmpty()) {
                                 currentOnError("사진 데이터를 읽지 못했어요. 다시 촬영해 주세요.")
                             } else {
-                                currentOnCaptured(bytes)
+                                currentOnCaptured(sanitizedBytes)
                             }
                         }
                     }
@@ -123,6 +185,7 @@ class AndroidCameraPreviewProvider : CameraPreviewProvider {
                     override fun onError(exception: ImageCaptureException) {
                         Timber.e(exception, "CameraX capture failed")
                         mainHandler.post {
+                            if (isDisposed.get()) return@post
                             currentOnError("촬영에 실패했어요. 다시 시도해 주세요.")
                         }
                     }
@@ -132,9 +195,12 @@ class AndroidCameraPreviewProvider : CameraPreviewProvider {
 
         DisposableEffect(Unit) {
             onDispose {
+                isDisposed.set(true)
+                mainHandler.removeCallbacksAndMessages(null)
                 runCatching {
                     boundCamera?.takeIf { it.cameraInfo.hasFlashUnit() }?.cameraControl?.enableTorch(false)
-                    cameraProviderRef?.unbindAll()
+                    preview.surfaceProvider = null
+                    cameraProviderRef?.unbind(preview, imageCapture)
                 }
                 captureExecutor.shutdown()
             }
@@ -154,6 +220,7 @@ class AndroidCameraPreviewProvider : CameraPreviewProvider {
         onError: (String) -> Unit,
     ): () -> Unit {
         val context = LocalContext.current
+        val appContext = remember(context) { context.applicationContext }
         val scope = rememberCoroutineScope()
         val currentOnPicked by rememberUpdatedState(onPicked)
         val currentOnError by rememberUpdatedState(onError)
@@ -165,7 +232,9 @@ class AndroidCameraPreviewProvider : CameraPreviewProvider {
             scope.launch {
                 val bytes = withContext(Dispatchers.IO) {
                     runCatching {
-                        context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        decodeUriAndStripExif(appContext, uri, MAX_IMAGE_DIMENSION_PX)
+                    }.onFailure {
+                        Timber.e(it, "Failed to decode gallery image")
                     }.getOrNull()
                 }
                 if (bytes == null || bytes.isEmpty()) {
@@ -178,10 +247,130 @@ class AndroidCameraPreviewProvider : CameraPreviewProvider {
 
         return remember(launcher) {
             {
-                launcher.launch(
-                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                )
+                runCatching {
+                    launcher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                    )
+                }.onFailure {
+                    Timber.e(it, "Failed to launch photo picker")
+                    currentOnError("사진첩을 열지 못했어요.")
+                }
             }
+        }
+    }
+}
+
+private fun sanitizeAndDownsampleJpeg(
+    rawBytes: ByteArray,
+    rotationDegrees: Int,
+    maxDimension: Int,
+): ByteArray {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return byteArrayOf()
+
+    val decodeOptions = BitmapFactory.Options().apply {
+        inSampleSize = computeSampleSize(bounds.outWidth, bounds.outHeight, maxDimension)
+        inPreferredConfig = Bitmap.Config.RGB_565
+    }
+    val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOptions)
+        ?: return byteArrayOf()
+
+    val matrix = Matrix().apply {
+        if (rotationDegrees != 0) {
+            postRotate(rotationDegrees.toFloat())
+        }
+    }
+    return transformAndEncodeWithoutExif(decoded, matrix, maxDimension)
+}
+
+private fun decodeUriAndStripExif(
+    appContext: Context,
+    uri: Uri,
+    maxDimension: Int,
+): ByteArray? {
+    val resolver = appContext.contentResolver
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    resolver.openInputStream(uri)?.use { stream ->
+        BitmapFactory.decodeStream(stream, null, bounds)
+    } ?: return null
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+    val exifOrientation = runCatching {
+        resolver.openInputStream(uri)?.use { stream ->
+            ExifInterface(stream).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL,
+            )
+        }
+    }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
+
+    val decodeOptions = BitmapFactory.Options().apply {
+        inSampleSize = computeSampleSize(bounds.outWidth, bounds.outHeight, maxDimension)
+        inPreferredConfig = Bitmap.Config.RGB_565
+    }
+    val decoded = resolver.openInputStream(uri)?.use { stream ->
+        BitmapFactory.decodeStream(stream, null, decodeOptions)
+    } ?: return null
+
+    val matrix = orientationMatrix(exifOrientation)
+    return transformAndEncodeWithoutExif(decoded, matrix, maxDimension)
+}
+
+private fun transformAndEncodeWithoutExif(
+    decoded: Bitmap,
+    orientationMatrix: Matrix,
+    maxDimension: Int,
+): ByteArray {
+    val longEdge = maxOf(decoded.width, decoded.height)
+    val scale = if (longEdge > maxDimension) maxDimension.toFloat() / longEdge.toFloat() else 1f
+    if (scale < 1f) {
+        orientationMatrix.postScale(scale, scale)
+    }
+
+    val transformed = if (orientationMatrix.isIdentity) {
+        decoded
+    } else {
+        Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, orientationMatrix, true)
+    }
+
+    return try {
+        ByteArrayOutputStream().use { out ->
+            transformed.compress(Bitmap.CompressFormat.JPEG, JPEG_OUTPUT_QUALITY, out)
+            out.toByteArray()
+        }
+    } finally {
+        if (transformed !== decoded) {
+            transformed.recycle()
+        }
+        decoded.recycle()
+    }
+}
+
+private fun computeSampleSize(width: Int, height: Int, maxDimension: Int): Int {
+    var sampleSize = 1
+    var longEdge = maxOf(width, height)
+    while (longEdge / 2 >= maxDimension) {
+        sampleSize *= 2
+        longEdge /= 2
+    }
+    return sampleSize
+}
+
+private fun orientationMatrix(orientation: Int): Matrix = Matrix().apply {
+    when (orientation) {
+        ExifInterface.ORIENTATION_ROTATE_90 -> postRotate(90f)
+        ExifInterface.ORIENTATION_ROTATE_180 -> postRotate(180f)
+        ExifInterface.ORIENTATION_ROTATE_270 -> postRotate(270f)
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> postScale(-1f, 1f)
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> postScale(1f, -1f)
+        ExifInterface.ORIENTATION_TRANSPOSE -> {
+            postRotate(90f)
+            postScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_TRANSVERSE -> {
+            postRotate(270f)
+            postScale(-1f, 1f)
         }
     }
 }

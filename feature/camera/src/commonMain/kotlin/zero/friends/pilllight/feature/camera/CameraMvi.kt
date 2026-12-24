@@ -7,6 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,22 +15,25 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.Button
 import androidx.compose.material.ButtonDefaults
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -42,8 +46,10 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -57,8 +63,18 @@ import zero.friends.pilllight.core.mvi.UiEffect
 import zero.friends.pilllight.core.mvi.UiIntent
 import zero.friends.pilllight.core.mvi.UiState
 
+private val CameraScrimBrush = Brush.verticalGradient(
+    colorStops = arrayOf(
+        0.0f to YakColors.TextPrimary.copy(alpha = 0.88f),
+        0.25f to YakColors.PillHousingDark.copy(alpha = 0.20f),
+        0.72f to YakColors.PillHousingDark.copy(alpha = 0.24f),
+        1.0f to YakColors.TextPrimary.copy(alpha = 0.94f),
+    ),
+)
+
 data class CameraUiState(
-    val cameraPermissionGranted: Boolean = true,
+    val cameraPermissionGranted: Boolean = false,
+    val requiresSettingsRedirect: Boolean = false,
     val flashEnabled: Boolean = false,
     val isCapturing: Boolean = false,
     val captureTrigger: Int = 0,
@@ -66,7 +82,11 @@ data class CameraUiState(
 ) : UiState
 
 sealed interface CameraIntent : UiIntent {
-    data class SyncCameraPermission(val granted: Boolean) : CameraIntent
+    data class SyncCameraPermission(
+        val granted: Boolean,
+        val requiresSettingsRedirect: Boolean = false,
+    ) : CameraIntent
+
     data object CaptureBag : CameraIntent
     data class OnImageCaptured(val imageBytes: ByteArray) : CameraIntent {
         override fun equals(other: Any?): Boolean =
@@ -114,8 +134,10 @@ class CameraViewModel : MviViewModel<CameraUiState, CameraIntent, CameraEffect>(
                 updateState {
                     copy(
                         cameraPermissionGranted = intent.granted,
+                        requiresSettingsRedirect = if (intent.granted) false else intent.requiresSettingsRedirect,
                         flashEnabled = if (intent.granted) flashEnabled else false,
                         isCapturing = if (intent.granted) isCapturing else false,
+                        captureTrigger = if (intent.granted) captureTrigger else 0,
                     )
                 }
             }
@@ -140,11 +162,12 @@ class CameraViewModel : MviViewModel<CameraUiState, CameraIntent, CameraEffect>(
                     updateState {
                         copy(
                             isCapturing = false,
+                            captureTrigger = 0,
                             errorMessage = "사진을 읽지 못했어요. 다시 촬영해 주세요.",
                         )
                     }
                 } else {
-                    updateState { copy(isCapturing = false, errorMessage = null) }
+                    updateState { copy(isCapturing = false, captureTrigger = 0, errorMessage = null) }
                     sendEffect(CameraEffect.NavigateToDurResult(intent.imageBytes))
                 }
             }
@@ -154,17 +177,18 @@ class CameraViewModel : MviViewModel<CameraUiState, CameraIntent, CameraEffect>(
                     updateState {
                         copy(
                             isCapturing = false,
+                            captureTrigger = 0,
                             errorMessage = "선택한 사진을 불러오지 못했어요.",
                         )
                     }
                 } else {
-                    updateState { copy(isCapturing = false, errorMessage = null) }
+                    updateState { copy(isCapturing = false, captureTrigger = 0, errorMessage = null) }
                     sendEffect(CameraEffect.NavigateToDurResult(intent.imageBytes))
                 }
             }
 
             is CameraIntent.OnCaptureError -> {
-                updateState { copy(isCapturing = false, errorMessage = intent.message) }
+                updateState { copy(isCapturing = false, captureTrigger = 0, errorMessage = intent.message) }
             }
 
             CameraIntent.DismissError -> {
@@ -187,7 +211,14 @@ class CameraViewModel : MviViewModel<CameraUiState, CameraIntent, CameraEffect>(
             }
 
             CameraIntent.Close -> {
-                updateState { copy(isCapturing = false, flashEnabled = false, errorMessage = null) }
+                updateState {
+                    copy(
+                        isCapturing = false,
+                        flashEnabled = false,
+                        captureTrigger = 0,
+                        errorMessage = null,
+                    )
+                }
                 sendEffect(CameraEffect.NavigateBack)
             }
         }
@@ -211,7 +242,7 @@ fun CameraScreen(
     ) -> Unit = { _, _, _, _, _ -> },
     modifier: Modifier = Modifier,
 ) {
-    val captureFlashAlpha by animateFloatAsState(
+    val captureFlashAlphaState = animateFloatAsState(
         targetValue = if (state.isCapturing) 0.22f else 0f,
         animationSpec = tween(durationMillis = 150),
         label = "capture_flash_alpha",
@@ -237,16 +268,7 @@ fun CameraScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        colorStops = arrayOf(
-                            0.0f to YakColors.TextPrimary.copy(alpha = 0.88f),
-                            0.25f to YakColors.PillHousingDark.copy(alpha = 0.20f),
-                            0.72f to YakColors.PillHousingDark.copy(alpha = 0.24f),
-                            1.0f to YakColors.TextPrimary.copy(alpha = 0.94f),
-                        ),
-                    ),
-                ),
+                .background(CameraScrimBrush),
         )
 
         // Layer 3: Interactive overlay controls
@@ -294,7 +316,8 @@ fun CameraScreen(
                         color = Color.White,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
-                        maxLines = 1,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -303,6 +326,7 @@ fun CameraScreen(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(CircleShape)
+                        .alpha(if (state.cameraPermissionGranted) 1f else 0.38f)
                         .clickable(
                             enabled = state.cameraPermissionGranted,
                             role = Role.Button,
@@ -321,7 +345,7 @@ fun CameraScreen(
             }
 
             // Center Viewfinder Guide or Permission Fallback
-            Box(
+            BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
@@ -329,6 +353,8 @@ fun CameraScreen(
                 contentAlignment = Alignment.Center,
             ) {
                 if (state.cameraPermissionGranted) {
+                    val availableForFrame = (maxHeight - 64.dp).coerceAtLeast(140.dp)
+                    val frameWidth = minOf(maxWidth * 0.84f, 300.dp, availableForFrame * 0.75f)
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
@@ -339,31 +365,40 @@ fun CameraScreen(
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Medium,
                             textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(bottom = 20.dp),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(bottom = 16.dp),
                         )
                         PharmacyEnvelopeGuideFrame(
                             modifier = Modifier
-                                .widthIn(max = 300.dp)
-                                .fillMaxWidth(0.84f)
+                                .width(frameWidth)
                                 .aspectRatio(3f / 4f),
                         )
                     }
                 } else {
                     CameraPermissionPromptCard(
+                        requiresSettingsRedirect = state.requiresSettingsRedirect,
                         onAllowClick = { onIntent(CameraIntent.RequestCameraPermission) },
                     )
                 }
             }
 
-            // Optional non-blocking error toast above bottom controls
+            // Optional non-blocking error banner (minimum 48dp touch target + polite liveRegion)
             state.errorMessage?.let { errorMsg ->
                 Box(
                     modifier = Modifier
                         .padding(horizontal = 24.dp, vertical = 6.dp)
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(999.dp))
                         .background(YakColors.DangerRed.copy(alpha = 0.92f))
-                        .clickable { onIntent(CameraIntent.DismissError) }
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                        .clickable(
+                            role = Role.Button,
+                            onClickLabel = "오류 알림 닫기",
+                        ) { onIntent(CameraIntent.DismissError) }
+                        .semantics { liveRegion = LiveRegionMode.Polite }
+                        .testTag(YakTestTags.CAMERA_ERROR_BANNER)
+                        .padding(horizontal = 18.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = errorMsg,
@@ -389,6 +424,7 @@ fun CameraScreen(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(RoundedCornerShape(12.dp))
+                        .alpha(if (state.isCapturing) 0.5f else 1f)
                         .background(YakColors.PillHousingDark.copy(alpha = 0.80f))
                         .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
                         .clickable(
@@ -441,14 +477,17 @@ fun CameraScreen(
             }
         }
 
-        // Layer 4: Subtle Capture Flash Feedback
-        if (captureFlashAlpha > 0.01f) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.White.copy(alpha = captureFlashAlpha)),
-            )
-        }
+        // Layer 4: Subtle Capture Flash Feedback (deferred to draw phase)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawBehind {
+                    val alpha = captureFlashAlphaState.value
+                    if (alpha > 0.01f) {
+                        drawRect(color = Color.White.copy(alpha = alpha))
+                    }
+                },
+        )
     }
 }
 
@@ -478,7 +517,7 @@ private fun PharmacyEnvelopeGuideFrame(modifier: Modifier = Modifier) {
                         )
                     }
                 }
-                .padding(20.dp),
+                .padding(16.dp),
         ) {
             Column(
                 modifier = Modifier.fillMaxSize(),
@@ -488,13 +527,13 @@ private fun PharmacyEnvelopeGuideFrame(modifier: Modifier = Modifier) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Box(
                         modifier = Modifier
-                            .width(64.dp)
+                            .fillMaxWidth(0.32f)
                             .height(10.dp)
                             .background(Color.White.copy(alpha = 0.20f), RoundedCornerShape(999.dp)),
                     )
                     Box(
                         modifier = Modifier
-                            .width(112.dp)
+                            .fillMaxWidth(0.56f)
                             .height(8.dp)
                             .background(Color.White.copy(alpha = 0.15f), RoundedCornerShape(999.dp)),
                     )
@@ -529,7 +568,7 @@ private fun PharmacyEnvelopeGuideFrame(modifier: Modifier = Modifier) {
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(36.dp)
                             .drawWithCache {
                                 val dash = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
                                 val stroke = Stroke(width = 1.2.dp.toPx(), pathEffect = dash)
@@ -550,11 +589,13 @@ private fun PharmacyEnvelopeGuideFrame(modifier: Modifier = Modifier) {
 
 @Composable
 private fun CameraPermissionPromptCard(
+    requiresSettingsRedirect: Boolean,
     onAllowClick: () -> Unit,
 ) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
             .clip(RoundedCornerShape(20.dp))
             .background(YakColors.PillHousingDark.copy(alpha = 0.92f))
             .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(20.dp))
@@ -581,7 +622,7 @@ private fun CameraPermissionPromptCard(
             onClick = onAllowClick,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp)
+                .heightIn(min = 48.dp)
                 .testTag(YakTestTags.CAMERA_PERMISSION_BTN),
             shape = RoundedCornerShape(14.dp),
             colors = ButtonDefaults.buttonColors(
@@ -590,9 +631,10 @@ private fun CameraPermissionPromptCard(
             ),
         ) {
             Text(
-                text = "카메라 권한 허용하기",
+                text = if (requiresSettingsRedirect) "설정에서 카메라 권한 켜기" else "카메라 권한 허용하기",
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
             )
         }
     }

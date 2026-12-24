@@ -3,7 +3,9 @@ package zero.friends.pilllight.shared.bridge
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 
@@ -33,8 +35,10 @@ object NoOpCameraPreviewProvider : CameraPreviewProvider {
         onError: (String) -> Unit,
         modifier: Modifier,
     ) {
+        var lastHandledTrigger by remember { mutableIntStateOf(captureTrigger) }
         LaunchedEffect(captureTrigger) {
-            if (captureTrigger > 0) {
+            if (captureTrigger > 0 && captureTrigger != lastHandledTrigger) {
+                lastHandledTrigger = captureTrigger
                 // Fallback for previews/tests/non-camera environments
                 onCaptured(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte()))
             }

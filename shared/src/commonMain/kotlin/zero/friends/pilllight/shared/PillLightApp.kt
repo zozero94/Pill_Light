@@ -7,9 +7,11 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.ImageLoader
@@ -61,6 +63,7 @@ fun PillLightApp(
     onRequestPermissions: (() -> Unit)? = null,
     onOpenAppSettings: ((openNotificationSettings: Boolean) -> Unit)? = null,
     backHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit = { _, _ -> },
+    onDarkSystemBarsChanged: ((useDarkBarsForDarkBackground: Boolean) -> Unit)? = null,
 ) {
     setSingletonImageLoaderFactory { context ->
         ImageLoader.Builder(context)
@@ -72,9 +75,20 @@ fun PillLightApp(
     val onboardingState by onboardingVm.state.collectAsState()
     val currentOnRequestPermissions by rememberUpdatedState(onRequestPermissions)
     val currentOnOpenAppSettings by rememberUpdatedState(onOpenAppSettings)
-    var mainSubRoute by remember { mutableStateOf(MainSubRoute.HOME) }
+    val currentOnDarkSystemBarsChanged by rememberUpdatedState(onDarkSystemBarsChanged)
+
+    var mainSubRouteName by rememberSaveable { mutableStateOf(MainSubRoute.HOME.name) }
+    var scanSessionId by rememberSaveable { mutableIntStateOf(0) }
+    var awaitingCameraPermissionFromCamera by rememberSaveable { mutableStateOf(false) }
+    var cameraPermissionDeniedInCamera by rememberSaveable { mutableStateOf(false) }
+
+    val mainSubRoute = MainSubRoute.entries.firstOrNull { it.name == mainSubRouteName } ?: MainSubRoute.HOME
 
     LaunchedEffect(initialCameraGranted, initialNotificationGranted) {
+        if (initialCameraGranted) {
+            awaitingCameraPermissionFromCamera = false
+            cameraPermissionDeniedInCamera = false
+        }
         onboardingVm.onIntent(
             OnboardingIntent.SyncInitialPermissions(
                 cameraGranted = initialCameraGranted,
@@ -92,6 +106,17 @@ fun PillLightApp(
                     "notification_granted" to initialNotificationGranted,
                 ),
             )
+            if (awaitingCameraPermissionFromCamera) {
+                awaitingCameraPermissionFromCamera = false
+                if (!initialCameraGranted) {
+                    cameraPermissionDeniedInCamera = true
+                    AnalyticsRegistry.current().logEvent(
+                        name = "permission_settings_opened",
+                        params = mapOf("target" to "camera_settings"),
+                    )
+                    currentOnOpenAppSettings?.invoke(false)
+                }
+            }
             onboardingVm.onIntent(
                 OnboardingIntent.OnPermissionsResult(
                     cameraGranted = initialCameraGranted,
@@ -146,6 +171,10 @@ fun PillLightApp(
         }
     }
 
+    LaunchedEffect(currentRoute) {
+        currentOnDarkSystemBarsChanged?.invoke(currentRoute == AppRootRoute.CAMERA)
+    }
+
     // Track screen views, Crashlytics last_screen breadcrumb, and monotonic dwell duration
     DisposableEffect(currentRoute) {
         val tracker = AnalyticsRegistry.current()
@@ -158,10 +187,6 @@ fun PillLightApp(
                 tracker.logScreenDwell(currentRoute.analyticsName, dwellSeconds)
             }
         }
-    }
-
-    backHandler(currentRoute == AppRootRoute.CAMERA || currentRoute == AppRootRoute.DUR_RESULT) {
-        mainSubRoute = MainSubRoute.HOME
     }
 
     MaterialTheme {
@@ -199,7 +224,8 @@ fun PillLightApp(
                             when (eff) {
                                 HomeEffect.NavigateToCamera -> {
                                     AnalyticsRegistry.current().logEvent("home_open_camera")
-                                    mainSubRoute = MainSubRoute.CAMERA
+                                    scanSessionId += 1
+                                    mainSubRouteName = MainSubRoute.CAMERA.name
                                 }
 
                                 is HomeEffect.ShowDoseTakenFeedback -> {
@@ -229,7 +255,9 @@ fun PillLightApp(
                 }
 
                 AppRootRoute.CAMERA -> {
-                    val cameraVm: CameraViewModel = viewModel { appComponent.cameraViewModelFactory() }
+                    val cameraVm: CameraViewModel = viewModel(key = "camera_$scanSessionId") {
+                        appComponent.cameraViewModelFactory()
+                    }
                     val cameraState by cameraVm.state.collectAsState()
                     val cameraProvider = CameraPreviewRegistry.current()
                     val launchGallery = cameraProvider.rememberGalleryLauncher(
@@ -243,8 +271,17 @@ fun PillLightApp(
                         },
                     )
 
-                    LaunchedEffect(initialCameraGranted) {
-                        cameraVm.onIntent(CameraIntent.SyncCameraPermission(initialCameraGranted))
+                    backHandler(route == currentRoute) {
+                        cameraVm.onIntent(CameraIntent.Close)
+                    }
+
+                    LaunchedEffect(initialCameraGranted, cameraPermissionDeniedInCamera) {
+                        cameraVm.onIntent(
+                            CameraIntent.SyncCameraPermission(
+                                granted = initialCameraGranted,
+                                requiresSettingsRedirect = cameraPermissionDeniedInCamera,
+                            ),
+                        )
                     }
 
                     LaunchedEffect(cameraVm) {
@@ -252,12 +289,12 @@ fun PillLightApp(
                             when (eff) {
                                 CameraEffect.NavigateBack -> {
                                     AnalyticsRegistry.current().logEvent("camera_closed")
-                                    mainSubRoute = MainSubRoute.HOME
+                                    mainSubRouteName = MainSubRoute.HOME.name
                                 }
 
                                 is CameraEffect.NavigateToDurResult -> {
                                     AnalyticsRegistry.current().logEvent("camera_capture_success")
-                                    mainSubRoute = MainSubRoute.DUR_RESULT
+                                    mainSubRouteName = MainSubRoute.DUR_RESULT.name
                                 }
 
                                 CameraEffect.LaunchGalleryPicker -> {
@@ -267,7 +304,17 @@ fun PillLightApp(
 
                                 CameraEffect.RequestCameraPermission -> {
                                     AnalyticsRegistry.current().logEvent("camera_permission_requested")
-                                    currentOnRequestPermissions?.invoke()
+                                    val requester = currentOnRequestPermissions
+                                    if (cameraPermissionDeniedInCamera || requester == null) {
+                                        AnalyticsRegistry.current().logEvent(
+                                            name = "permission_settings_opened",
+                                            params = mapOf("target" to "camera_settings"),
+                                        )
+                                        currentOnOpenAppSettings?.invoke(false)
+                                    } else {
+                                        awaitingCameraPermissionFromCamera = true
+                                        requester()
+                                    }
                                 }
                             }
                         }
@@ -300,10 +347,16 @@ fun PillLightApp(
                 }
 
                 AppRootRoute.DUR_RESULT -> {
-                    val durVm: DurResultViewModel = viewModel { appComponent.durResultViewModelFactory() }
+                    val durVm: DurResultViewModel = viewModel(key = "dur_$scanSessionId") {
+                        appComponent.durResultViewModelFactory()
+                    }
                     val durState by durVm.state.collectAsState()
                     var seenSpinningInCurrentEntry by remember(durVm) { mutableStateOf(false) }
                     var loggedResultShown by remember(durVm) { mutableStateOf(false) }
+
+                    backHandler(route == currentRoute) {
+                        mainSubRouteName = MainSubRoute.HOME.name
+                    }
 
                     LaunchedEffect(durVm) {
                         seenSpinningInCurrentEntry = false
@@ -338,7 +391,7 @@ fun PillLightApp(
                                         name = "dur_alarms_registered",
                                         params = mapOf("total_doses" to eff.totalDoses),
                                     )
-                                    mainSubRoute = MainSubRoute.HOME
+                                    mainSubRouteName = MainSubRoute.HOME.name
                                 }
                             }
                         }

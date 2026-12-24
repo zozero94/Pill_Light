@@ -112,6 +112,17 @@ class MainActivity : ComponentActivity() {
                     backHandler = { enabled, onBack ->
                         BackHandler(enabled = enabled, onBack = onBack)
                     },
+                    onDarkSystemBarsChanged = { darkBackground ->
+                        val barStyle = if (darkBackground) {
+                            SystemBarStyle.dark(Color.TRANSPARENT)
+                        } else {
+                            SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                        }
+                        enableEdgeToEdge(
+                            statusBarStyle = barStyle,
+                            navigationBarStyle = barStyle,
+                        )
+                    },
                 )
             }
         }
