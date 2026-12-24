@@ -134,6 +134,32 @@ fun resolveMyBagDragTarget(
     }
 }
 
+internal fun computeDragAutoScrollDeltaPx(
+    cardTopInViewportPx: Float,
+    cardBottomInViewportPx: Float,
+    viewportHeightPx: Float,
+    edgeZonePx: Float,
+    maxStepPx: Float,
+    canScrollBackward: Boolean,
+    canScrollForward: Boolean,
+): Float {
+    if (viewportHeightPx <= 0f || edgeZonePx <= 0f || maxStepPx <= 0f) return 0f
+    val bottomThreshold = viewportHeightPx - edgeZonePx
+    return when {
+        cardBottomInViewportPx > bottomThreshold && canScrollForward -> {
+            val ratio = ((cardBottomInViewportPx - bottomThreshold) / edgeZonePx).coerceIn(0.15f, 1f)
+            ratio * maxStepPx
+        }
+
+        cardTopInViewportPx < edgeZonePx && canScrollBackward -> {
+            val ratio = ((edgeZonePx - cardTopInViewportPx) / edgeZonePx).coerceIn(0.15f, 1f)
+            -ratio * maxStepPx
+        }
+
+        else -> 0f
+    }
+}
+
 data class DragState(
     val draggedCardGroupId: String? = null,
     val hoverMergeTargetId: String? = null,

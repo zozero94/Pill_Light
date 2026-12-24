@@ -310,4 +310,59 @@ class MyBagsViewModelTest {
         vm.onIntent(MyBagsIntent.OpenQuickAdd)
         assertEquals(MyBagsEffect.NavigateToQuickAdd(targetFolderId = folder.id), vm.effect.first())
     }
+
+    @Test
+    fun computeDragAutoScrollDeltaHandlesEdgesCenterAndBoundaries() {
+        // Middle of viewport -> no auto scroll
+        assertEquals(
+            0f,
+            computeDragAutoScrollDeltaPx(
+                cardTopInViewportPx = 200f,
+                cardBottomInViewportPx = 400f,
+                viewportHeightPx = 800f,
+                edgeZonePx = 80f,
+                maxStepPx = 12f,
+                canScrollBackward = true,
+                canScrollForward = true,
+            ),
+        )
+
+        // Bottom edge -> positive downward scroll delta
+        val downDelta = computeDragAutoScrollDeltaPx(
+            cardTopInViewportPx = 650f,
+            cardBottomInViewportPx = 780f,
+            viewportHeightPx = 800f,
+            edgeZonePx = 80f,
+            maxStepPx = 12f,
+            canScrollBackward = true,
+            canScrollForward = true,
+        )
+        assertTrue(downDelta > 0f && downDelta <= 12f)
+
+        // Top edge -> negative upward scroll delta
+        val upDelta = computeDragAutoScrollDeltaPx(
+            cardTopInViewportPx = 20f,
+            cardBottomInViewportPx = 180f,
+            viewportHeightPx = 800f,
+            edgeZonePx = 80f,
+            maxStepPx = 12f,
+            canScrollBackward = true,
+            canScrollForward = true,
+        )
+        assertTrue(upDelta < 0f && upDelta >= -12f)
+
+        // At scroll end -> returns 0f
+        assertEquals(
+            0f,
+            computeDragAutoScrollDeltaPx(
+                cardTopInViewportPx = 650f,
+                cardBottomInViewportPx = 820f,
+                viewportHeightPx = 800f,
+                edgeZonePx = 80f,
+                maxStepPx = 12f,
+                canScrollBackward = true,
+                canScrollForward = false,
+            ),
+        )
+    }
 }

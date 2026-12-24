@@ -18,6 +18,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -58,10 +59,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -77,7 +80,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -96,6 +101,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import kotlinx.coroutines.isActive
 import zero.friends.pilllight.core.designsystem.PillThumbnail
 import zero.friends.pilllight.core.designsystem.YakBottomNavBar
 import zero.friends.pilllight.core.designsystem.YakCheckIcon
@@ -118,15 +124,62 @@ fun MyBagsScreen(
     modifier: Modifier = Modifier,
 ) {
     val scrollState = rememberScrollState()
+    val density = LocalDensity.current
     val cardBoundsMap = remember { mutableMapOf<String, CardVerticalBounds>() }
     var activeDragOffsetY by remember { mutableFloatStateOf(0f) }
     var activeDragStartBounds by remember { mutableStateOf<CardVerticalBounds?>(null) }
+    var activeDragStartScrollValue by remember { mutableIntStateOf(0) }
+    var scrollViewportHeightPx by remember { mutableFloatStateOf(0f) }
+    var cardsColumnTopInScrollPx by remember { mutableFloatStateOf(0f) }
+
+    val currentActiveDragOffsetY by rememberUpdatedState(activeDragOffsetY)
+    val currentStartBounds by rememberUpdatedState(activeDragStartBounds)
+    val currentStartScrollValue by rememberUpdatedState(activeDragStartScrollValue)
+    val currentVisibleCardsForScroll by rememberUpdatedState(state.visibleCards)
     val isAnySheetOpen = state.createFolderSheet.isVisible ||
         state.cardActionSheet.card != null ||
         state.folderManageSheet.folder != null
 
     LaunchedEffect(state.selectedFilter) {
         scrollState.scrollTo(0)
+    }
+
+    LaunchedEffect(state.dragState.draggedCardGroupId) {
+        val draggedId = state.dragState.draggedCardGroupId ?: return@LaunchedEffect
+        val edgeZonePx = with(density) { 80.dp.toPx() }
+        val maxStepPx = with(density) { 12.dp.toPx() }
+        while (isActive) {
+            withFrameNanos { }
+            val startBounds = currentStartBounds ?: continue
+            val effectiveDelta = currentActiveDragOffsetY + (scrollState.value - currentStartScrollValue)
+            val cardTopInViewport = cardsColumnTopInScrollPx + startBounds.topPx + effectiveDelta - scrollState.value
+            val cardBottomInViewport = cardTopInViewport + startBounds.heightPx
+            val scrollDelta = computeDragAutoScrollDeltaPx(
+                cardTopInViewportPx = cardTopInViewport,
+                cardBottomInViewportPx = cardBottomInViewport,
+                viewportHeightPx = scrollViewportHeightPx,
+                edgeZonePx = edgeZonePx,
+                maxStepPx = maxStepPx,
+                canScrollBackward = scrollState.canScrollBackward,
+                canScrollForward = scrollState.canScrollForward,
+            )
+            if (scrollDelta != 0f) {
+                val consumed = scrollState.scrollBy(scrollDelta)
+                if (consumed != 0f) {
+                    val updatedDelta = currentActiveDragOffsetY + (scrollState.value - currentStartScrollValue)
+                    val orderedBounds = currentVisibleCardsForScroll.mapNotNull {
+                        cardBoundsMap[it.cardGroupId]
+                    }
+                    val target = resolveMyBagDragTarget(
+                        draggedCardGroupId = draggedId,
+                        dragTopPx = startBounds.topPx + updatedDelta,
+                        dragBottomPx = startBounds.bottomPx + updatedDelta,
+                        orderedBounds = orderedBounds,
+                    )
+                    onIntent(MyBagsIntent.UpdateDragTarget(target))
+                }
+            }
+        }
     }
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -176,6 +229,11 @@ fun MyBagsScreen(
                     }
                 },
             ) { topBarPadding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .onSizeChanged { scrollViewportHeightPx = it.height.toFloat() },
+                ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -301,7 +359,11 @@ fun MyBagsScreen(
                     val currentIsCompletedTab by rememberUpdatedState(state.isCompletedTab)
 
                     Column(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onGloballyPositioned { coords ->
+                                cardsColumnTopInScrollPx = coords.positionInParent().y
+                            },
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
                         var nonDraggedIndex = 0
@@ -373,7 +435,11 @@ fun MyBagsScreen(
                                         )
                                     }
                                     .graphicsLayer {
-                                        translationY = if (isDragged) activeDragOffsetY else 0f
+                                        translationY = if (isDragged) {
+                                            activeDragOffsetY + (scrollState.value - activeDragStartScrollValue)
+                                        } else {
+                                            0f
+                                        }
                                         translationX = if (isMergeBlocked) shakeOffsetX else 0f
                                         scaleX = dragScale
                                         scaleY = dragScale
@@ -391,21 +457,26 @@ fun MyBagsScreen(
                                             onDragStart = {
                                                 activeDragOffsetY = 0f
                                                 activeDragStartBounds = cardBoundsMap[card.cardGroupId]
+                                                activeDragStartScrollValue = scrollState.value
                                                 onIntent(MyBagsIntent.StartDrag(card.cardGroupId))
                                             },
                                             onDragEnd = {
                                                 activeDragOffsetY = 0f
                                                 activeDragStartBounds = null
+                                                activeDragStartScrollValue = 0
                                                 onIntent(MyBagsIntent.EndDragAndCommit)
                                             },
                                             onDragCancel = {
                                                 activeDragOffsetY = 0f
                                                 activeDragStartBounds = null
+                                                activeDragStartScrollValue = 0
                                                 onIntent(MyBagsIntent.CancelDrag)
                                             },
                                             onDrag = { change, dragAmount ->
                                                 change.consume()
                                                 activeDragOffsetY += dragAmount.y
+                                                val effectiveDelta = activeDragOffsetY +
+                                                    (scrollState.value - activeDragStartScrollValue)
                                                 val orderedBounds = currentVisibleCards.mapNotNull {
                                                     cardBoundsMap[it.cardGroupId]
                                                 }
@@ -414,8 +485,8 @@ fun MyBagsScreen(
                                                     ?: return@detectDragGesturesAfterLongPress
                                                 val target = resolveMyBagDragTarget(
                                                     draggedCardGroupId = card.cardGroupId,
-                                                    dragTopPx = selfBounds.topPx + activeDragOffsetY,
-                                                    dragBottomPx = selfBounds.bottomPx + activeDragOffsetY,
+                                                    dragTopPx = selfBounds.topPx + effectiveDelta,
+                                                    dragBottomPx = selfBounds.bottomPx + effectiveDelta,
                                                     orderedBounds = orderedBounds,
                                                 )
                                                 onIntent(MyBagsIntent.UpdateDragTarget(target))
@@ -437,6 +508,7 @@ fun MyBagsScreen(
                 }
 
                 Spacer(Modifier.height(16.dp))
+                }
                 }
             }
 
