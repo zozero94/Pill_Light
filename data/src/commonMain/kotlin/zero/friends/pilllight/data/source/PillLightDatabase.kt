@@ -10,6 +10,7 @@ import kotlinx.coroutines.IO
 import zero.friends.pilllight.data.source.dao.MedicationDao
 import zero.friends.pilllight.data.source.entity.ActiveMedicationEntity
 import zero.friends.pilllight.data.source.entity.AppMetaEntity
+import zero.friends.pilllight.data.source.entity.BagFolderEntity
 import zero.friends.pilllight.data.source.entity.DoseScheduleEntity
 
 @Database(
@@ -17,8 +18,9 @@ import zero.friends.pilllight.data.source.entity.DoseScheduleEntity
         ActiveMedicationEntity::class,
         DoseScheduleEntity::class,
         AppMetaEntity::class,
+        BagFolderEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = true,
 )
 @ConstructedBy(PillLightDatabaseConstructor::class)

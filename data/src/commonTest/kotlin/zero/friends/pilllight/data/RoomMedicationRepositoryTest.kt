@@ -12,6 +12,7 @@ import zero.friends.pilllight.core.model.DrugSummary
 import zero.friends.pilllight.data.source.dao.MedicationDao
 import zero.friends.pilllight.data.source.entity.ActiveMedicationEntity
 import zero.friends.pilllight.data.source.entity.AppMetaEntity
+import zero.friends.pilllight.data.source.entity.BagFolderEntity
 import zero.friends.pilllight.data.source.entity.DoseScheduleEntity
 import zero.friends.pilllight.data.source.entity.toEntity
 import kotlin.test.Test
@@ -149,6 +150,48 @@ class RoomMedicationRepositoryTest {
 
         override suspend fun upsertMeta(meta: AppMetaEntity) {
             this.meta.value = meta
+        }
+
+        private val folders = MutableStateFlow<Map<String, BagFolderEntity>>(emptyMap())
+
+        override fun observeFolders(): Flow<List<BagFolderEntity>> =
+            folders.map { it.values.sortedWith(compareBy({ f -> f.sortOrder }, { f -> f.createdAtEpochMinute })) }
+
+        override suspend fun getFolders(): List<BagFolderEntity> =
+            folders.value.values.sortedWith(compareBy({ it.sortOrder }, { it.createdAtEpochMinute }))
+
+        override suspend fun upsertFolder(folder: BagFolderEntity) {
+            folders.update { it + (folder.id to folder) }
+        }
+
+        override suspend fun renameFolder(folderId: String, newName: String) {
+            folders.update { current ->
+                val target = current[folderId] ?: return@update current
+                current + (folderId to target.copy(name = newName))
+            }
+        }
+
+        override suspend fun deleteFolderById(folderId: String) {
+            folders.update { it - folderId }
+        }
+
+        override suspend fun clearFolderId(folderId: String) {
+            items.update { current ->
+                current.mapValues { (_, v) -> if (v.folderId == folderId) v.copy(folderId = null) else v }
+            }
+        }
+
+        override suspend fun clearOriginalFolderId(folderId: String) {
+            items.update { current ->
+                current.mapValues { (_, v) -> if (v.originalFolderId == folderId) v.copy(originalFolderId = null) else v }
+            }
+        }
+
+        override suspend fun deletePendingSchedulesForPrescriptions(prescriptionIds: List<String>) {
+            val rxSet = prescriptionIds.toSet()
+            schedules.update { current ->
+                current.filterValues { !(it.prescriptionId in rxSet && it.status == DoseScheduleStatus.PENDING.name) }
+            }
         }
     }
 
@@ -388,5 +431,70 @@ class RoomMedicationRepositoryTest {
         val older = repo.loadOlderTimelinePage(beforeEpochMinute = initial.slots.first().scheduledEpochMinute, limit = 20)
         assertEquals(5, older.slots.size)
         assertFalse(older.hasMoreOlder)
+    }
+
+    @Test
+    fun folderCreateDeleteAndCrossFolderMergeWithAutoGraduationWorkCorrectly() = runTest {
+        val repo = RoomMedicationRepository(FakeMedicationDao())
+        val cold = DrugSummary("1", "코대원정", "C1", "아세트아미노펜", "감기", "완화")
+        val omega = DrugSummary("2", "오메가3", "C2", "오메가3", "영양제", "혈행 개선")
+
+        val morning = 24 * 60L + 8 * 60L
+        val nextMorning = 48 * 60L + 8 * 60L
+        repo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = "rx-cold-0",
+                    prescriptionId = "rx-cold",
+                    drug = cold,
+                    remainingDoses = 1,
+                    totalDoses = 1,
+                    dailyCount = 3,
+                    nextAlarmEpochMinute = morning,
+                    bagTitle = "내과 감기약",
+                ),
+            ),
+            alarmEpochMinutes = listOf(morning),
+        )
+        repo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = "rx-omega-0",
+                    prescriptionId = "rx-omega",
+                    drug = omega,
+                    remainingDoses = 2,
+                    totalDoses = 2,
+                    dailyCount = 1,
+                    nextAlarmEpochMinute = morning + 30L,
+                    bagTitle = "매일 아침 영양제",
+                ),
+            ),
+            alarmEpochMinutes = listOf(morning + 30L, nextMorning + 30L),
+        )
+
+        val fCold = repo.createFolder("처방약", listOf("rx-cold"), nowEpochMinute = 100L)
+        val fSupp = repo.createFolder("영양제", listOf("rx-omega"), nowEpochMinute = 101L)
+
+        // Merge rx-omega (영양제) onto rx-cold (처방약) -> merged card adopts target folder (처방약)
+        repo.mergeCardGroups(sourceGroupId = "rx-omega", targetGroupId = "rx-cold")
+        val merged = repo.getActiveMedications()
+        assertEquals(fCold.id, merged.first { it.prescriptionId == "rx-omega" }.folderId)
+        assertEquals(fSupp.id, merged.first { it.prescriptionId == "rx-omega" }.originalFolderId)
+        assertEquals("rx-cold", merged.first { it.prescriptionId == "rx-omega" }.cardGroupId)
+
+        // Taking the unified morning slot finishes rx-cold (0 remaining) -> rx-omega auto-returns to 영양제!
+        repo.takeTimelineSlot(scheduledEpochMinute = morning, takenAtEpochMinute = morning)
+        val afterGrad = repo.getActiveMedications()
+        val coldAfter = afterGrad.first { it.prescriptionId == "rx-cold" }
+        val omegaAfter = afterGrad.first { it.prescriptionId == "rx-omega" }
+        assertTrue(coldAfter.isCompleted)
+        assertFalse(omegaAfter.isCompleted)
+        assertEquals("", omegaAfter.cardGroupId)
+        assertEquals(fSupp.id, omegaAfter.folderId)
+
+        // Deleting 영양제 folder keeps rx-omega safe in 전체 (folderId == null)
+        repo.deleteFolder(fSupp.id)
+        val afterDelete = repo.getActiveMedications().first { it.prescriptionId == "rx-omega" }
+        assertEquals(null, afterDelete.folderId)
     }
 }

@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import zero.friends.pilllight.core.model.ActiveMedication
+import zero.friends.pilllight.core.model.BagFolder
 import zero.friends.pilllight.core.model.DoseAlarmPlan
 import zero.friends.pilllight.core.model.DoseScheduleRecord
 import zero.friends.pilllight.core.model.DoseScheduleStatus
@@ -32,6 +33,7 @@ class FakeClockProvider(
 class FakeAlarmScheduler : AlarmScheduler {
     val scheduledPlans = mutableListOf<Pair<String, DoseAlarmPlan>>()
     val rescheduledAlarms = mutableListOf<Pair<String, Long>>()
+    val syncedUnifiedSlots = mutableListOf<List<Long>>()
 
     override suspend fun schedulePlan(prescriptionId: String, plan: DoseAlarmPlan) {
         scheduledPlans += prescriptionId to plan
@@ -39,6 +41,10 @@ class FakeAlarmScheduler : AlarmScheduler {
 
     override suspend fun rescheduleNextAlarm(prescriptionId: String, newEpochMinute: Long) {
         rescheduledAlarms += prescriptionId to newEpochMinute
+    }
+
+    override suspend fun syncUnifiedSlotAlarms(slotEpochMinutes: List<Long>) {
+        syncedUnifiedSlots += slotEpochMinutes.distinct().sorted()
     }
 }
 
@@ -54,18 +60,212 @@ class FakeMedicationRepository(
     initial: List<ActiveMedication> = emptyList(),
     streak: Int = 3,
     initialSchedules: List<DoseScheduleRecord> = emptyList(),
+    initialFolders: List<BagFolder> = emptyList(),
 ) : MedicationRepository {
     private val flow = MutableStateFlow(initial.sortedBy { it.nextAlarmEpochMinute })
     private val schedulesFlow = MutableStateFlow(
         if (initialSchedules.isNotEmpty()) initialSchedules else synthesizeSchedules(initial),
     )
+    private val foldersFlow = MutableStateFlow(initialFolders.sortedBy { it.sortOrder })
     private val timelineVersionFlow = MutableStateFlow(0L)
     private val streakFlow = MutableStateFlow(streak)
+    private var folderSeq = 0
 
     override fun observeActiveMedications(): Flow<List<ActiveMedication>> = flow.asStateFlow()
     override fun observeTimelineChanges(): Flow<Long> = timelineVersionFlow.asStateFlow()
     override fun observeStreakDays(): Flow<Int> = streakFlow.asStateFlow()
+    override fun observeFolders(): Flow<List<BagFolder>> = foldersFlow.asStateFlow()
+    override suspend fun getFolders(): List<BagFolder> = foldersFlow.value
     override suspend fun getActiveMedications(): List<ActiveMedication> = flow.value
+
+    override suspend fun registerPrnMedication(medication: ActiveMedication) {
+        val normalized = medication.copy(
+            prescriptionId = medication.effectivePrescriptionId,
+            alarmEnabled = false,
+            remainingDoses = 0,
+            totalDoses = 0,
+            dailyCount = 0,
+            completedAtEpochMinute = null,
+        )
+        flow.update { existing ->
+            val byId = LinkedHashMap<String, ActiveMedication>(existing.size + 1)
+            existing.forEach { byId[it.id] = it }
+            byId[normalized.id] = normalized
+            byId.values.sortedBy { it.nextAlarmEpochMinute }
+        }
+    }
+
+    override suspend fun recordPrnDoseTaken(prescriptionId: String, takenAtEpochMinute: Long) {
+        flow.update { list ->
+            list.map { med ->
+                if (med.effectivePrescriptionId == prescriptionId) {
+                    med.copy(lastTakenAtEpochMinute = takenAtEpochMinute)
+                } else {
+                    med
+                }
+            }
+        }
+    }
+
+    override suspend fun createFolder(
+        name: String,
+        assignCardGroupIds: List<String>,
+        nowEpochMinute: Long,
+    ): BagFolder {
+        val trimmed = name.trim().take(8).ifBlank { "새 폴더" }
+        val nextOrder = (foldersFlow.value.maxOfOrNull { it.sortOrder } ?: -1) + 1
+        val folder = BagFolder(
+            id = "folder-${++folderSeq}-$nowEpochMinute",
+            name = trimmed,
+            sortOrder = nextOrder,
+            createdAtEpochMinute = nowEpochMinute,
+        )
+        foldersFlow.update { (it + folder).sortedBy { f -> f.sortOrder } }
+        if (assignCardGroupIds.isNotEmpty()) {
+            val groupSet = assignCardGroupIds.toSet()
+            flow.update { list ->
+                val byGroup = list.filter { !it.isCompleted }.groupBy { it.effectiveCardGroupId }
+                list.map { med ->
+                    if (!med.isCompleted && med.effectiveCardGroupId in groupSet) {
+                        val isStandalone = byGroup[med.effectiveCardGroupId]
+                            .orEmpty()
+                            .map { it.effectivePrescriptionId }
+                            .distinct().size == 1
+                        med.copy(
+                            folderId = folder.id,
+                            originalFolderId = if (isStandalone) null else med.originalFolderId,
+                        )
+                    } else {
+                        med
+                    }
+                }
+            }
+        }
+        return folder
+    }
+
+    override suspend fun renameFolder(folderId: String, newName: String) {
+        val trimmed = newName.trim().take(8)
+        if (trimmed.isBlank()) return
+        foldersFlow.update { list -> list.map { if (it.id == folderId) it.copy(name = trimmed) else it } }
+    }
+
+    override suspend fun deleteFolder(folderId: String) {
+        foldersFlow.update { list -> list.filterNot { it.id == folderId } }
+        flow.update { list ->
+            list.map { med ->
+                med.copy(
+                    folderId = if (med.folderId == folderId) null else med.folderId,
+                    originalFolderId = if (med.originalFolderId == folderId) null else med.originalFolderId,
+                )
+            }
+        }
+    }
+
+    override suspend fun assignCardGroupFolder(cardGroupId: String, folderId: String?) {
+        flow.update { list ->
+            val groupMeds = list.filter { !it.isCompleted && it.effectiveCardGroupId == cardGroupId }
+            val isStandalone = groupMeds.map { it.effectivePrescriptionId }.distinct().size == 1
+            list.map { med ->
+                if (!med.isCompleted && med.effectiveCardGroupId == cardGroupId) {
+                    med.copy(
+                        folderId = folderId,
+                        originalFolderId = if (isStandalone) null else med.originalFolderId,
+                    )
+                } else {
+                    med
+                }
+            }
+        }
+    }
+
+    override suspend fun mergeCardGroups(sourceGroupId: String, targetGroupId: String) {
+        if (sourceGroupId == targetGroupId) return
+        val allActive = flow.value.filter { !it.isCompleted }
+        val sourceMeds = allActive.filter { it.effectiveCardGroupId == sourceGroupId }
+        val targetMeds = allActive.filter { it.effectiveCardGroupId == targetGroupId }
+        if (sourceMeds.isEmpty() || targetMeds.isEmpty()) return
+
+        val mergedGroupId = targetMeds.first().effectiveCardGroupId
+        val targetFolderId = targetMeds.first().folderId
+        val targetSortOrder = targetMeds.minOf { it.sortOrder }
+        val sourceStandalone = sourceMeds.map { it.effectivePrescriptionId }.distinct().size == 1
+        val targetStandalone = targetMeds.map { it.effectivePrescriptionId }.distinct().size == 1
+
+        flow.update { list ->
+            list.map { med ->
+                when {
+                    !med.isCompleted && med.effectiveCardGroupId == sourceGroupId -> med.copy(
+                        cardGroupId = mergedGroupId,
+                        folderId = targetFolderId,
+                        originalFolderId = if (sourceStandalone) med.folderId else med.originalFolderId,
+                        sortOrder = targetSortOrder,
+                    )
+
+                    !med.isCompleted && med.effectiveCardGroupId == targetGroupId -> med.copy(
+                        cardGroupId = mergedGroupId,
+                        folderId = targetFolderId,
+                        originalFolderId = if (targetStandalone) med.folderId else med.originalFolderId,
+                        sortOrder = targetSortOrder,
+                    )
+
+                    else -> med
+                }
+            }
+        }
+        timelineVersionFlow.update { it + 1 }
+    }
+
+    override suspend fun unmergeCardGroup(cardGroupId: String) {
+        val validFolderIds = foldersFlow.value.map { it.id }.toSet()
+        flow.update { list ->
+            list.map { med ->
+                if (!med.isCompleted && med.effectiveCardGroupId == cardGroupId) {
+                    med.copy(
+                        cardGroupId = "",
+                        folderId = med.originalFolderId?.takeIf { it in validFolderIds },
+                        originalFolderId = null,
+                    )
+                } else {
+                    med
+                }
+            }
+        }
+    }
+
+    override suspend fun reorderCardGroups(orderedCardGroupIds: List<String>) {
+        val orderMap = orderedCardGroupIds.withIndex().associate { (idx, id) -> id to idx }
+        flow.update { list ->
+            list.map { med ->
+                val newOrder = orderMap[med.effectiveCardGroupId]
+                if (!med.isCompleted && newOrder != null) med.copy(sortOrder = newOrder) else med
+            }
+        }
+    }
+
+    override suspend fun completeCardGroup(cardGroupId: String, completedAtEpochMinute: Long) {
+        val rxIds = flow.value
+            .filter { !it.isCompleted && it.effectiveCardGroupId == cardGroupId }
+            .map { it.effectivePrescriptionId }
+            .toSet()
+        schedulesFlow.update { rows ->
+            rows.filterNot { it.prescriptionId in rxIds && it.status == DoseScheduleStatus.PENDING }
+        }
+        flow.update { list ->
+            list.map { med ->
+                if (!med.isCompleted && med.effectiveCardGroupId == cardGroupId) {
+                    med.copy(
+                        remainingDoses = 0,
+                        cardGroupId = "",
+                        completedAtEpochMinute = completedAtEpochMinute,
+                    )
+                } else {
+                    med
+                }
+            }
+        }
+        timelineVersionFlow.update { it + 1 }
+    }
 
     override suspend fun addMedications(medications: List<ActiveMedication>) {
         if (medications.isEmpty()) return
@@ -241,19 +441,54 @@ class FakeMedicationRepository(
             nextMinuteByRx[rxId] = nextAlarmMinute
         }
 
+        val validFolderIds = foldersFlow.value.map { it.id }.toSet()
+        val oldCompletedGroups = mutableSetOf<String>()
         schedulesFlow.value = updatedSchedules
         flow.update { list ->
-            list.map { med ->
+            val firstPass = list.map { med ->
                 val rxId = med.effectivePrescriptionId
                 if (rxId in affectedRxIds) {
+                    val rem = remainingCountByRx[rxId] ?: 0
+                    val justCompleted = rem == 0 && med.alarmEnabled
+                    if (justCompleted && med.cardGroupId.isNotBlank()) {
+                        oldCompletedGroups += med.cardGroupId
+                    }
                     med.copy(
-                        remainingDoses = remainingCountByRx[rxId] ?: 0,
+                        remainingDoses = rem,
                         nextAlarmEpochMinute = nextMinuteByRx[rxId] ?: med.nextAlarmEpochMinute,
+                        lastTakenAtEpochMinute = takenAtEpochMinute,
+                        completedAtEpochMinute = if (justCompleted) {
+                            med.completedAtEpochMinute ?: takenAtEpochMinute
+                        } else {
+                            med.completedAtEpochMinute
+                        },
+                        cardGroupId = if (justCompleted) "" else med.cardGroupId,
                     )
                 } else {
                     med
                 }
-            }.sortedBy { it.nextAlarmEpochMinute }
+            }
+            if (oldCompletedGroups.isEmpty()) {
+                firstPass.sortedBy { it.nextAlarmEpochMinute }
+            } else {
+                val graduateGroups = oldCompletedGroups.filter { grp ->
+                    firstPass
+                        .filter { !it.isCompleted && it.cardGroupId == grp }
+                        .map { it.effectivePrescriptionId }
+                        .distinct().size == 1
+                }.toSet()
+                firstPass.map { med ->
+                    if (!med.isCompleted && med.cardGroupId in graduateGroups) {
+                        med.copy(
+                            cardGroupId = "",
+                            folderId = med.originalFolderId?.takeIf { it in validFolderIds },
+                            originalFolderId = null,
+                        )
+                    } else {
+                        med
+                    }
+                }.sortedBy { it.nextAlarmEpochMinute }
+            }
         }
         timelineVersionFlow.update { it + 1 }
         return TakeDoseOutcome(

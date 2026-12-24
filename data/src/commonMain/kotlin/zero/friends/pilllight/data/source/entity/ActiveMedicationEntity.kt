@@ -11,6 +11,8 @@ import zero.friends.pilllight.core.model.DrugSummary
     indices = [
         Index(value = ["nextAlarmEpochMinute"]),
         Index(value = ["prescriptionId"]),
+        Index(value = ["cardGroupId"]),
+        Index(value = ["folderId"]),
     ],
 )
 data class ActiveMedicationEntity(
@@ -33,6 +35,14 @@ data class ActiveMedicationEntity(
     val syncedAtEpochMinute: Long = 0L,
     val prescriptionId: String = "",
     val mealRelation: String = "식후 30분",
+    val bagTitle: String = "",
+    val cardGroupId: String = "",
+    val folderId: String? = null,
+    val originalFolderId: String? = null,
+    val sortOrder: Int = 0,
+    val alarmEnabled: Boolean = true,
+    val lastTakenAtEpochMinute: Long? = null,
+    val completedAtEpochMinute: Long? = null,
 ) {
     fun toDomain(): ActiveMedication = ActiveMedication(
         id = id,
@@ -55,6 +65,14 @@ data class ActiveMedicationEntity(
         syncedAtEpochMinute = syncedAtEpochMinute,
         prescriptionId = prescriptionId,
         mealRelation = mealRelation,
+        bagTitle = bagTitle,
+        cardGroupId = cardGroupId,
+        folderId = folderId,
+        originalFolderId = originalFolderId,
+        sortOrder = sortOrder,
+        alarmEnabled = alarmEnabled,
+        lastTakenAtEpochMinute = lastTakenAtEpochMinute,
+        completedAtEpochMinute = completedAtEpochMinute,
     )
 }
 
@@ -77,4 +95,12 @@ fun ActiveMedication.toEntity(): ActiveMedicationEntity = ActiveMedicationEntity
     syncedAtEpochMinute = syncedAtEpochMinute,
     prescriptionId = effectivePrescriptionId,
     mealRelation = mealRelation,
+    bagTitle = bagTitle,
+    cardGroupId = cardGroupId,
+    folderId = folderId,
+    originalFolderId = originalFolderId,
+    sortOrder = sortOrder,
+    alarmEnabled = alarmEnabled,
+    lastTakenAtEpochMinute = lastTakenAtEpochMinute,
+    completedAtEpochMinute = completedAtEpochMinute,
 )

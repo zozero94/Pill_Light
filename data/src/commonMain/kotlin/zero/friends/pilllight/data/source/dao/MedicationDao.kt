@@ -11,6 +11,7 @@ import zero.friends.pilllight.core.model.DoseScheduleStatus
 import zero.friends.pilllight.core.model.TakeDoseOutcome
 import zero.friends.pilllight.data.source.entity.ActiveMedicationEntity
 import zero.friends.pilllight.data.source.entity.AppMetaEntity
+import zero.friends.pilllight.data.source.entity.BagFolderEntity
 import zero.friends.pilllight.data.source.entity.DoseScheduleEntity
 import zero.friends.pilllight.domain.usecase.DoseScheduleCalculator
 
@@ -161,9 +162,17 @@ interface MedicationDao {
 
             val exactRemainingCount = remainingPending.size
             for (med in medsByRx[rxId].orEmpty()) {
+                val justCompleted = exactRemainingCount == 0 && med.alarmEnabled
                 updatedMedications += med.copy(
                     remainingDoses = exactRemainingCount,
                     nextAlarmEpochMinute = nextAlarmMinute,
+                    lastTakenAtEpochMinute = takenAtEpochMinute,
+                    completedAtEpochMinute = if (justCompleted) {
+                        med.completedAtEpochMinute ?: takenAtEpochMinute
+                    } else {
+                        med.completedAtEpochMinute
+                    },
+                    cardGroupId = if (justCompleted) "" else med.cardGroupId,
                 )
             }
         }
@@ -175,10 +184,75 @@ interface MedicationDao {
             updateMedications(updatedMedications)
         }
 
+        // Auto-graduate surviving single prescription in a merged card back to its originalFolderId
+        val completedOldGroups = medsByRx.values
+            .flatten()
+            .filter { med ->
+                val updated = updatedMedications.firstOrNull { it.id == med.id }
+                updated?.completedAtEpochMinute != null && med.cardGroupId.isNotBlank()
+            }
+            .map { it.cardGroupId }
+            .distinct()
+
+        if (completedOldGroups.isNotEmpty()) {
+            val validFolderIds = getFolders().map { it.id }.toSet()
+            val allMeds = getAll()
+            val autoRestored = mutableListOf<ActiveMedicationEntity>()
+            for (groupId in completedOldGroups) {
+                val survivingActive = allMeds.filter { med ->
+                    med.cardGroupId == groupId && !med.toDomain().isCompleted
+                }
+                val distinctSurvivingRx = survivingActive.map { it.prescriptionId.ifBlank { it.id } }.distinct()
+                if (distinctSurvivingRx.size == 1) {
+                    for (med in survivingActive) {
+                        autoRestored += med.copy(
+                            cardGroupId = "",
+                            folderId = med.originalFolderId?.takeIf { it in validFolderIds },
+                            originalFolderId = null,
+                        )
+                    }
+                }
+            }
+            if (autoRestored.isNotEmpty()) {
+                updateMedications(autoRestored)
+            }
+        }
+
         return TakeDoseOutcome(
             shiftedAlarms = shiftedAlarms,
             takenScheduleCount = pendingAtSlot.size,
         )
+    }
+
+    @Query("SELECT * FROM bag_folder ORDER BY sortOrder ASC, createdAtEpochMinute ASC")
+    fun observeFolders(): Flow<List<BagFolderEntity>>
+
+    @Query("SELECT * FROM bag_folder ORDER BY sortOrder ASC, createdAtEpochMinute ASC")
+    suspend fun getFolders(): List<BagFolderEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertFolder(folder: BagFolderEntity)
+
+    @Query("UPDATE bag_folder SET name = :newName WHERE id = :folderId")
+    suspend fun renameFolder(folderId: String, newName: String)
+
+    @Query("DELETE FROM bag_folder WHERE id = :folderId")
+    suspend fun deleteFolderById(folderId: String)
+
+    @Query("UPDATE active_medication SET folderId = NULL WHERE folderId = :folderId")
+    suspend fun clearFolderId(folderId: String)
+
+    @Query("UPDATE active_medication SET originalFolderId = NULL WHERE originalFolderId = :folderId")
+    suspend fun clearOriginalFolderId(folderId: String)
+
+    @Query("DELETE FROM dose_schedule WHERE prescriptionId IN (:prescriptionIds) AND status = 'PENDING'")
+    suspend fun deletePendingSchedulesForPrescriptions(prescriptionIds: List<String>)
+
+    @Transaction
+    suspend fun deleteFolderSafe(folderId: String) {
+        deleteFolderById(folderId)
+        clearFolderId(folderId)
+        clearOriginalFolderId(folderId)
     }
 
     @Query("SELECT streakDays FROM app_meta WHERE `key` = 'singleton' LIMIT 1")

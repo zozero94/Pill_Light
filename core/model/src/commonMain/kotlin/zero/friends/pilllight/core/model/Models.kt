@@ -106,6 +106,14 @@ data class DoseAlarmPlan(
 )
 
 @Serializable
+data class BagFolder(
+    val id: String,
+    val name: String,
+    val sortOrder: Int = 0,
+    val createdAtEpochMinute: Long = 0L,
+)
+
+@Serializable
 data class ActiveMedication(
     val id: String,
     val drug: DrugSummary,
@@ -116,9 +124,21 @@ data class ActiveMedication(
     val syncedAtEpochMinute: Long = 0L,
     val prescriptionId: String = "",
     val mealRelation: String = "식후 30분",
+    val bagTitle: String = "",
+    val cardGroupId: String = "",
+    val folderId: String? = null,
+    val originalFolderId: String? = null,
+    val sortOrder: Int = 0,
+    val alarmEnabled: Boolean = true,
+    val lastTakenAtEpochMinute: Long? = null,
+    val completedAtEpochMinute: Long? = null,
 ) {
     val effectivePrescriptionId: String
         get() = prescriptionId.ifBlank { id }
+    val effectiveCardGroupId: String
+        get() = cardGroupId.ifBlank { effectivePrescriptionId }
+    val isCompleted: Boolean
+        get() = completedAtEpochMinute != null || (alarmEnabled && totalDoses > 0 && remainingDoses <= 0)
 }
 
 @Serializable

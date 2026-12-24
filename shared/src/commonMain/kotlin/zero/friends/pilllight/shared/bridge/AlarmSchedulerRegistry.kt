@@ -25,5 +25,8 @@ object AlarmSchedulerRegistry {
 
         override suspend fun rescheduleNextAlarm(prescriptionId: String, newEpochMinute: Long) =
             current().rescheduleNextAlarm(prescriptionId, newEpochMinute)
+
+        override suspend fun syncUnifiedSlotAlarms(slotEpochMinutes: List<Long>) =
+            current().syncUnifiedSlotAlarms(slotEpochMinutes)
     }
 }
