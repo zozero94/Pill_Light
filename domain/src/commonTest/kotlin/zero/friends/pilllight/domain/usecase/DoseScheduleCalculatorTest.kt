@@ -11,6 +11,75 @@ import kotlin.test.assertTrue
 class DoseScheduleCalculatorTest {
 
     @Test
+    fun morningProximityRecommendsImmediateWithMorningTooltip() {
+        val rec = DoseScheduleCalculator.recommendFirstDose(hour = 8, minute = 15)
+        assertEquals(FirstDoseSlot.IMMEDIATE_CURRENT_MEAL, rec.recommendedSlot)
+        assertTrue(rec.showProximityTooltip)
+        assertNotNull(rec.tooltipMessage)
+        assertTrue(rec.tooltipMessage!!.contains("오전 8:15"))
+        assertTrue(rec.tooltipMessage!!.contains("아침시간"))
+        assertEquals("오늘 아침", rec.options.first().subtitle)
+    }
+
+    @Test
+    fun timeBandBoundariesMatchExpectedSlotsAndTooltips() {
+        val midnight = DoseScheduleCalculator.recommendFirstDose(hour = 0, minute = 0)
+        assertEquals(FirstDoseSlot.TOMORROW_MORNING, midnight.recommendedSlot)
+        assertTrue(midnight.showProximityTooltip)
+        assertTrue(midnight.tooltipMessage!!.contains("오전 12:00"))
+        assertTrue(midnight.tooltipMessage!!.contains("내일 아침"))
+
+        val beforeMorning = DoseScheduleCalculator.recommendFirstDose(hour = 4, minute = 59)
+        assertEquals(FirstDoseSlot.TOMORROW_MORNING, beforeMorning.recommendedSlot)
+        assertTrue(beforeMorning.showProximityTooltip)
+
+        val morningStart = DoseScheduleCalculator.recommendFirstDose(hour = 5, minute = 0)
+        assertEquals(FirstDoseSlot.IMMEDIATE_CURRENT_MEAL, morningStart.recommendedSlot)
+        assertTrue(morningStart.showProximityTooltip)
+        assertTrue(morningStart.tooltipMessage!!.contains("아침시간"))
+
+        val morningEnd = DoseScheduleCalculator.recommendFirstDose(hour = 10, minute = 59)
+        assertEquals(FirstDoseSlot.IMMEDIATE_CURRENT_MEAL, morningEnd.recommendedSlot)
+        assertTrue(morningEnd.showProximityTooltip)
+        assertTrue(morningEnd.tooltipMessage!!.contains("아침시간"))
+
+        val lunchStart = DoseScheduleCalculator.recommendFirstDose(hour = 11, minute = 0)
+        assertEquals(FirstDoseSlot.IMMEDIATE_CURRENT_MEAL, lunchStart.recommendedSlot)
+        assertTrue(lunchStart.showProximityTooltip)
+        assertTrue(lunchStart.tooltipMessage!!.contains("점심시간"))
+
+        val lunchEnd = DoseScheduleCalculator.recommendFirstDose(hour = 13, minute = 59)
+        assertEquals(FirstDoseSlot.IMMEDIATE_CURRENT_MEAL, lunchEnd.recommendedSlot)
+        assertTrue(lunchEnd.showProximityTooltip)
+        assertTrue(lunchEnd.tooltipMessage!!.contains("점심시간"))
+
+        val afternoonStart = DoseScheduleCalculator.recommendFirstDose(hour = 14, minute = 0)
+        assertEquals(FirstDoseSlot.TODAY_DINNER, afternoonStart.recommendedSlot)
+        assertFalse(afternoonStart.showProximityTooltip)
+        assertNull(afternoonStart.tooltipMessage)
+
+        val afternoonEnd = DoseScheduleCalculator.recommendFirstDose(hour = 16, minute = 59)
+        assertEquals(FirstDoseSlot.TODAY_DINNER, afternoonEnd.recommendedSlot)
+        assertFalse(afternoonEnd.showProximityTooltip)
+        assertNull(afternoonEnd.tooltipMessage)
+
+        val dinnerStart = DoseScheduleCalculator.recommendFirstDose(hour = 17, minute = 0)
+        assertEquals(FirstDoseSlot.TODAY_DINNER, dinnerStart.recommendedSlot)
+        assertTrue(dinnerStart.showProximityTooltip)
+        assertTrue(dinnerStart.tooltipMessage!!.contains("저녁시간"))
+
+        val dinnerEnd = DoseScheduleCalculator.recommendFirstDose(hour = 20, minute = 59)
+        assertEquals(FirstDoseSlot.TODAY_DINNER, dinnerEnd.recommendedSlot)
+        assertTrue(dinnerEnd.showProximityTooltip)
+        assertTrue(dinnerEnd.tooltipMessage!!.contains("저녁시간"))
+
+        val nightStart = DoseScheduleCalculator.recommendFirstDose(hour = 21, minute = 0)
+        assertEquals(FirstDoseSlot.TOMORROW_MORNING, nightStart.recommendedSlot)
+        assertTrue(nightStart.showProximityTooltip)
+        assertTrue(nightStart.tooltipMessage!!.contains("내일 아침"))
+    }
+
+    @Test
     fun lunchProximityRecommendsImmediateWithTooltip() {
         val rec = DoseScheduleCalculator.recommendFirstDose(hour = 12, minute = 20)
         assertEquals(FirstDoseSlot.IMMEDIATE_CURRENT_MEAL, rec.recommendedSlot)
