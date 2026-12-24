@@ -15,10 +15,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -65,12 +69,30 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
+import coil3.compose.LocalPlatformContext
 import coil3.compose.rememberAsyncImagePainter
+import coil3.request.ImageRequest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.min
 
 private const val ANALYSIS_WIDTH = 160
 private const val ANALYSIS_HEIGHT = 90
 private const val MFDS_SHEET_ASPECT_RATIO = 780f / 426f
+private const val MAX_CROP_CACHE_ENTRIES = 128
+
+private object PillCropCache {
+    private val map = LinkedHashMap<String, NormalizedPillCrop>()
+
+    fun get(url: String): NormalizedPillCrop? = map[url]
+
+    fun put(url: String, crop: NormalizedPillCrop) {
+        if (map.size >= MAX_CROP_CACHE_ENTRIES && !map.containsKey(url)) {
+            map.keys.firstOrNull()?.let { map.remove(it) }
+        }
+        map[url] = crop
+    }
+}
 
 @Composable
 fun PillThumbnail(
@@ -86,13 +108,25 @@ fun PillThumbnail(
 ) {
     var imageLoaded by remember(imageUrl) { mutableStateOf(false) }
     var loadedPainter by remember(imageUrl) { mutableStateOf<Painter?>(null) }
-    var pillCrop by remember(imageUrl) { mutableStateOf(NormalizedPillCrop.Full) }
+    var pillCrop by remember(imageUrl) {
+        mutableStateOf(imageUrl?.let(PillCropCache::get) ?: NormalizedPillCrop.Full)
+    }
     var showZoomDialog by rememberSaveable(imageUrl) { mutableStateOf(false) }
     val density = LocalDensity.current
+    val platformContext = LocalPlatformContext.current
 
-    val asyncPainter = if (!imageUrl.isNullOrBlank()) {
+    val imageRequest = remember(platformContext, imageUrl) {
+        imageUrl?.takeIf { it.isNotBlank() }?.let { url ->
+            ImageRequest.Builder(platformContext)
+                .data(url)
+                .disableHardwareBitmapForCrop()
+                .build()
+        }
+    }
+
+    val asyncPainter = if (imageRequest != null) {
         rememberAsyncImagePainter(
-            model = imageUrl,
+            model = imageRequest,
             onSuccess = { state ->
                 loadedPainter = state.painter
                 imageLoaded = true
@@ -107,12 +141,17 @@ fun PillThumbnail(
     }
 
     LaunchedEffect(imageUrl, loadedPainter) {
+        val url = imageUrl?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        PillCropCache.get(url)?.let { cached ->
+            pillCrop = cached
+            return@LaunchedEffect
+        }
         val painter = loadedPainter ?: return@LaunchedEffect
         val intrinsic = painter.intrinsicSize
         val srcW = intrinsic.width
         val srcH = intrinsic.height
         if (srcW.isFinite() && srcH.isFinite() && srcW > 0f && srcH > 0f) {
-            pillCrop = runCatching {
+            val computed = runCatching {
                 analyzePainterForFrontPillCrop(
                     painter = painter,
                     srcWidth = srcW,
@@ -120,6 +159,8 @@ fun PillThumbnail(
                     density = density,
                 )
             }.getOrDefault(NormalizedPillCrop.Full)
+            PillCropCache.put(url, computed)
+            pillCrop = computed
         } else {
             pillCrop = NormalizedPillCrop.Full
         }
@@ -236,7 +277,7 @@ fun PillThumbnail(
     }
 }
 
-private fun analyzePainterForFrontPillCrop(
+private suspend fun analyzePainterForFrontPillCrop(
     painter: Painter,
     srcWidth: Float,
     srcHeight: Float,
@@ -268,11 +309,13 @@ private fun analyzePainterForFrontPillCrop(
         width = sampleW,
         height = sampleH,
     )
-    return MfdsPillCropCalculator.computeFrontPillCrop(
-        width = sampleW,
-        height = sampleH,
-        pixels = pixels,
-    )
+    return withContext(Dispatchers.Default) {
+        MfdsPillCropCalculator.computeFrontPillCrop(
+            width = sampleW,
+            height = sampleH,
+            pixels = pixels,
+        )
+    }
 }
 
 @Composable
@@ -311,7 +354,8 @@ fun PillImageZoomDialog(
                     indication = null,
                     onClick = onDismiss,
                 )
-                .padding(horizontal = 20.dp),
+                .safeDrawingPadding()
+                .padding(horizontal = 20.dp, vertical = 16.dp),
             contentAlignment = Alignment.Center,
         ) {
             Column(
@@ -320,11 +364,8 @@ fun PillImageZoomDialog(
                     .clip(RoundedCornerShape(24.dp))
                     .background(YakColors.CardWhite)
                     .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(24.dp))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {},
-                    )
+                    .pointerInput(Unit) { detectTapGestures {} }
+                    .verticalScroll(rememberScrollState())
                     .padding(18.dp)
                     .testTag(YakTestTags.PILL_ZOOM_DIALOG),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -356,10 +397,11 @@ fun PillImageZoomDialog(
                     }
                     Box(
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
                             .background(Color(0xFFF3F4F6))
                             .clickable(role = Role.Button, onClick = onDismiss)
+                            .semantics { semanticsContentDescription = "닫기" }
                             .testTag(YakTestTags.PILL_ZOOM_CLOSE_BTN),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -407,12 +449,12 @@ fun PillImageZoomDialog(
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .fillMaxSize()
-                            .graphicsLayer(
-                                scaleX = scale,
-                                scaleY = scale,
-                                translationX = offset.x,
-                                translationY = offset.y,
-                            ),
+                            .graphicsLayer {
+                                scaleX = scale
+                                scaleY = scale
+                                translationX = offset.x
+                                translationY = offset.y
+                            },
                     )
                 }
 
@@ -428,19 +470,25 @@ fun PillImageZoomDialog(
                         modifier = Modifier.weight(1f),
                     )
                     if (scale > 1.05f) {
-                        Text(
-                            text = "원래 크기",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = YakColors.SafeGreen,
+                        Box(
                             modifier = Modifier
+                                .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .clickable {
+                                .clickable(role = Role.Button) {
                                     scale = 1f
                                     offset = Offset.Zero
                                 }
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                        )
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                .testTag(YakTestTags.PILL_ZOOM_RESET_BTN),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "원래 크기",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = YakColors.SafeGreen,
+                            )
+                        }
                     }
                 }
             }

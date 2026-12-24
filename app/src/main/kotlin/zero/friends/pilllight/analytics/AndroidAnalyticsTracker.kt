@@ -115,11 +115,23 @@ class AndroidAnalyticsTracker(context: Context) : AnalyticsTracker {
         val exceptionType = throwable?.let { it::class.simpleName } ?: "NonFatal"
         val sanitizedLog = "[$safeTag][$exceptionType] $safeMsg"
         crashlytics?.log(sanitizedLog)
-        crashlytics?.recordException(IllegalStateException(sanitizedLog))
+        val groupedException = PillLightNonFatalException(sanitizedLog).apply {
+            val topFrame = StackTraceElement(
+                "zero.friends.pilllight.nonfatal.$safeTag",
+                exceptionType,
+                "$safeTag.kt",
+                1,
+            )
+            val originalFrames = throwable?.stackTrace?.take(12)?.toTypedArray().orEmpty()
+            stackTrace = arrayOf(topFrame, *originalFrames)
+        }
+        crashlytics?.recordException(groupedException)
         if (BuildConfig.DEBUG) {
             Timber.tag(TAG).w("non_fatal: %s", sanitizedLog)
         }
     }
+
+    private class PillLightNonFatalException(message: String) : RuntimeException(message)
 
     private companion object {
         const val TAG = "PillLightAnalytics"
