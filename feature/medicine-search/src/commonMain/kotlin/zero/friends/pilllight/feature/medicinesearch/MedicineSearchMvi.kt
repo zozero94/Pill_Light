@@ -173,7 +173,7 @@ class MedicineSearchViewModel(
     }
 
     private companion object {
-        const val SEARCH_DEBOUNCE_MS = 250L
+        const val SEARCH_DEBOUNCE_MS = 400L
 
         @Volatile
         var processAddSeq: Long = 0L
