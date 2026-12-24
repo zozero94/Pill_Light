@@ -3,6 +3,7 @@ package zero.friends.pilllight.shared
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -56,6 +57,7 @@ import zero.friends.pilllight.core.designsystem.YakBottomNavBar
 import zero.friends.pilllight.core.designsystem.YakColors
 import zero.friends.pilllight.core.designsystem.YakMainTab
 import zero.friends.pilllight.core.designsystem.YakSplashScreen
+import zero.friends.pilllight.core.designsystem.YakTheme
 import zero.friends.pilllight.feature.camera.CameraEffect
 import zero.friends.pilllight.feature.camera.CameraIntent
 import zero.friends.pilllight.feature.camera.CameraScreen
@@ -67,6 +69,12 @@ import zero.friends.pilllight.feature.durresult.DurResultViewModel
 import zero.friends.pilllight.feature.home.HomeEffect
 import zero.friends.pilllight.feature.home.HomeScreen
 import zero.friends.pilllight.feature.home.HomeViewModel
+import zero.friends.pilllight.feature.medicinesearch.MedicineSearchEffect
+import zero.friends.pilllight.feature.medicinesearch.MedicineSearchScreen
+import zero.friends.pilllight.feature.medicinesearch.MedicineSearchViewModel
+import zero.friends.pilllight.feature.mybags.MyBagsEffect
+import zero.friends.pilllight.feature.mybags.MyBagsScreen
+import zero.friends.pilllight.feature.mybags.MyBagsViewModel
 import zero.friends.pilllight.feature.onboarding.AppSettingsTarget
 import zero.friends.pilllight.feature.onboarding.OnboardingEffect
 import zero.friends.pilllight.feature.onboarding.OnboardingIntent
@@ -118,6 +126,7 @@ fun PillLightApp(
 
     var mainSubRouteName by rememberSaveable { mutableStateOf(MainSubRoute.HOME.name) }
     var scanSessionId by rememberSaveable { mutableIntStateOf(0) }
+    var showQuickAddModal by rememberSaveable { mutableStateOf(false) }
     var awaitingCameraPermissionFromCamera by rememberSaveable { mutableStateOf(false) }
     var cameraPermissionDeniedInCamera by rememberSaveable { mutableStateOf(false) }
 
@@ -211,8 +220,10 @@ fun PillLightApp(
         }
     }
 
-    LaunchedEffect(currentRoute) {
-        currentOnDarkSystemBarsChanged?.invoke(currentRoute == AppRootRoute.CAMERA)
+    val isDarkTheme = isSystemInDarkTheme()
+
+    LaunchedEffect(currentRoute, isDarkTheme) {
+        currentOnDarkSystemBarsChanged?.invoke(isDarkTheme || currentRoute == AppRootRoute.CAMERA)
     }
 
     // Track screen views, Crashlytics last_screen breadcrumb, and monotonic dwell duration
@@ -229,7 +240,7 @@ fun PillLightApp(
         }
     }
 
-    MaterialTheme {
+    YakTheme(darkTheme = isDarkTheme) {
         Crossfade(targetState = currentRoute, label = "root_route_crossfade") { route ->
             when (route) {
                 AppRootRoute.SPLASH -> {
@@ -282,6 +293,7 @@ fun PillLightApp(
 
                                 HomeEffect.NavigateToQuickAdd -> {
                                     AnalyticsRegistry.current().logEvent("home_quick_add_tapped")
+                                    showQuickAddModal = true
                                 }
 
                                 HomeEffect.NavigateToSettings -> {
@@ -300,21 +312,43 @@ fun PillLightApp(
                 }
 
                 AppRootRoute.MY_BAGS -> {
-                    backHandler(route == currentRoute) {
+                    val myBagsVm: MyBagsViewModel = viewModel { appComponent.myBagsViewModelFactory() }
+                    val myBagsState by myBagsVm.state.collectAsState()
+
+                    backHandler(route == currentRoute && !showQuickAddModal) {
                         mainSubRouteName = MainSubRoute.HOME.name
                     }
-                    MyBagsShellScreen(
-                        onSelectTab = { tab ->
-                            when (tab) {
-                                YakMainTab.HOME -> mainSubRouteName = MainSubRoute.HOME.name
-                                YakMainTab.CAMERA -> {
+
+                    LaunchedEffect(myBagsVm) {
+                        myBagsVm.effect.collect { eff ->
+                            when (eff) {
+                                MyBagsEffect.NavigateToHome -> {
+                                    mainSubRouteName = MainSubRoute.HOME.name
+                                }
+
+                                MyBagsEffect.NavigateToCamera -> {
                                     AnalyticsRegistry.current().logEvent("my_bags_open_camera")
                                     scanSessionId += 1
                                     mainSubRouteName = MainSubRoute.CAMERA.name
                                 }
-                                YakMainTab.MY_BAGS -> Unit
+
+                                MyBagsEffect.NavigateToQuickAdd -> {
+                                    AnalyticsRegistry.current().logEvent("my_bags_quick_add_tapped")
+                                    showQuickAddModal = true
+                                }
+
+                                MyBagsEffect.NavigateToSettings -> {
+                                    AnalyticsRegistry.current().logEvent("my_bags_settings_tapped")
+                                }
+
+                                is MyBagsEffect.ShowToast -> Unit
                             }
-                        },
+                        }
+                    }
+
+                    MyBagsScreen(
+                        state = myBagsState,
+                        onIntent = myBagsVm::onIntent,
                     )
                 }
 
@@ -564,123 +598,36 @@ fun PillLightApp(
                 }
             }
         }
-    }
-}
 
-@Composable
-private fun MyBagsShellScreen(
-    onSelectTab: (YakMainTab) -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(YakColors.CanvasBg)
-            .statusBarsPadding()
-            .navigationBarsPadding(),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 14.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                modifier = Modifier
-                    .clearAndSetSemantics { contentDescription = "약신호등" }
-                    .background(YakColors.TrafficHousing, RoundedCornerShape(999.dp))
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(Modifier.size(10.dp).background(YakColors.DotRed, CircleShape))
-                Box(Modifier.size(10.dp).background(YakColors.DotYellow, CircleShape))
-                Box(Modifier.size(10.dp).background(YakColors.DotGreen, CircleShape))
-            }
+        if (showQuickAddModal) {
+            val searchVm: MedicineSearchViewModel = viewModel { appComponent.medicineSearchViewModelFactory() }
+            val searchState by searchVm.state.collectAsState()
+            backHandler(true) { showQuickAddModal = false }
+            LaunchedEffect(searchVm) {
+                searchVm.effect.collect { eff ->
+                    when (eff) {
+                        is MedicineSearchEffect.DrugAdded -> {
+                            AnalyticsRegistry.current().logEvent("quick_add_drug_saved")
+                            showQuickAddModal = false
+                        }
 
-            Text(
-                text = "내 약봉투",
-                fontSize = 17.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = YakColors.TextPrimary,
-                modifier = Modifier.semantics { heading() },
-            )
-
-            Spacer(Modifier.size(48.dp))
-        }
-
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(YakColors.CardWhite)
-                    .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(20.dp))
-                    .padding(horizontal = 24.dp, vertical = 28.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(64.dp)
-                        .background(YakColors.SafeGreenTintSoft, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    CapsulePillIcon(tint = YakColors.SafeGreenDark, modifier = Modifier.size(30.dp))
-                }
-
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = "내 약봉투",
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = YakColors.TextPrimary,
-                        textAlign = TextAlign.Center,
-                    )
-                    Text(
-                        text = "처방받은 약봉투와 상비약 묶음을\n한곳에서 관리하는 화면을 준비하고 있어요",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        lineHeight = 1.5.em,
-                        color = YakColors.TextSecondary,
-                        textAlign = TextAlign.Center,
-                    )
-                }
-
-                Button(
-                    onClick = { onSelectTab(YakMainTab.CAMERA) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 52.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                    elevation = ButtonDefaults.elevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        backgroundColor = YakColors.SafeGreenDark,
-                        contentColor = Color.White,
-                    ),
-                ) {
-                    Text(
-                        text = "약봉투 1초 촬영하기",
-                        fontSize = 15.5.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
+                        MedicineSearchEffect.Dismiss -> {
+                            showQuickAddModal = false
+                        }
+                    }
                 }
             }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding(),
+            ) {
+                MedicineSearchScreen(
+                    state = searchState,
+                    onIntent = searchVm::onIntent,
+                )
+            }
         }
-
-        YakBottomNavBar(
-            selectedTab = YakMainTab.MY_BAGS,
-            onSelectTab = onSelectTab,
-        )
     }
 }

@@ -408,7 +408,7 @@ fun PillImageZoomDialog(
                         modifier = Modifier
                             .size(48.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFFF3F4F6))
+                            .background(YakColors.CardInnerRowBg)
                             .clickable(role = Role.Button, onClick = onDismiss)
                             .semantics { semanticsContentDescription = "닫기" }
                             .testTag(YakTestTags.PILL_ZOOM_CLOSE_BTN),

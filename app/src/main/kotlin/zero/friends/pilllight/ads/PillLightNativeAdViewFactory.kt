@@ -1,6 +1,7 @@
 package zero.friends.pilllight.ads
 
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -34,14 +35,25 @@ internal object PillLightNativeAdViewFactory {
     )
 
     fun create(context: Context): NativeAdView {
+        val isDark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val cardBgColor = if (isDark) Color.parseColor("#18202B") else Color.WHITE
+        val borderColor = if (isDark) Color.parseColor("#283342") else Color.parseColor("#E2E8E4")
+        val iconBgColor = if (isDark) Color.parseColor("#133122") else Color.parseColor("#D5FCE0")
+        val accentTextColor = if (isDark) Color.parseColor("#22C55E") else Color.parseColor("#006B2C")
+        val badgeBgColor = if (isDark) Color.parseColor("#133122") else Color.parseColor("#DCFCE7")
+        val ctaBorderColor = if (isDark) Color.parseColor("#1F4D35") else Color.parseColor("#A7F3D0")
+        val headlineColor = if (isDark) Color.parseColor("#F3F6FA") else Color.parseColor("#141B2B")
+        val subtitleColor = if (isDark) Color.parseColor("#A7B4C4") else Color.parseColor("#3E4A3D")
+
         val nativeAdView = NativeAdView(context).apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             )
             background = GradientDrawable().apply {
-                setColor(Color.WHITE)
-                setStroke(context.dp(1), Color.parseColor("#E2E8E4"))
+                setColor(cardBgColor)
+                setStroke(context.dp(1), borderColor)
                 cornerRadius = context.dpFloat(16f)
             }
             clipToPadding = false
@@ -52,7 +64,7 @@ internal object PillLightNativeAdViewFactory {
             layoutParams = LinearLayout.LayoutParams(size, size)
             scaleType = ImageView.ScaleType.CENTER_CROP
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#D5FCE0"))
+                setColor(iconBgColor)
                 cornerRadius = context.dpFloat(10f)
             }
             clipToOutline = true
@@ -63,9 +75,9 @@ internal object PillLightNativeAdViewFactory {
             text = "AD"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor("#006B2C"))
+            setTextColor(accentTextColor)
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#DCFCE7"))
+                setColor(badgeBgColor)
                 cornerRadius = context.dpFloat(4f)
             }
             gravity = Gravity.CENTER
@@ -83,7 +95,7 @@ internal object PillLightNativeAdViewFactory {
         val headlineView = TextView(context).apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor("#141B2B"))
+            setTextColor(headlineColor)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             layoutParams = LinearLayout.LayoutParams(
@@ -106,7 +118,7 @@ internal object PillLightNativeAdViewFactory {
 
         val subtitleView = TextView(context).apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-            setTextColor(Color.parseColor("#3E4A3D"))
+            setTextColor(subtitleColor)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             layoutParams = LinearLayout.LayoutParams(
@@ -146,10 +158,10 @@ internal object PillLightNativeAdViewFactory {
         val ctaView = TextView(context).apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor("#006B2C"))
+            setTextColor(accentTextColor)
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#DCFCE7"))
-                setStroke(context.dp(1), Color.parseColor("#A7F3D0"))
+                setColor(badgeBgColor)
+                setStroke(context.dp(1), ctaBorderColor)
                 cornerRadius = context.dpFloat(999f)
             }
             gravity = Gravity.CENTER

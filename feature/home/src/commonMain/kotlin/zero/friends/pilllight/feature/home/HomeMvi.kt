@@ -512,12 +512,6 @@ private val BACKFILL_DOSAGE_REGEX = Regex(
 private val BACKFILL_FORM_SUFFIX_REGEX = Regex("(이알서방정|서방정|장용정|연질캡슐|경질캡슐|캡슐|과립|현탁액|시럽|산|정)$")
 private val BACKFILL_NON_ALNUM_REGEX = Regex("[^가-힣a-zA-Z0-9]")
 
-private val StreakBadgeYellow = Color(0xFFFFE083)
-private val StreakBadgeInk = Color(0xFF231B00)
-private val SoftSurfaceChip = Color(0xFFF1F3FF)
-private val CardInnerRowBg = Color(0xFFF9F9FF)
-private val PastCardSurface = Color(0xFFF3F4F6)
-private val PastIconBoxBg = Color(0xFFE5E7EB)
 private val WEEK_DAYS = listOf("월", "화", "수", "목", "금", "토", "일")
 
 @Composable
@@ -548,6 +542,7 @@ fun HomeScreen(
                 modifier = Modifier
                     .clearAndSetSemantics { contentDescription = "약신호등" }
                     .background(YakColors.TrafficHousing, RoundedCornerShape(999.dp))
+                    .border(1.dp, YakColors.TrafficHousingBorder, RoundedCornerShape(999.dp))
                     .padding(horizontal = 12.dp, vertical = 7.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -568,14 +563,14 @@ fun HomeScreen(
                     Box(
                         modifier = Modifier
                             .weight(1f, fill = false)
-                            .background(StreakBadgeYellow, RoundedCornerShape(999.dp))
+                            .background(YakColors.StreakBadgeBg, RoundedCornerShape(999.dp))
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                     ) {
                         Text(
                             text = "🔥 ${state.streakDays}일 연속 복약 중",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
-                            color = StreakBadgeInk,
+                            color = YakColors.StreakBadgeInk,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.clearAndSetSemantics {
@@ -853,10 +848,10 @@ private fun DoseSchedulePagerCard(
 
     // Left (past) card uses dimmed gray surface with WCAG AA readable text (no double alpha dimming);
     // Center (active) and Right (upcoming) cards share crisp active styling.
-    val cardSurface = if (isPast) PastCardSurface else YakColors.CardWhite
+    val cardSurface = if (isPast) YakColors.PastCardSurface else YakColors.CardWhite
     val titleColor = if (isPast) YakColors.TextSecondary else YakColors.TextPrimary
     val subColor = YakColors.TextSecondary
-    val rowBg = if (isPast) PastIconBoxBg else CardInnerRowBg
+    val rowBg = if (isPast) YakColors.PastIconBoxBg else YakColors.CardInnerRowBg
     val iconBoxBg = if (isPast) YakColors.CardWhite else YakColors.SafeGreenTintSoft
     val iconTint = if (isPast) YakColors.TextSecondary else YakColors.SafeGreenDark
     val drugTextColor = if (isPast) YakColors.TextSecondary else YakColors.TextPrimary
@@ -954,7 +949,7 @@ private fun DoseSchedulePagerCard(
                     .fillMaxWidth()
                     .heightIn(min = 54.dp)
                     .clip(RoundedCornerShape(16.dp))
-                    .background(if (isPast) PastIconBoxBg else SoftSurfaceChip)
+                    .background(if (isPast) YakColors.PastIconBoxBg else YakColors.SoftSurfaceChip)
                     .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(16.dp))
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 contentAlignment = Alignment.Center,
@@ -1014,7 +1009,7 @@ private fun WeeklyStreakCard(
                     modifier = Modifier
                         .size(28.dp)
                         .clip(CircleShape)
-                        .background(if (checked) YakColors.SafeGreenDark else SoftSurfaceChip)
+                        .background(if (checked) YakColors.SafeGreenDark else YakColors.SoftSurfaceChip)
                         .then(
                             if (checked) Modifier else Modifier.border(1.dp, YakColors.BorderSubtle, CircleShape),
                         ),

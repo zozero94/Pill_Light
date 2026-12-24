@@ -56,6 +56,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import zero.friends.pilllight.core.designsystem.LightYakColors
 import zero.friends.pilllight.core.designsystem.YakColors
 import zero.friends.pilllight.core.designsystem.YakTestTags
 import zero.friends.pilllight.core.mvi.MviViewModel
@@ -65,10 +66,10 @@ import zero.friends.pilllight.core.mvi.UiState
 
 private val CameraScrimBrush = Brush.verticalGradient(
     colorStops = arrayOf(
-        0.0f to YakColors.TextPrimary.copy(alpha = 0.88f),
-        0.25f to YakColors.PillHousingDark.copy(alpha = 0.20f),
-        0.72f to YakColors.PillHousingDark.copy(alpha = 0.24f),
-        1.0f to YakColors.TextPrimary.copy(alpha = 0.94f),
+        0.0f to LightYakColors.textPrimary.copy(alpha = 0.88f),
+        0.25f to LightYakColors.pillHousingDark.copy(alpha = 0.20f),
+        0.72f to LightYakColors.pillHousingDark.copy(alpha = 0.24f),
+        1.0f to LightYakColors.textPrimary.copy(alpha = 0.94f),
     ),
 )
 

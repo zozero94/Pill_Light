@@ -1,31 +1,198 @@
 package zero.friends.pilllight.core.designsystem
 
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material.MaterialTheme
+import androidx.compose.material.darkColors
+import androidx.compose.material.lightColors
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 
+@Immutable
+data class YakColorPalette(
+    val isDark: Boolean,
+    val canvasBg: Color,
+    val cardWhite: Color,
+    val cardInnerRowBg: Color,
+    val pastCardSurface: Color,
+    val pastIconBoxBg: Color,
+    val softSurfaceChip: Color,
+    val safeGreen: Color,
+    val safeGreenBright: Color,
+    val safeGreenTint: Color,
+    val safeGreenTintSoft: Color,
+    val safeGreenDark: Color,
+    val warnYellow: Color,
+    val warnYellowTint: Color,
+    val onYellowDark: Color,
+    val streakBadgeBg: Color,
+    val streakBadgeInk: Color,
+    val dangerRed: Color,
+    val dangerRedTint: Color,
+    val trafficHousing: Color,
+    val trafficHousingBorder: Color,
+    val pillHousingDark: Color,
+    val dotRed: Color,
+    val dotYellow: Color,
+    val dotGreen: Color,
+    val socketDim: Color,
+    val textPrimary: Color,
+    val textSecondary: Color,
+    val textMuted: Color,
+    val borderSubtle: Color,
+    val dividerSubtle: Color,
+)
+
+val LightYakColors = YakColorPalette(
+    isDark = false,
+    canvasBg = Color(0xFFF7FAF8),
+    cardWhite = Color(0xFFFFFFFF),
+    cardInnerRowBg = Color(0xFFF9F9FF),
+    pastCardSurface = Color(0xFFF3F4F6),
+    pastIconBoxBg = Color(0xFFE5E7EB),
+    softSurfaceChip = Color(0xFFF1F3FF),
+    safeGreen = Color(0xFF00873A), // WCAG AA 4.64:1 with white text
+    safeGreenBright = Color(0xFF22C55E),
+    safeGreenTint = Color(0xFFDCFCE7),
+    safeGreenTintSoft = Color(0xFFD5FCE0),
+    safeGreenDark = Color(0xFF006B2C),
+    warnYellow = Color(0xFFFACC15),
+    warnYellowTint = Color(0xFFFEF9C3),
+    onYellowDark = Color(0xFF1F2937),
+    streakBadgeBg = Color(0xFFFFE083),
+    streakBadgeInk = Color(0xFF231B00),
+    dangerRed = Color(0xFFDC2626), // WCAG AA 4.83:1 with white text
+    dangerRedTint = Color(0xFFFEE2E2),
+    trafficHousing = Color(0xFF191F28),
+    trafficHousingBorder = Color.Transparent,
+    pillHousingDark = Color(0xFF293040),
+    dotRed = Color(0xFFDA3437),
+    dotYellow = Color(0xFFFED01B),
+    dotGreen = Color(0xFF62DF7D),
+    socketDim = Color(0xFF28303D),
+    textPrimary = Color(0xFF141B2B),
+    textSecondary = Color(0xFF3E4A3D),
+    textMuted = Color(0xFF6B7280), // WCAG AA 4.60:1 on CanvasBg
+    borderSubtle = Color(0xFFE2E8E4),
+    dividerSubtle = Color(0xFFEEF2EF),
+)
+
+/**
+ * Stitch PillLight Dark Mode Palette (`108e39dcf7c2441a8edd965a34f955f7`).
+ */
+val DarkYakColors = YakColorPalette(
+    isDark = true,
+    canvasBg = Color(0xFF0F141B),
+    cardWhite = Color(0xFF18202B),
+    cardInnerRowBg = Color(0xFF202A37),
+    pastCardSurface = Color(0xFF141A22),
+    pastIconBoxBg = Color(0xFF202A37),
+    softSurfaceChip = Color(0xFF202A37),
+    safeGreen = Color(0xFF16A34A),
+    safeGreenBright = Color(0xFF22C55E),
+    safeGreenTint = Color(0xFF133122),
+    safeGreenTintSoft = Color(0xFF133122),
+    safeGreenDark = Color(0xFF16A34A),
+    warnYellow = Color(0xFFFACC15),
+    warnYellowTint = Color(0xFF332B10),
+    onYellowDark = Color(0xFF1F2937),
+    streakBadgeBg = Color(0xFFFACC15),
+    streakBadgeInk = Color(0xFF1F2937),
+    dangerRed = Color(0xFFEF4444),
+    dangerRedTint = Color(0xFF38191D),
+    trafficHousing = Color(0xFF11161E),
+    trafficHousingBorder = Color(0xFF2E3A4B),
+    pillHousingDark = Color(0xFF11161E),
+    dotRed = Color(0xFFEF4444),
+    dotYellow = Color(0xFFFACC15),
+    dotGreen = Color(0xFF22C55E),
+    socketDim = Color(0xFF28303D),
+    textPrimary = Color(0xFFF3F6FA),
+    textSecondary = Color(0xFFA7B4C4),
+    textMuted = Color(0xFF7B8899),
+    borderSubtle = Color(0xFF283342),
+    dividerSubtle = Color(0xFF222C3A),
+)
+
+val LocalYakColors = staticCompositionLocalOf { LightYakColors }
+
+@Composable
+fun YakTheme(
+    darkTheme: Boolean = isSystemInDarkTheme(),
+    content: @Composable () -> Unit,
+) {
+    val palette = if (darkTheme) DarkYakColors else LightYakColors
+    val materialColors = if (darkTheme) {
+        darkColors(
+            primary = palette.safeGreen,
+            primaryVariant = palette.safeGreenDark,
+            secondary = palette.warnYellow,
+            background = palette.canvasBg,
+            surface = palette.cardWhite,
+            error = palette.dangerRed,
+            onPrimary = Color.White,
+            onSecondary = palette.onYellowDark,
+            onBackground = palette.textPrimary,
+            onSurface = palette.textPrimary,
+            onError = Color.White,
+        )
+    } else {
+        lightColors(
+            primary = palette.safeGreen,
+            primaryVariant = palette.safeGreenDark,
+            secondary = palette.warnYellow,
+            background = palette.canvasBg,
+            surface = palette.cardWhite,
+            error = palette.dangerRed,
+            onPrimary = Color.White,
+            onSecondary = palette.onYellowDark,
+            onBackground = palette.textPrimary,
+            onSurface = palette.textPrimary,
+            onError = Color.White,
+        )
+    }
+    CompositionLocalProvider(LocalYakColors provides palette) {
+        MaterialTheme(
+            colors = materialColors,
+            content = content,
+        )
+    }
+}
+
 object YakColors {
-    val CanvasBg = Color(0xFFF7FAF8)
-    val CardWhite = Color(0xFFFFFFFF)
-    val SafeGreen = Color(0xFF00873A) // WCAG AA 4.64:1 with white text
-    val SafeGreenBright = Color(0xFF22C55E)
-    val SafeGreenTint = Color(0xFFDCFCE7)
-    val SafeGreenTintSoft = Color(0xFFD5FCE0)
-    val SafeGreenDark = Color(0xFF006B2C)
-    val WarnYellow = Color(0xFFFACC15)
-    val WarnYellowTint = Color(0xFFFEF9C3)
-    val OnYellowDark = Color(0xFF1F2937)
-    val DangerRed = Color(0xFFDC2626) // WCAG AA 4.83:1 with white text
-    val DangerRedTint = Color(0xFFFEE2E2)
-    val TrafficHousing = Color(0xFF191F28)
-    val PillHousingDark = Color(0xFF293040)
-    val DotRed = Color(0xFFDA3437)
-    val DotYellow = Color(0xFFFED01B)
-    val DotGreen = Color(0xFF62DF7D)
-    val SocketDim = Color(0xFF28303D)
-    val TextPrimary = Color(0xFF141B2B)
-    val TextSecondary = Color(0xFF3E4A3D)
-    val TextMuted = Color(0xFF6B7280) // WCAG AA 4.60:1 on CanvasBg
-    val BorderSubtle = Color(0xFFE2E8E4)
-    val DividerSubtle = Color(0xFFEEF2EF)
+    val CanvasBg: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.canvasBg
+    val CardWhite: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.cardWhite
+    val CardInnerRowBg: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.cardInnerRowBg
+    val PastCardSurface: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.pastCardSurface
+    val PastIconBoxBg: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.pastIconBoxBg
+    val SoftSurfaceChip: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.softSurfaceChip
+    val SafeGreen: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.safeGreen
+    val SafeGreenBright: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.safeGreenBright
+    val SafeGreenTint: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.safeGreenTint
+    val SafeGreenTintSoft: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.safeGreenTintSoft
+    val SafeGreenDark: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.safeGreenDark
+    val WarnYellow: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.warnYellow
+    val WarnYellowTint: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.warnYellowTint
+    val OnYellowDark: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.onYellowDark
+    val StreakBadgeBg: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.streakBadgeBg
+    val StreakBadgeInk: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.streakBadgeInk
+    val DangerRed: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.dangerRed
+    val DangerRedTint: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.dangerRedTint
+    val TrafficHousing: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.trafficHousing
+    val TrafficHousingBorder: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.trafficHousingBorder
+    val PillHousingDark: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.pillHousingDark
+    val DotRed: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.dotRed
+    val DotYellow: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.dotYellow
+    val DotGreen: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.dotGreen
+    val SocketDim: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.socketDim
+    val TextPrimary: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.textPrimary
+    val TextSecondary: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.textSecondary
+    val TextMuted: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.textMuted
+    val BorderSubtle: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.borderSubtle
+    val DividerSubtle: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.dividerSubtle
 }
 
 object YakTestTags {
@@ -66,4 +233,24 @@ object YakTestTags {
     const val PILL_THUMBNAIL_ZOOM_BTN = "pill_thumbnail_zoom_btn"
     const val PILL_ZOOM_DIALOG = "pill_zoom_dialog"
     const val PILL_ZOOM_CLOSE_BTN = "pill_zoom_close_btn"
+
+    const val MY_BAGS_ADD_SUPPLEMENT_TOP_BTN = "my_bags_add_supplement_top_btn"
+    const val MY_BAGS_SETTINGS_BTN = "my_bags_settings_btn"
+    const val MY_BAGS_ADD_FOLDER_BTN = "my_bags_add_folder_btn"
+    const val MY_BAGS_FILTER_ALL = "my_bags_filter_all"
+    const val MY_BAGS_FILTER_COMPLETED = "my_bags_filter_completed"
+    const val MY_BAGS_FILTER_FOLDER_PREFIX = "my_bags_filter_folder_"
+    const val MY_BAGS_EMPTY_SCAN_BTN = "my_bags_empty_scan_btn"
+    const val MY_BAGS_EMPTY_QUICK_ADD_BTN = "my_bags_empty_quick_add_btn"
+    const val MY_BAGS_CARD_PREFIX = "my_bags_card_"
+    const val MY_BAGS_PRN_TAKE_PREFIX = "my_bags_prn_take_"
+    const val MY_BAGS_DRAG_HINT_BANNER = "my_bags_drag_hint_banner"
+
+    const val FOLDER_SHEET_CONTAINER = "folder_sheet_container"
+    const val FOLDER_NAME_INPUT = "folder_name_input"
+    const val FOLDER_NAME_CLEAR_BTN = "folder_name_clear_btn"
+    const val FOLDER_RECOMMEND_CHIP_PREFIX = "folder_recommend_chip_"
+    const val FOLDER_CARD_ROW_PREFIX = "folder_card_row_"
+    const val FOLDER_CREATE_SUBMIT_BTN = "folder_create_submit_btn"
+    const val FOLDER_SHEET_CLOSE_BTN = "folder_sheet_close_btn"
 }

@@ -235,7 +235,7 @@ class DurResultViewModel(
             try {
                 val scanned = bagScannerRepository.scanLatestCapturedBag()
                 val existing = medicationRepository.getActiveMedications()
-                    .filter { it.remainingDoses > 0 }
+                    .filter { !it.isCompleted }
                     .map { it.drug }
                 val dur = evaluateDurSignalUseCase(scanned.drugs, existing)
                 val (hour, minute) = clockProvider.currentHourMinute()
@@ -370,6 +370,10 @@ class DurResultViewModel(
                 val prescriptionId = "rx-${clockProvider.nowEpochMinutes()}-$seq-$suffix"
                 val firstAlarm = plan.alarmEpochMinutes.firstOrNull() ?: clockProvider.nowEpochMinutes()
                 val mealRelation = currentState.prescription?.mealRelation?.ifBlank { "식후 30분" } ?: "식후 30분"
+                val autoBagTitle = when {
+                    targetDrugs.size == 1 -> targetDrugs.first().name
+                    else -> "${targetDrugs.first().efficacyGroup.ifBlank { "처방" }} 약봉투"
+                }
                 val newMedications = targetDrugs.mapIndexed { idx, drug ->
                     ActiveMedication(
                         id = "$prescriptionId-$idx",
@@ -380,6 +384,7 @@ class DurResultViewModel(
                         dailyCount = plan.dailyCount,
                         nextAlarmEpochMinute = firstAlarm,
                         mealRelation = mealRelation,
+                        bagTitle = autoBagTitle,
                     )
                 }
                 medicationRepository.registerPrescriptionSchedule(
@@ -388,6 +393,7 @@ class DurResultViewModel(
                     mealRelation = mealRelation,
                 )
                 alarmScheduler.schedulePlan(prescriptionId, plan)
+                alarmScheduler.syncUnifiedSlotAlarms(plan.alarmEpochMinutes)
                 sendEffect(DurResultEffect.AlarmsRegistered(totalDoses = plan.totalDoses))
             } catch (ce: CancellationException) {
                 throw ce
@@ -1134,7 +1140,7 @@ private fun FirstDoseSelectionCard(
                             .weight(1f)
                             .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(14.dp))
-                            .background(if (selected) YakColors.SafeGreenTint else Color(0xFFF3F4F6))
+                            .background(if (selected) YakColors.SafeGreenTint else YakColors.CardInnerRowBg)
                             .border(
                                 width = if (selected) 2.dp else 1.dp,
                                 color = if (selected) YakColors.SafeGreen else YakColors.BorderSubtle,
@@ -1386,7 +1392,7 @@ private fun ScannedDrugCard(
             modifier = Modifier
                 .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(Color(0xFFF3F4F6))
+                .background(YakColors.CardInnerRowBg)
                 .clickable(role = Role.Button) { onRemoveClick() }
                 .semantics { contentDescription = "${drug.name} 목록에서 제외" }
                 .padding(horizontal = 12.dp, vertical = 10.dp)
