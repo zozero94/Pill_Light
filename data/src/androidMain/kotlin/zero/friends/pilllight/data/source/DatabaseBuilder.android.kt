@@ -11,6 +11,8 @@ fun initDatabaseContext(context: Context) {
     appContext = context.applicationContext
 }
 
+internal fun getInitializedAppContextOrNull(): Context? = appContext
+
 actual fun getDatabaseBuilder(): RoomDatabase.Builder<PillLightDatabase> {
     val context = checkNotNull(appContext) {
         "initDatabaseContext(context) must be called before creating PillLightDatabase."

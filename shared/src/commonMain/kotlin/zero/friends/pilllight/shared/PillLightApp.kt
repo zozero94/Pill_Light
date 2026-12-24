@@ -388,7 +388,7 @@ fun PillLightApp(
                             )
                             val diag = prescription.diagnostics
                             val mfdsMatched = diag?.mfdsMatchedCount
-                                ?: prescription.drugs.count { !it.itemSeq.startsWith("ocr_") }
+                                ?: prescription.drugs.count { it.isMfdsVerified }
                             val unmatchedFallback = diag?.unmatchedFallbackCount
                                 ?: (prescription.drugs.size - mfdsMatched)
                             tracker.logEvent(

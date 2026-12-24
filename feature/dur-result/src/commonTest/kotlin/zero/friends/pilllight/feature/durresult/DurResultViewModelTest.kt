@@ -263,4 +263,41 @@ class DurResultViewModelTest {
             vm.effect.first(),
         )
     }
+
+    @Test
+    fun duplicateStartAnalysisIsIgnoredAndRapidDrugRemovalRemovesBoth() = runTest(dispatcher) {
+        var scanCalls = 0
+        val drugA = DrugSummary("1", "약A", "INGR_A", "성분A", "효능A", "설명A")
+        val drugB = DrugSummary("2", "약B", "INGR_B", "성분B", "효능B", "설명B")
+        val drugC = DrugSummary("3", "약C", "INGR_C", "성분C", "효능C", "설명C")
+        val countingScanner = object : BagScannerRepository {
+            override suspend fun scanLatestCapturedBag(): ScannedPrescription {
+                scanCalls += 1
+                return ScannedPrescription(listOf(drugA, drugB, drugC), dailyCount = 3, totalDays = 3)
+            }
+        }
+        val vm = DurResultViewModel(
+            bagScannerRepository = countingScanner,
+            medicationRepository = FakeMedicationRepository(),
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(epochMinutes = 12 * 60L, hour = 12, minute = 0),
+        )
+
+        // Premature tap before prescription arrives must keep roulette spinning
+        vm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+        assertTrue(vm.state.value.isRouletteSpinning)
+
+        vm.onIntent(DurResultIntent.StartAnalysis)
+        vm.onIntent(DurResultIntent.StartAnalysis)
+        advanceUntilIdle()
+        assertEquals(1, scanCalls)
+
+        // Rapid consecutive removals without advancing coroutines in between must remove BOTH
+        vm.onIntent(DurResultIntent.RemoveRecognizedDrug("1"))
+        vm.onIntent(DurResultIntent.RemoveRecognizedDrug("2"))
+        advanceUntilIdle()
+
+        assertEquals(listOf("약C"), vm.state.value.prescription?.drugs?.map { it.name })
+    }
 }

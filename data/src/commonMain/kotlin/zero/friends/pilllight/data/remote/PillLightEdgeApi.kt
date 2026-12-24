@@ -11,6 +11,8 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.contentType
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -18,7 +20,6 @@ import zero.friends.pilllight.core.model.BagScanError
 import zero.friends.pilllight.core.model.DrugSummary
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
-import kotlin.random.Random
 
 object PillLightEdgeConfig {
     const val DEFAULT_BASE_URL: String = "https://pill-light-edge.zozero94.workers.dev"
@@ -27,8 +28,9 @@ object PillLightEdgeConfig {
 class BagScanException(
     errorCode: String,
     userMessage: String,
+    isSystemFailure: Boolean = true,
     cause: Throwable? = null,
-) : BagScanError(errorCode, userMessage, cause)
+) : BagScanError(errorCode, userMessage, isSystemFailure, cause)
 
 data class EdgeHttpResponse(
     val statusCode: Int,
@@ -52,9 +54,9 @@ class KtorEdgeTransport(
     private val baseUrl: String = PillLightEdgeConfig.DEFAULT_BASE_URL,
     private val httpClient: HttpClient = HttpClient {
         install(HttpTimeout) {
-            requestTimeoutMillis = 22_000L
+            requestTimeoutMillis = 35_000L
             connectTimeoutMillis = 8_000L
-            socketTimeoutMillis = 22_000L
+            socketTimeoutMillis = 35_000L
         }
     },
 ) : EdgeTransport {
@@ -139,11 +141,12 @@ private data class EdgeErrorResponse(
 
 class PillLightEdgeApi(
     private val transport: EdgeTransport = KtorEdgeTransport(),
-    private val deviceIdProvider: () -> String = { SessionDeviceId.value },
+    private val deviceIdProvider: () -> String = { getOrCreateInstallDeviceId() },
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
         isLenient = true
+        coerceInputValues = true
     }
 
     @OptIn(ExperimentalEncodingApi::class)
@@ -151,14 +154,17 @@ class PillLightEdgeApi(
         imageBytes: ByteArray,
         mimeType: String = "image/jpeg",
     ): EdgeBagParseResponse {
-        val payload = BagParseRequestPayload(
-            imageBase64 = Base64.Default.encode(imageBytes),
-            mimeType = mimeType,
-        )
+        val requestBody = withContext(Dispatchers.Default) {
+            val payload = BagParseRequestPayload(
+                imageBase64 = Base64.Default.encode(imageBytes),
+                mimeType = mimeType,
+            )
+            json.encodeToString(payload)
+        }
         val response = try {
             transport.postJson(
                 path = "/v1/bag/parse",
-                body = json.encodeToString(payload),
+                body = requestBody,
                 headers = mapOf("X-Device-Id" to deviceIdProvider()),
             )
         } catch (ce: CancellationException) {
@@ -167,6 +173,7 @@ class PillLightEdgeApi(
             throw BagScanException(
                 errorCode = "network_error",
                 userMessage = "네트워크 연결이 불안정해요. 인터넷 연결을 확인한 뒤 다시 촬영해 주세요.",
+                isSystemFailure = true,
                 cause = t,
             )
         }
@@ -178,18 +185,23 @@ class PillLightEdgeApi(
                 429 -> "오늘 무료 약봉투 스캔 한도를 모두 사용했어요. 내일 다시 이용해 주세요."
                 else -> "약봉투를 분석하지 못했어요. 잠시 후 다시 촬영해 주세요."
             }
+            val isSystemFailure = response.statusCode !in setOf(400, 422, 429)
             throw BagScanException(
                 errorCode = err?.error ?: "http_${response.statusCode}",
                 userMessage = err?.message?.takeIf { it.isNotBlank() } ?: fallbackMessage,
+                isSystemFailure = isSystemFailure,
             )
         }
 
         val parsed = try {
-            json.decodeFromString<EdgeBagParseResponse>(response.body)
+            withContext(Dispatchers.Default) {
+                json.decodeFromString<EdgeBagParseResponse>(response.body)
+            }
         } catch (t: Throwable) {
             throw BagScanException(
                 errorCode = "invalid_response",
                 userMessage = "분석 결과를 읽지 못했어요. 다시 촬영해 주세요.",
+                isSystemFailure = true,
                 cause = t,
             )
         }
@@ -198,6 +210,7 @@ class PillLightEdgeApi(
             throw BagScanException(
                 errorCode = "no_drugs_detected",
                 userMessage = "약봉투에서 약 이름을 찾지 못했어요. 약 이름이 잘 보이게 다시 찍어주세요.",
+                isSystemFailure = false,
             )
         }
 
@@ -221,14 +234,5 @@ class PillLightEdgeApi(
         return runCatching {
             json.decodeFromString<EdgeDrugSearchResponse>(response.body).items
         }.getOrDefault(emptyList())
-    }
-}
-
-private object SessionDeviceId {
-    val value: String by lazy {
-        val hex = "0123456789abcdef"
-        buildString(24) {
-            repeat(24) { append(hex[Random.nextInt(hex.length)]) }
-        }
     }
 }

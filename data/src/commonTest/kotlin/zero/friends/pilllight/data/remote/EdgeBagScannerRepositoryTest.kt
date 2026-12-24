@@ -84,10 +84,11 @@ class EdgeBagScannerRepositoryTest {
         assertEquals(5, scanned.totalDays)
         assertTrue(("M040001" to "M099999") in catalog.getContraindicationPairs())
 
-        // Second call without new staged bytes falls back to demo instead of re-sending cleared image
-        val second = repo.scanLatestCapturedBag()
+        // Second call without new staged bytes throws missing_image instead of silently overwriting with demo data
+        val missingEx = assertFailsWith<BagScanException> { repo.scanLatestCapturedBag() }
         assertEquals(1, transport.postCalls)
-        assertEquals(2, second.drugs.size)
+        assertEquals("missing_image", missingEx.errorCode)
+        assertEquals(false, missingEx.isSystemFailure)
     }
 
     @Test
