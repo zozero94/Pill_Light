@@ -258,6 +258,14 @@ test("triple-combination and trailing bare dosage numbers match cleanly", () => 
   );
   assert.equal(stripDosageSuffix("오메가3"), "오메가3");
   assert.equal(stripDosageSuffix("비타민C 1000"), "비타민C 1000");
+  assert.equal(stripDosageSuffix("비타민B12정"), "비타민B12정");
+});
+
+test("film-coated tablets, trihydrate salts, and ER/XR modifiers match properly", () => {
+  assert.equal(isVerifiedProductNameMatch("록소닌정", "록소닌필름코팅정"), true);
+  assert.equal(isVerifiedProductNameMatch("아목시실린정", "아목시실린삼수화물정"), true);
+  assert.equal(isVerifiedProductNameMatch("클래리시드정", "클래리시드엑스엘서방정"), false);
+  assert.equal(isVerifiedProductNameMatch("아세틸시스테인", "아세틸시스테인서방정"), false);
 });
 
 test("normalizeDrugClassLabel and stripLeadingDrugClass separate class chip from guidance", () => {

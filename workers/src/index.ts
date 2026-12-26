@@ -117,7 +117,9 @@ interface UnmatchedDrugEntry {
 const DAILY_SCAN_LIMIT = 30;
 const DAILY_IP_SCAN_LIMIT = 45;
 const DAILY_IP_SEARCH_UPSTREAM_LIMIT = 200;
+const DAILY_IP_SEARCH_TOTAL_LIMIT = 1_000;
 const DAILY_IP_ENRICH_LIMIT = 60;
+const MAX_SMALL_JSON_CHARS = 4_096;
 const QUOTA_HASH_SALT = "pill-light-quota-v1:";
 const MAX_BODY_CHARS = 5_000_000;
 const MAX_DRUGS_PER_BAG = 8;
@@ -342,10 +344,15 @@ async function handleBagParse(
     );
   }
 
+  const typoState = { remaining: 2 };
   const enrichedResults = await mapWithConcurrency(
     uniqueNames,
     3,
-    (name) => resolveAndEnrichDrug(name, env),
+    (name) => {
+      const canRecoverTypo = typoState.remaining > 0;
+      if (canRecoverTypo) typoState.remaining -= 1;
+      return resolveAndEnrichDrug(name, env, canRecoverTypo);
+    },
   );
 
   const drugsToCache = enrichedResults.filter((r) => r.shouldCache).map((r) => r.drug);
@@ -477,6 +484,20 @@ async function handleDrugSearch(
   if (!q) {
     return jsonResponse({ items: [] }, 200);
   }
+  const ipRawForD1 = request.headers.get("CF-Connecting-IP")?.trim() || "unknown-ip";
+  const kstDateForD1 = kstDateString(Date.now());
+  const searchD1QuotaKey = `search_d1_ip:${await sha256Hex(QUOTA_HASH_SALT + ipRawForD1)}`;
+  const d1Allowed = await tryConsumeQuota(
+    env.PILL_LIGHT_DB,
+    searchD1QuotaKey,
+    kstDateForD1,
+    DAILY_IP_SEARCH_TOTAL_LIMIT,
+  );
+  if (!d1Allowed) {
+    console.log(JSON.stringify({ event: "drug_search_d1_quota_exceeded", kstDate: kstDateForD1 }));
+    return jsonResponse({ error: "daily_quota_exceeded", items: [] }, 429);
+  }
+
   const cleanedQ = stripDosageSuffix(q).slice(0, 40);
   const effectiveQ = cleanedQ.length >= 2 ? cleanedQ : q;
   const compactQ = effectiveQ.replace(/\s+/g, "");
@@ -597,10 +618,21 @@ async function handleDrugEnrich(
   env: WorkerEnv,
   ctx: ExecutionContext,
 ): Promise<Response> {
+  const contentLength = Number(request.headers.get("content-length") ?? "0");
+  if (contentLength > MAX_SMALL_JSON_CHARS) {
+    return jsonResponse({ error: "payload_too_large" }, 413);
+  }
+  const rawBody = await request.text();
+  if (rawBody.length > MAX_SMALL_JSON_CHARS) {
+    return jsonResponse({ error: "payload_too_large" }, 413);
+  }
   let parsedRaw: unknown;
   try {
-    parsedRaw = await request.json();
+    parsedRaw = JSON.parse(rawBody);
   } catch {
+    return jsonResponse({ error: "invalid_json" }, 400);
+  }
+  if (!parsedRaw || typeof parsedRaw !== "object" || Array.isArray(parsedRaw)) {
     return jsonResponse({ error: "invalid_json" }, 400);
   }
   const body = parsedRaw as { itemSeq?: unknown; name?: unknown } | null;
@@ -1100,8 +1132,8 @@ async function resolveAndEnrichDrug(
         console.log(
           JSON.stringify({
             event: "mfds_typo_recovered",
-            rawName,
-            recoveredName,
+            rawLen: rawName.length,
+            recoveredLen: recoveredName.length,
           }),
         );
         return resolveAndEnrichDrug(recoveredName, env, false);
@@ -1199,7 +1231,7 @@ async function resolveAndEnrichDrug(
     drug,
     contraindications,
     brandMismatchBlocked: false,
-    shouldCache: !pillFetchFailed,
+    shouldCache: !pillFetchFailed && !isMfdsFailed(efcyRes),
     hadMfdsFailure,
     isNonPill,
   };
@@ -1226,7 +1258,7 @@ async function tryRecoverSingleCharOcrTypo(
     }
   };
 
-  // 1) Fast local D1 lookup by 2-char prefix first
+  // 1) Fast local D1 lookup by 2-char prefix first — return early if unique match found (0 MFDS subrequests)
   try {
     const escapedPrefix = escapeLikePattern(prefix2);
     const d1Res = await env.PILL_LIGHT_DB.prepare(
@@ -1236,6 +1268,9 @@ async function tryRecoverSingleCharOcrTypo(
       .all<{ item_name: string }>();
     for (const row of d1Res.results ?? []) {
       registerCandidate(row.item_name);
+    }
+    if (candidatesByStem.size === 1) {
+      return Array.from(candidatesByStem.values())[0] ?? null;
     }
   } catch {
     // Best-effort D1 pre-check
@@ -1578,27 +1613,33 @@ async function upsertDrugsToD1(db: D1Database, drugs: DrugSummaryDto[]): Promise
            item_name = excluded.item_name,
            choseong = excluded.choseong,
            ingr_code = CASE
-             WHEN excluded.ingr_code IS NOT NULL
+             WHEN NULLIF(excluded.ingr_code, '') IS NOT NULL
                   AND excluded.ingr_code NOT LIKE 'MFDS_%'
                   AND excluded.ingr_code NOT LIKE 'OCR_%'
              THEN excluded.ingr_code
              ELSE COALESCE(drugs.ingr_code, excluded.ingr_code)
            END,
            ingr_name = CASE
-             WHEN excluded.ingr_code IS NOT NULL
+             WHEN NULLIF(excluded.ingr_code, '') IS NOT NULL
                   AND excluded.ingr_code NOT LIKE 'MFDS_%'
                   AND excluded.ingr_code NOT LIKE 'OCR_%'
              THEN excluded.ingr_name
              ELSE COALESCE(drugs.ingr_name, excluded.ingr_name)
            END,
            efficacy_group = CASE
-             WHEN excluded.ingr_code IS NOT NULL
+             WHEN NULLIF(excluded.ingr_code, '') IS NOT NULL
                   AND excluded.ingr_code NOT LIKE 'MFDS_%'
                   AND excluded.ingr_code NOT LIKE 'OCR_%'
              THEN excluded.efficacy_group
              ELSE COALESCE(NULLIF(drugs.efficacy_group, ''), excluded.efficacy_group)
            END,
-           one_line_efficacy = COALESCE(NULLIF(excluded.one_line_efficacy, ''), drugs.one_line_efficacy),
+           one_line_efficacy = CASE
+             WHEN excluded.one_line_efficacy IS NOT NULL
+                  AND excluded.one_line_efficacy != ''
+                  AND excluded.one_line_efficacy NOT IN ('식약처 등록 의약품', '처방약 (약봉투 복약안내 확인)')
+             THEN excluded.one_line_efficacy
+             ELSE COALESCE(NULLIF(drugs.one_line_efficacy, ''), excluded.one_line_efficacy)
+           END,
            caution_tag = COALESCE(excluded.caution_tag, drugs.caution_tag),
            pill_image_url = COALESCE(excluded.pill_image_url, drugs.pill_image_url),
            is_extended_release = MAX(drugs.is_extended_release, excluded.is_extended_release),

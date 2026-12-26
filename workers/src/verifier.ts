@@ -31,13 +31,13 @@ export const CAUTION_LINE_REGEX =
   /(중복\s*복용|병용\s*금지|함께\s*(복용하지|드시지)|복용하지\s*마|드시지\s*마|타\s*(진통제|해열제|감기약)|다른\s*(진통제|해열제|감기약)|등과\s*함께|등의?\s*(해열|진통|감기)|예\s*[:：]|성분이?\s*포함되어)/;
 
 const DOSAGE_UNIT_REGEX =
-  /(?:\d+(?:\.\d+)?(?:\s*\/\s*\d+(?:\.\d+)?)*\s*(?:mg|mcg|g|ml|iu|밀리그램|밀리그람|밀리그|밀리|그램|그람|밀리리터|정|캡슐|포|회)(?:\s*\/\s*\d*(?:\.\d+)?\s*(?:mg|mcg|g|ml|iu|밀리그램|밀리그람|밀리그|밀리|그램|그람|밀리리터|정|캡슐|포)?)?|\d+(?:\.\d+)?(?:\s*\/\s*\d+(?:\.\d+)?)+)/gi;
+  /(?:(?<![A-Za-z0-9])\d+(?:\.\d+)?(?:\s*\/\s*\d+(?:\.\d+)?)*\s*(?:mg|mcg|g|ml|iu|밀리그램|밀리그람|밀리그|밀리|그램|그람|밀리리터|정|캡슐|포|회)(?:\s*\/\s*\d*(?:\.\d+)?\s*(?:mg|mcg|g|ml|iu|밀리그램|밀리그람|밀리그|밀리|그램|그람|밀리리터|정|캡슐|포)?)?|\d+(?:\.\d+)?(?:\s*\/\s*\d+(?:\.\d+)?)+)/gi;
 const TRAILING_BARE_FORM_DOSAGE_REGEX =
   /(정|캡슐|캅셀|시럽|현탁액|내복액|과립|세립|연고|크림|액|겔)\s*\d+(?:\.\d+)?(?:\s*\/\s*\d*(?:\.\d+)?)*\s*$/g;
 const FORM_SUFFIX_REGEX =
-  /(내복액|현탁액|점안액|점이액|비강분무액|외용액|주사액|건조시럽|시럽|연질캡슐|경질캡슐|서방캡슐|장용캡슐|캡슐|캅셀|구강붕해정|이알서방정|서방정|장용정|츄어블정|발포정|설하정|츄정|세립|과립|산제|연고|크림|로션|패치|정|액|산|겔)$/;
+  /(내복액|현탁액|점안액|점이액|비강분무액|외용액|주사액|건조시럽|시럽|연질캡슐|경질캡슐|연질캅셀|경질캅셀|서방캡슐|장용캡슐|캡슐|캅셀|필름코팅정|구강붕해정|이알서방정|서방정|장용정|츄어블정|발포정|설하정|당의정|나정|츄정|세립|과립|산제|연고|크림|로션|패치|정|액|산|겔)$/;
 const SALT_HYDRATE_SUFFIX_REGEX =
-  /^(나트륨|칼륨|칼슘|마그네슘|수화물|무수물|염산염|말레산염|베실산염|메실산염|타르타르산염|인산염|황산염|시트르산염|푸마르산염|브롬화수소산염|아세테이트|숙시네이트)+$/;
+  /^(나트륨|칼륨|칼슘|마그네슘|일수화물|이수화물|삼수화물|반수화물|수화물|무수물|염산염|말레산염|베실산염|메실산염|타르타르산염|인산염|황산염|시트르산염|푸마르산염|브롬화수소산염|아세테이트|숙시네이트)+$/;
 const NON_PILL_NAME_REGEX =
   /(건조시럽|시럽|현탁액|과립|연고|크림|점안액|점이액|비강분무액|패치|주사액?|로션|외용액|산제|액$|산$|겔$)/;
 const NON_PILL_FORM_REGEX =
@@ -192,7 +192,7 @@ export function extractDosageFormCategory(name: string): DosageFormCategory {
 
 function extractReleaseModifier(name: string): "ER" | "IR" {
   const beforeParen = name.split(/[(\[]/)[0] ?? name;
-  return /이알|서방/.test(beforeParen) ? "ER" : "IR";
+  return /이알|서방|엑스엘|\b(ER|XR|SR|CR)\b/i.test(beforeParen) ? "ER" : "IR";
 }
 
 function decomposeHangulJamo(text: string): string {
@@ -239,11 +239,11 @@ export function isVerifiedProductNameMatch(scannedRawName: string, candidateItem
 
   const scannedForm = extractDosageFormCategory(scannedRawName);
   const candidateForm = extractDosageFormCategory(candidateItemName);
-  if (scannedForm !== null && candidateForm !== null) {
-    if (scannedForm !== candidateForm) return false;
-    if (extractReleaseModifier(scannedRawName) !== extractReleaseModifier(candidateItemName)) {
-      return false;
-    }
+  if (scannedForm !== null && candidateForm !== null && scannedForm !== candidateForm) {
+    return false;
+  }
+  if (extractReleaseModifier(scannedRawName) !== extractReleaseModifier(candidateItemName)) {
+    return false;
   }
 
   if (scannedStem === candidateStem) return true;

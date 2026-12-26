@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS drugs (
 CREATE INDEX IF NOT EXISTS idx_drugs_choseong ON drugs(choseong);
 CREATE INDEX IF NOT EXISTS idx_drugs_ingr_code ON drugs(ingr_code);
 CREATE INDEX IF NOT EXISTS idx_drugs_name ON drugs(item_name);
+CREATE INDEX IF NOT EXISTS idx_drugs_updated_at ON drugs(updated_at);
 
 CREATE TABLE IF NOT EXISTS dur_rules (
   ingr_code_a TEXT NOT NULL,
@@ -54,3 +55,4 @@ CREATE TABLE IF NOT EXISTS unmatched_drugs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_unmatched_drugs_count ON unmatched_drugs(miss_count DESC);
+CREATE INDEX IF NOT EXISTS idx_unmatched_drugs_last_seen ON unmatched_drugs(last_seen_at);
