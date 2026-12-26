@@ -630,4 +630,44 @@ class DurResultViewModelTest {
         advanceUntilIdle()
         assertTrue(vm.state.value.phase is DurAnalysisPhase.Exiting)
     }
+
+    @Test
+    fun replaceRecognizedDrugReportsManualCorrectionEvenWhenReportingFails() = runTest(dispatcher) {
+        val reported = mutableListOf<Pair<String, DrugSummary>>()
+        val original = DrugSummary(ItemSeq("ocr_1"), "렐만서방전")
+        val replacement = DrugSummary(
+            itemSeq = ItemSeq("202301694"),
+            name = "엘탄서방정30밀리그램",
+            ingredientCode = IngredientCode("M123456"),
+        )
+        val scanner = object : BagScannerRepository {
+            override suspend fun scanLatestCapturedBag(
+                onStageChanged: (BagScanStage) -> Unit,
+            ): ScannedPrescription = ScannedPrescription(listOf(original), dailyCount = 3, totalDays = 3)
+
+            override suspend fun reportManualCorrection(rawName: String, correctedDrug: DrugSummary) {
+                reported += rawName to correctedDrug
+                throw IllegalStateException("offline")
+            }
+        }
+        val vm = DurResultViewModel(
+            bagScannerRepository = scanner,
+            medicationRepository = FakeMedicationRepository(),
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(),
+        )
+
+        vm.onIntent(DurResultIntent.StartAnalysis)
+        advanceUntilIdle()
+        vm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+        advanceUntilIdle()
+
+        vm.onIntent(DurResultIntent.ReplaceRecognizedDrug(ItemSeq("ocr_1"), replacement))
+        advanceUntilIdle()
+
+        assertEquals(listOf("렐만서방전" to replacement), reported)
+        assertEquals(listOf(ItemSeq("202301694")), vm.state.value.prescription?.drugs?.map { it.itemSeq })
+        assertTrue(vm.state.value.phase is DurAnalysisPhase.SpinningToResult)
+    }
 }

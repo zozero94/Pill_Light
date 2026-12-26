@@ -136,6 +136,7 @@ interface OcrCorrectionEntry {
   matchedItemSeq: string;
   matchedName: string;
   visualCost: number;
+  source?: "auto" | "user_manual";
 }
 
 interface DrugMasterRow {
@@ -161,6 +162,7 @@ const DAILY_IP_SCAN_LIMIT = 45;
 const DAILY_IP_SEARCH_UPSTREAM_LIMIT = 200;
 const DAILY_IP_SEARCH_TOTAL_LIMIT = 1_000;
 const DAILY_IP_ENRICH_LIMIT = 60;
+const DAILY_IP_OCR_CORRECTION_LIMIT = 40;
 const MEMORY_QUOTA_MAX_ENTRIES = 4_096;
 const memoryQuotaFallback = new Map<string, number>();
 const MAX_SMALL_JSON_CHARS = 4_096;
@@ -211,6 +213,10 @@ export default {
 
       if (url.pathname === "/v1/bag/parse" && request.method === "POST") {
         return await handleBagParse(request, env, ctx, startedAt);
+      }
+
+      if (url.pathname === "/v1/ocr/corrections" && request.method === "POST") {
+        return await handleOcrCorrectionReport(request, env, ctx);
       }
 
       return jsonResponse({ error: "not_found" }, 404);
@@ -2367,6 +2373,85 @@ async function recordUnmatchedDrugsToD1(
   await db.batch(statements);
 }
 
+async function handleOcrCorrectionReport(
+  request: Request,
+  env: WorkerEnv,
+  ctx: ExecutionContext,
+): Promise<Response> {
+  const contentLength = Number(request.headers.get("content-length") ?? "0");
+  if (contentLength > MAX_SMALL_JSON_CHARS) {
+    return jsonResponse({ error: "payload_too_large" }, 413);
+  }
+  const rawBody = await request.text();
+  if (rawBody.length > MAX_SMALL_JSON_CHARS) {
+    return jsonResponse({ error: "payload_too_large" }, 413);
+  }
+  let parsedRaw: unknown;
+  try {
+    parsedRaw = JSON.parse(rawBody);
+  } catch {
+    return jsonResponse({ error: "invalid_json" }, 400);
+  }
+  if (!parsedRaw || typeof parsedRaw !== "object" || Array.isArray(parsedRaw)) {
+    return jsonResponse({ error: "invalid_json" }, 400);
+  }
+  const body = parsedRaw as {
+    rawName?: unknown;
+    matchedItemSeq?: unknown;
+    matchedName?: unknown;
+  };
+  const rawName = typeof body.rawName === "string" ? body.rawName.trim().slice(0, 80) : "";
+  const matchedItemSeq =
+    typeof body.matchedItemSeq === "string" ? body.matchedItemSeq.trim().slice(0, 40) : "";
+  const matchedName =
+    typeof body.matchedName === "string" ? body.matchedName.trim().slice(0, 80) : "";
+
+  if (
+    rawName.length < 2 ||
+    matchedItemSeq.length < 2 ||
+    matchedItemSeq.startsWith("ocr_") ||
+    matchedName.length < 2
+  ) {
+    return jsonResponse({ error: "invalid_correction" }, 400);
+  }
+  if (rawName === matchedName) {
+    return jsonResponse({ ok: true, ignored: true }, 200);
+  }
+
+  const ipRaw = request.headers.get("CF-Connecting-IP")?.trim() || "unknown-ip";
+  const quotaKey = `ocr_corr_ip:${await sha256Hex(QUOTA_HASH_SALT + ipRaw)}`;
+  const kstDate = kstDateString(Date.now());
+  const quota = await tryConsumeQuota(
+    env.PILL_LIGHT_DB,
+    quotaKey,
+    kstDate,
+    DAILY_IP_OCR_CORRECTION_LIMIT,
+  );
+  if (!quota.allowed) {
+    console.log(
+      JSON.stringify({ event: "ocr_correction_quota_exceeded", store: quota.store, kstDate }),
+    );
+    return jsonResponse({ error: "daily_quota_exceeded" }, 429);
+  }
+
+  console.log(
+    JSON.stringify({
+      event: "ocr_user_correction",
+      rawName,
+      matchedItemSeq,
+      matchedName,
+    }),
+  );
+
+  runBackgroundD1Write(ctx, "record_user_ocr_correction", () =>
+    recordOcrCorrectionsToD1(env.PILL_LIGHT_DB, [
+      { rawName, matchedItemSeq, matchedName, visualCost: 0, source: "user_manual" },
+    ]),
+  );
+
+  return jsonResponse({ ok: true }, 200);
+}
+
 async function recordOcrCorrectionsToD1(
   db: D1Database,
   entries: OcrCorrectionEntry[],
@@ -2376,9 +2461,9 @@ async function recordOcrCorrectionsToD1(
   const statements = entries.slice(0, 16).map((entry) =>
     db
       .prepare(
-        `INSERT INTO ocr_corrections (raw_name, matched_item_seq, matched_name, visual_cost, hit_count, last_seen_at)
-         VALUES (?1, ?2, ?3, ?4, 1, ?5)
-         ON CONFLICT(raw_name, matched_item_seq) DO UPDATE SET
+        `INSERT INTO ocr_corrections (raw_name, matched_item_seq, matched_name, visual_cost, source, hit_count, last_seen_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6)
+         ON CONFLICT(raw_name, matched_item_seq, source) DO UPDATE SET
            matched_name = excluded.matched_name,
            visual_cost = excluded.visual_cost,
            hit_count = ocr_corrections.hit_count + 1,
@@ -2389,6 +2474,7 @@ async function recordOcrCorrectionsToD1(
         entry.matchedItemSeq.slice(0, 40),
         entry.matchedName.slice(0, 120),
         entry.visualCost,
+        entry.source ?? "auto",
         nowIso,
       ),
   );

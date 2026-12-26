@@ -85,6 +85,10 @@ interface BagScannerRepository {
     suspend fun scanLatestCapturedBag(
         onStageChanged: (BagScanStage) -> Unit = {},
     ): ScannedPrescription
+    suspend fun reportManualCorrection(
+        rawName: String,
+        correctedDrug: DrugSummary,
+    ) = Unit
 }
 
 interface AlarmScheduler {

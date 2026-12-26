@@ -297,4 +297,52 @@ class EdgeBagScannerRepositoryTest {
         assertEquals("network_error", prematureEnd.errorCode)
         assertEquals(true, prematureEnd.isSystemFailure)
     }
+
+    @Test
+    fun `reportManualCorrection posts verified mapping, skips ocr and identical names, and swallows errors`() = runTest {
+        var capturedPath: String? = null
+        var capturedBody: String? = null
+        var shouldThrow = false
+        val transport = FakeTransport(
+            postHandler = { path, body, _ ->
+                if (shouldThrow) throw IllegalStateException("network down")
+                capturedPath = path
+                capturedBody = body
+                EdgeHttpResponse(200, """{"ok":true}""")
+            },
+        )
+        val api = PillLightEdgeApi(transport = transport, deviceIdProvider = { "test-device-corr" })
+        val catalog = HybridDrugCatalogRepository(edgeApi = api)
+        val repo = EdgeBagScannerRepository(api, catalog, LocalDemoBagScannerRepository(catalog))
+
+        val verified = zero.friends.pilllight.core.model.DrugSummary(
+            itemSeq = ItemSeq("202301694"),
+            name = "엘탄서방정30밀리그램",
+            ingredientCode = IngredientCode("M123456"),
+        )
+        repo.reportManualCorrection("렐만서방전", verified)
+        assertEquals(1, transport.postCalls)
+        assertEquals("/v1/ocr/corrections", capturedPath)
+        assertEquals(
+            """{"rawName":"렐만서방전","matchedItemSeq":"202301694","matchedName":"엘탄서방정30밀리그램"}""",
+            capturedBody,
+        )
+
+        // ocr_* target must be ignored
+        val unverified = zero.friends.pilllight.core.model.DrugSummary(
+            itemSeq = ItemSeq("ocr_1"),
+            name = "미확인약",
+        )
+        repo.reportManualCorrection("렐만서방전", unverified)
+        assertEquals(1, transport.postCalls)
+
+        // identical name must be ignored
+        repo.reportManualCorrection("엘탄서방정30밀리그램", verified)
+        assertEquals(1, transport.postCalls)
+
+        // network error must not propagate
+        shouldThrow = true
+        repo.reportManualCorrection("렐만서방전", verified)
+        assertEquals(2, transport.postCalls)
+    }
 }

@@ -187,6 +187,13 @@ private data class EdgeDrugEnrichRequest(
 )
 
 @Serializable
+private data class EdgeOcrCorrectionRequest(
+    val rawName: String,
+    val matchedItemSeq: ItemSeq,
+    val matchedName: String,
+)
+
+@Serializable
 data class EdgeDrugEnrichResponse(
     val drug: DrugSummary,
     val contraindicationPairs: List<EdgeContraindicationDto> = emptyList(),
@@ -370,5 +377,43 @@ class PillLightEdgeApi(
         return runCatching {
             json.decodeFromString<EdgeDrugEnrichResponse>(response.body)
         }.getOrNull()
+    }
+
+    suspend fun reportOcrCorrection(
+        rawName: String,
+        matchedItemSeq: ItemSeq,
+        matchedName: String,
+    ): Boolean {
+        val cleanRaw = rawName.trim()
+        val cleanSeq = matchedItemSeq.value.trim()
+        val cleanMatched = matchedName.trim()
+        if (
+            cleanRaw.length < 2 ||
+            cleanSeq.length < 2 ||
+            cleanSeq.startsWith("ocr_") ||
+            cleanMatched.length < 2 ||
+            cleanRaw == cleanMatched
+        ) {
+            return false
+        }
+        val body = json.encodeToString(
+            EdgeOcrCorrectionRequest(
+                rawName = cleanRaw,
+                matchedItemSeq = ItemSeq(cleanSeq),
+                matchedName = cleanMatched,
+            ),
+        )
+        val response = try {
+            transport.postJson(
+                path = "/v1/ocr/corrections",
+                body = body,
+                headers = mapOf("X-Device-Id" to deviceIdProvider()),
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            return false
+        }
+        return response.statusCode in 200..299
     }
 }

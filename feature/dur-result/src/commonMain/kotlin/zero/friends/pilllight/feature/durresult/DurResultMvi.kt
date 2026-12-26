@@ -444,7 +444,17 @@ class DurResultViewModel(
         if (currentState.phase is DurAnalysisPhase.RegisteringAlarms) return
         val currentContent = currentState.evaluatedContent ?: return
         val currentPrescription = currentContent.prescription
-        if (currentPrescription.drugs.none { it.itemSeq == oldItemSeq }) return
+        val originalDrug = currentPrescription.drugs.firstOrNull { it.itemSeq == oldItemSeq } ?: return
+        if (originalDrug.name.trim() != replacement.name.trim() && replacement.isCatalogVerified) {
+            viewModelScope.launch {
+                runCatching {
+                    bagScannerRepository.reportManualCorrection(
+                        rawName = originalDrug.name,
+                        correctedDrug = replacement,
+                    )
+                }
+            }
+        }
         val seen = HashSet<ItemSeq>()
         val replaced = buildList {
             for (drug in currentPrescription.drugs) {

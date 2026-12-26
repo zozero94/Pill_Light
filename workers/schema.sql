@@ -93,9 +93,10 @@ CREATE TABLE IF NOT EXISTS ocr_corrections (
   matched_item_seq TEXT NOT NULL,
   matched_name TEXT NOT NULL,
   visual_cost REAL NOT NULL,
+  source TEXT NOT NULL DEFAULT 'auto',
   hit_count INTEGER NOT NULL DEFAULT 1,
   last_seen_at TEXT NOT NULL,
-  PRIMARY KEY (raw_name, matched_item_seq)
+  PRIMARY KEY (raw_name, matched_item_seq, source)
 );
 
 CREATE INDEX IF NOT EXISTS idx_ocr_corrections_last_seen ON ocr_corrections(last_seen_at);

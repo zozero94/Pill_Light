@@ -743,6 +743,20 @@ class EdgeBagScannerRepository(
         )
     }
 
+    override suspend fun reportManualCorrection(
+        rawName: String,
+        correctedDrug: DrugSummary,
+    ) {
+        if (!correctedDrug.isCatalogVerified) return
+        withTimeoutOrNull(3_000L) {
+            edgeApi.reportOcrCorrection(
+                rawName = rawName,
+                matchedItemSeq = correctedDrug.itemSeq,
+                matchedName = correctedDrug.name,
+            )
+        }
+    }
+
     private fun isNoOpPreviewMarker(bytes: ByteArray): Boolean =
         bytes.size == 4 &&
             bytes[0] == 0xFF.toByte() &&
