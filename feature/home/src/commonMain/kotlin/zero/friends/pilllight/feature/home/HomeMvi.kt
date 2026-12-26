@@ -682,7 +682,7 @@ fun HomeScreen(
                             "약봉투를 촬영하면 성분 충돌 검사와\n복약 알림을 바로 시작할 수 있어요"
                         },
                         primaryAction = YakEmptyCardAction(
-                            label = "약봉투 1초 촬영하기",
+                            label = "약봉투 촬영하기",
                             onClick = { onIntent(HomeIntent.OpenCamera) },
                             testTag = YakTestTags.HOME_SCAN_BTN,
                             showCameraIcon = true,

@@ -835,7 +835,7 @@ private fun MyBagsEmptyCard(
         modifier = modifier,
         primaryAction = if (showActions) {
             YakEmptyCardAction(
-                label = "약봉투 1초 촬영하기",
+                label = "약봉투 촬영하기",
                 onClick = onOpenCamera,
                 testTag = YakTestTags.MY_BAGS_EMPTY_SCAN_BTN,
                 showCameraIcon = true,
