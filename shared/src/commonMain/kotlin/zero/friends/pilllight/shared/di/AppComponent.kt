@@ -91,7 +91,7 @@ abstract class AppComponent(
         clockProvider: ClockProvider,
         alarmScheduler: AlarmScheduler,
         drugCatalogRepository: DrugCatalogRepository,
-    ): (SearchPurpose) -> MedicineSearchViewModel = { purpose ->
+    ): (Int, SearchPurpose) -> MedicineSearchViewModel = { sessionId, purpose ->
         MedicineSearchViewModel(
             searchDrugsUseCase = searchDrugsByChoseongUseCase,
             medicationRepository = medicationRepository,
@@ -99,6 +99,7 @@ abstract class AppComponent(
             alarmScheduler = alarmScheduler,
             drugCatalogRepository = drugCatalogRepository,
             purpose = purpose,
+            initialSessionId = sessionId,
         )
     }
 
@@ -120,7 +121,7 @@ abstract class AppComponent(
     abstract val myBagsViewModelFactory: () -> MyBagsViewModel
     abstract val cameraViewModelFactory: () -> CameraViewModel
     abstract val durResultViewModelFactory: () -> DurResultViewModel
-    abstract val medicineSearchViewModelFactory: (SearchPurpose) -> MedicineSearchViewModel
+    abstract val medicineSearchViewModelFactory: (Int, SearchPurpose) -> MedicineSearchViewModel
 }
 
 expect fun createAppComponent(

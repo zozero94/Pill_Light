@@ -127,16 +127,22 @@ fun MyBagsScreen(
 ) {
     val scrollState = rememberScrollState()
     val density = LocalDensity.current
-    val cardBoundsMap = remember { mutableMapOf<CardGroupId, CardVerticalBounds>() }
+    val cardBoundsMap = remember { mutableMapOf<String, CardVerticalBounds>() }
     val activeDragOffsetYState = remember { mutableFloatStateOf(0f) }
     var activeDragStartBounds by remember { mutableStateOf<CardVerticalBounds?>(null) }
     var activeDragStartScrollValue by remember { mutableIntStateOf(0) }
     var scrollViewportHeightPx by remember { mutableFloatStateOf(0f) }
     var cardsColumnTopInScrollPx by remember { mutableFloatStateOf(0f) }
 
+    val visibleCards = remember(state.selectedFilter, state.activeCards, state.completedCards) {
+        state.visibleCards
+    }
+    val showEmptyState = visibleCards.isEmpty()
+    val showDragHint = !state.isCompletedTab && visibleCards.size >= 2 && !state.dragHintDismissed
+
     val currentStartBounds by rememberUpdatedState(activeDragStartBounds)
     val currentStartScrollValue by rememberUpdatedState(activeDragStartScrollValue)
-    val currentVisibleCardsForScroll by rememberUpdatedState(state.visibleCards)
+    val currentVisibleCardsForScroll by rememberUpdatedState(visibleCards)
     val isAnySheetOpen = state.isAnySheetOpen
     val draggingState = state.dragState as? CardDragState.Dragging
 
@@ -175,7 +181,7 @@ fun MyBagsScreen(
                 if (consumed != 0f) {
                     val updatedDelta = activeDragOffsetYState.floatValue + (scrollState.value - currentStartScrollValue)
                     val orderedBounds = currentVisibleCardsForScroll.mapNotNull {
-                        cardBoundsMap[it.cardGroupId]
+                        cardBoundsMap[it.cardGroupId.value]
                     }
                     val target = resolveMyBagDragTarget(
                         draggedCardGroupId = draggedId,
@@ -206,7 +212,7 @@ fun MyBagsScreen(
         ) {
             YakCollapsingTopBarContainer(
                 scrollState = scrollState,
-                resetKey = state.selectedFilter to state.showEmptyState,
+                resetKey = state.selectedFilter to showEmptyState,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
@@ -317,7 +323,7 @@ fun MyBagsScreen(
 
                 // 1-Line Drag Hint Banner (when >= 2 active cards before first merge/dismiss)
                 AnimatedVisibility(
-                    visible = state.showDragHint,
+                    visible = showDragHint,
                     enter = fadeIn() + expandVertically(),
                     exit = fadeOut() + shrinkVertically(),
                 ) {
@@ -351,7 +357,7 @@ fun MyBagsScreen(
                     }
                 }
 
-                if (state.showEmptyState) {
+                if (showEmptyState) {
                     MyBagsEmptyCard(
                         selectedFilter = state.selectedFilter,
                         onOpenCamera = { onIntent(MyBagsIntent.OpenCamera) },
@@ -361,7 +367,6 @@ fun MyBagsScreen(
                             .padding(vertical = 12.dp),
                     )
                 } else {
-                    val visibleCards = state.visibleCards
                     val currentVisibleCards by rememberUpdatedState(visibleCards)
                     val currentIsCompletedTab by rememberUpdatedState(state.isCompletedTab)
 
@@ -389,7 +394,7 @@ fun MyBagsScreen(
                                 ReorderInsertionDivider()
                             }
 
-                            key(card.cardGroupId) {
+                            key(card.cardGroupId.value) {
                             val dragScale by animateFloatAsState(
                                 targetValue = when {
                                     isDragged -> 1.03f
@@ -438,7 +443,7 @@ fun MyBagsScreen(
                                     .onGloballyPositioned { coords ->
                                         val top = coords.positionInParent().y
                                         val bottom = top + coords.size.height.toFloat()
-                                        cardBoundsMap[card.cardGroupId] = CardVerticalBounds(
+                                        cardBoundsMap[card.cardGroupId.value] = CardVerticalBounds(
                                             cardGroupId = card.cardGroupId,
                                             topPx = top,
                                             bottomPx = bottom,
@@ -461,12 +466,12 @@ fun MyBagsScreen(
                                             Modifier
                                         },
                                     )
-                                    .pointerInput(card.cardGroupId, currentIsCompletedTab) {
+                                    .pointerInput(card.cardGroupId.value, currentIsCompletedTab) {
                                         if (currentIsCompletedTab) return@pointerInput
                                         detectDragGesturesAfterLongPress(
                                             onDragStart = {
                                                 activeDragOffsetYState.floatValue = 0f
-                                                activeDragStartBounds = cardBoundsMap[card.cardGroupId]
+                                                activeDragStartBounds = cardBoundsMap[card.cardGroupId.value]
                                                 activeDragStartScrollValue = scrollState.value
                                                 onIntent(MyBagsIntent.StartDrag(card.cardGroupId))
                                             },
@@ -488,10 +493,10 @@ fun MyBagsScreen(
                                                 val effectiveDelta = activeDragOffsetYState.floatValue +
                                                     (scrollState.value - activeDragStartScrollValue)
                                                 val orderedBounds = currentVisibleCards.mapNotNull {
-                                                    cardBoundsMap[it.cardGroupId]
+                                                    cardBoundsMap[it.cardGroupId.value]
                                                 }
                                                 val selfBounds = activeDragStartBounds
-                                                    ?: cardBoundsMap[card.cardGroupId]
+                                                    ?: cardBoundsMap[card.cardGroupId.value]
                                                     ?: return@detectDragGesturesAfterLongPress
                                                 val target = resolveMyBagDragTarget(
                                                     draggedCardGroupId = card.cardGroupId,
@@ -508,8 +513,7 @@ fun MyBagsScreen(
                             }
                         }
 
-                        val nonDraggedCount = visibleCards.count { it.cardGroupId != draggingState?.draggedCardGroupId }
-                        if (reorderHover != null && reorderHover.insertIndex >= nonDraggedCount) {
+                        if (reorderHover != null && reorderHover.insertIndex >= nonDraggedIndex) {
                             ReorderInsertionDivider()
                         }
                     }

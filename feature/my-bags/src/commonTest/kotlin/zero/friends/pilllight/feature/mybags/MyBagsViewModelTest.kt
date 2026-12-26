@@ -358,4 +358,56 @@ class MyBagsViewModelTest {
             ),
         )
     }
+
+    @Test
+    fun folderManageSheetRenamesWithMaxLengthAndAsNeededSortsAfterScheduledOnTie() = runTest(dispatcher) {
+        val medRepo = FakeMedicationRepository(
+            initial = listOf(
+                ActiveMedication(
+                    id = MedicationId("prn-tie"),
+                    prescriptionId = PrescriptionId("prn-tie"),
+                    drug = DrugSummary(ItemSeq("1"), "상비약", IngredientCode("C1"), "성분1", "해열", "완화"),
+                    schedule = DosageSchedule.AsNeeded,
+                    sortOrder = 0,
+                ),
+                ActiveMedication(
+                    id = MedicationId("rx-late"),
+                    prescriptionId = PrescriptionId("rx-late"),
+                    drug = DrugSummary(ItemSeq("2"), "저녁약", IngredientCode("C2"), "성분2", "위장", "보호"),
+                    schedule = DosageSchedule.Scheduled(1, 10, 10, EpochMinute(18 * 60L)),
+                    sortOrder = 0,
+                ),
+                ActiveMedication(
+                    id = MedicationId("rx-early"),
+                    prescriptionId = PrescriptionId("rx-early"),
+                    drug = DrugSummary(ItemSeq("3"), "아침약", IngredientCode("C3"), "성분3", "혈압", "관리"),
+                    schedule = DosageSchedule.Scheduled(1, 10, 10, EpochMinute(8 * 60L)),
+                    sortOrder = 0,
+                ),
+            ),
+        )
+        val folder = medRepo.createFolder("기존폴더", emptyList(), EpochMinute(10L))
+        val vm = MyBagsViewModel(medRepo, EvaluateDurSignalUseCase(FakeDrugCatalogRepository()), FakeClockProvider(), durDispatcher = dispatcher)
+        advanceUntilIdle()
+
+        assertEquals(
+            listOf(CardGroupId("rx-early"), CardGroupId("rx-late"), CardGroupId("prn-tie")),
+            vm.state.value.activeCards.map { it.cardGroupId },
+        )
+
+        vm.onIntent(MyBagsIntent.SelectFilter(BagFilterTab.Folder(folder.id, folder.name)))
+        vm.onIntent(MyBagsIntent.OpenFolderManageSheet(folder))
+        assertTrue(vm.state.value.sheetState is MyBagsSheetState.FolderManage)
+        vm.onIntent(MyBagsIntent.UpdateManageFolderRename("아주긴폴더이름테스트123"))
+        val clipped = (vm.state.value.sheetState as MyBagsSheetState.FolderManage).renameInput
+        assertEquals(MyBagsSheetState.CreateFolder.MAX_NAME_LENGTH, clipped.length)
+
+        vm.onIntent(MyBagsIntent.UpdateManageFolderRename("영양제"))
+        vm.onIntent(MyBagsIntent.SubmitRenameFolder)
+        advanceUntilIdle()
+
+        assertEquals(MyBagsSheetState.Hidden, vm.state.value.sheetState)
+        assertEquals(BagFilterTab.Folder(folder.id, "영양제"), vm.state.value.selectedFilter)
+        assertEquals("영양제", vm.state.value.folders.single().name)
+    }
 }

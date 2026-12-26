@@ -35,5 +35,8 @@ kotlin {
         commonMain.dependencies {
             implementation(libs.kotlin.serialization.json)
         }
+        commonTest.dependencies {
+            implementation(kotlin("test"))
+        }
     }
 }

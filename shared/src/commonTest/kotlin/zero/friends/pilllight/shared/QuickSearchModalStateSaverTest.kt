@@ -1,0 +1,48 @@
+package zero.friends.pilllight.shared
+
+import androidx.compose.runtime.saveable.SaverScope
+import zero.friends.pilllight.core.model.FolderId
+import zero.friends.pilllight.core.model.ItemSeq
+import kotlin.test.Test
+import kotlin.test.assertEquals
+
+class QuickSearchModalStateSaverTest {
+
+    private val saverScope = SaverScope { true }
+
+    @Test
+    fun roundTripsHiddenAddAndReplaceStates() {
+        val cases = listOf(
+            QuickSearchModalState.Hidden,
+            QuickSearchModalState.AddMedication(sessionId = 1, targetFolderId = null),
+            QuickSearchModalState.AddMedication(sessionId = 2, targetFolderId = FolderId("folder-vit")),
+            QuickSearchModalState.ReplaceDurDrug(sessionId = 3, targetItemSeq = ItemSeq("ocr_keltu")),
+        )
+
+        for (original in cases) {
+            val saved = with(QuickSearchModalStateSaver) { saverScope.save(original) }
+            val restored = QuickSearchModalStateSaver.restore(saved!!)
+            assertEquals(original, restored)
+        }
+    }
+
+    @Test
+    fun corruptedPayloadsFallbackSafelyToHiddenOrNullFolder() {
+        assertEquals(
+            QuickSearchModalState.Hidden,
+            QuickSearchModalStateSaver.restore(listOf("unknown", 1, "x")),
+        )
+        assertEquals(
+            QuickSearchModalState.Hidden,
+            QuickSearchModalStateSaver.restore(listOf("replace", 3, "")),
+        )
+        assertEquals(
+            QuickSearchModalState.Hidden,
+            QuickSearchModalStateSaver.restore(listOf("replace", 3, null)),
+        )
+        assertEquals(
+            QuickSearchModalState.AddMedication(sessionId = 0, targetFolderId = null),
+            QuickSearchModalStateSaver.restore(listOf("add", "not-int", "")),
+        )
+    }
+}

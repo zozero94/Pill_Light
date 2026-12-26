@@ -3,7 +3,9 @@ package zero.friends.pilllight.feature.durresult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -160,7 +162,8 @@ class DurResultViewModelTest {
 
         vm.onIntent(DurResultIntent.RetryCapture)
         advanceUntilIdle()
-        assertTrue(vm.state.value.phase is DurAnalysisPhase.Idle)
+        assertTrue(vm.state.value.phase is DurAnalysisPhase.Failed)
+        assertFalse(vm.state.value.isRouletteSpinning)
         assertEquals(DurResultEffect.NavigateBackToCamera, vm.effect.first())
     }
 
@@ -294,9 +297,9 @@ class DurResultViewModelTest {
             clockProvider = FakeClockProvider(epochMinutes = EpochMinute(12 * 60L), hour = 12, minute = 0),
         )
 
-        // Premature tap before prescription arrives must keep roulette spinning
+        // Premature tap before prescription arrives must keep Idle phase
         vm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
-        assertTrue(vm.state.value.isRouletteSpinning)
+        assertTrue(vm.state.value.phase is DurAnalysisPhase.Idle)
 
         vm.onIntent(DurResultIntent.StartAnalysis)
         vm.onIntent(DurResultIntent.StartAnalysis)
@@ -407,7 +410,7 @@ class DurResultViewModelTest {
         vm.onIntent(DurResultIntent.ReplaceRecognizedDrug(ItemSeq("ocr_keltu"), replacement))
         // Premature finish during Reevaluating must be ignored
         vm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
-        assertTrue(vm.state.value.isRouletteSpinning)
+        assertTrue(vm.state.value.phase is DurAnalysisPhase.Reevaluating)
 
         advanceUntilIdle()
 
@@ -417,5 +420,167 @@ class DurResultViewModelTest {
         assertEquals(0, vm.state.value.unverifiedDrugCount)
         assertEquals(listOf(ItemSeq("200704314")), vm.state.value.prescription!!.drugs.map { it.itemSeq })
         assertEquals(DurSignal.DANGER, vm.state.value.durResult.overallSignal)
+    }
+
+    @Test
+    fun removeDrugWhileReevaluatingExitsToSpinningAndNeverStalls() = runTest(dispatcher) {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val unverified = DrugSummary(ItemSeq("ocr_1"), "켈투비정", IngredientCode("OCR_1"), "켈투비정", "", "처방약")
+        val kept = DrugSummary(ItemSeq("202100001"), "타이레놀정", IngredientCode("INGR_ACET"), "아세트아미노펜", "해열진통", "해열")
+        val replacement = DrugSummary(ItemSeq("200704314"), "펠루비정", IngredientCode("INGR_PELU"), "펠루비프로펜", "소염진통", "소염")
+        var blockCatalog = false
+        val gatedCatalog = object : zero.friends.pilllight.domain.repository.DrugCatalogRepository {
+            override suspend fun getAllDrugs() = emptyList<DrugSummary>()
+            override suspend fun getContraindicationPairs(): Set<Pair<IngredientCode, IngredientCode>> {
+                if (blockCatalog) gate.await()
+                return setOf(IngredientCode("INGR_PELU") to IngredientCode("INGR_ACET"))
+            }
+        }
+        val vm = DurResultViewModel(
+            bagScannerRepository = FakeBagScannerRepository(ScannedPrescription(listOf(unverified, kept), dailyCount = 3, totalDays = 3)),
+            medicationRepository = FakeMedicationRepository(),
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(gatedCatalog),
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(),
+        )
+        val effects = mutableListOf<DurResultEffect>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.effect.collect { effects += it }
+        }
+        vm.onIntent(DurResultIntent.StartAnalysis)
+        advanceUntilIdle()
+
+        blockCatalog = true
+        vm.onIntent(DurResultIntent.ReplaceRecognizedDrug(ItemSeq("ocr_1"), replacement))
+        testScheduler.runCurrent()
+        assertTrue(vm.state.value.phase is DurAnalysisPhase.Reevaluating)
+
+        // Removing while Reevaluating cancels old job and completes cleanly back to SpinningToResult
+        vm.onIntent(DurResultIntent.RemoveRecognizedDrug(ItemSeq("200704314")))
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(vm.state.value.phase is DurAnalysisPhase.SpinningToResult)
+        assertEquals(DurSignal.SAFE, vm.state.value.durResult.overallSignal)
+        assertEquals(listOf(ItemSeq("202100001")), vm.state.value.prescription?.drugs?.map { it.itemSeq })
+        assertTrue(effects.any { it is DurResultEffect.WrongDrugRemoved && it.remainingCount == 1 })
+    }
+
+    @Test
+    fun registeringAlarmsBlocksConcurrentEditsAndSurfacesFailures() = runTest(dispatcher) {
+        val sampleDrug = DrugSummary(ItemSeq("1"), "록소프로펜정", IngredientCode("INGR_LOXO"), "록소프로펜", "소염진통", "완화")
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var registerCalls = 0
+        var shouldFail = false
+        val baseRepo = FakeMedicationRepository()
+        val controlledRepo = object : zero.friends.pilllight.domain.repository.MedicationRepository by baseRepo {
+            override suspend fun registerPrescriptionSchedule(
+                medications: List<ActiveMedication>,
+                alarmEpochMinutes: List<EpochMinute>,
+                mealRelation: String,
+            ) {
+                registerCalls += 1
+                gate.await()
+                if (shouldFail) error("disk full")
+                baseRepo.registerPrescriptionSchedule(medications, alarmEpochMinutes, mealRelation)
+            }
+        }
+        val vm = DurResultViewModel(
+            bagScannerRepository = FakeBagScannerRepository(ScannedPrescription(listOf(sampleDrug), dailyCount = 3, totalDays = 3)),
+            medicationRepository = controlledRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(),
+        )
+        vm.onIntent(DurResultIntent.StartAnalysis)
+        advanceUntilIdle()
+        vm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+        assertTrue(vm.state.value.phase is DurAnalysisPhase.Settled)
+
+        shouldFail = true
+        vm.onIntent(DurResultIntent.ConfirmRegisterAlarms)
+        testScheduler.runCurrent()
+        assertTrue(vm.state.value.phase is DurAnalysisPhase.RegisteringAlarms)
+
+        // Duplicate tap and drug removal during RegisteringAlarms must be ignored
+        vm.onIntent(DurResultIntent.ConfirmRegisterAlarms)
+        vm.onIntent(DurResultIntent.RemoveRecognizedDrug(ItemSeq("1")))
+        vm.onIntent(DurResultIntent.RetryCapture)
+        testScheduler.runCurrent()
+        assertEquals(1, registerCalls)
+        assertTrue(vm.state.value.phase is DurAnalysisPhase.RegisteringAlarms)
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(1, registerCalls)
+        assertEquals(listOf(ItemSeq("1")), vm.state.value.prescription?.drugs?.map { it.itemSeq })
+        assertTrue(vm.state.value.phase is DurAnalysisPhase.Settled)
+        assertEquals("disk full", vm.state.value.registrationError)
+        assertEquals(DurResultEffect.RegistrationFailed("disk full"), vm.effect.first())
+    }
+
+    @Test
+    fun retryCaptureCancelsInFlightScanWithoutOverwritingPhase() = runTest(dispatcher) {
+        val gate = kotlinx.coroutines.CompletableDeferred<ScannedPrescription>()
+        val slowScanner = object : BagScannerRepository {
+            override suspend fun scanLatestCapturedBag(): ScannedPrescription = gate.await()
+        }
+        val vm = DurResultViewModel(
+            bagScannerRepository = slowScanner,
+            medicationRepository = FakeMedicationRepository(),
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(),
+        )
+        val effects = mutableListOf<DurResultEffect>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.effect.collect { effects += it }
+        }
+
+        vm.onIntent(DurResultIntent.StartAnalysis)
+        testScheduler.runCurrent()
+        assertTrue(vm.state.value.phase is DurAnalysisPhase.Scanning)
+
+        vm.onIntent(DurResultIntent.RetryCapture)
+        testScheduler.runCurrent()
+        assertTrue(vm.state.value.phase is DurAnalysisPhase.Exiting)
+        assertFalse(vm.state.value.isRouletteSpinning)
+        assertEquals(listOf<DurResultEffect>(DurResultEffect.NavigateBackToCamera), effects)
+
+        gate.complete(ScannedPrescription(listOf(DrugSummary(ItemSeq("1"), "약")), dailyCount = 3, totalDays = 3))
+        advanceUntilIdle()
+        assertTrue(vm.state.value.phase is DurAnalysisPhase.Exiting)
+        assertEquals(listOf<DurResultEffect>(DurResultEffect.NavigateBackToCamera), effects)
+    }
+
+    @Test
+    fun retryCaptureIgnoresLateScanFailure() = runTest(dispatcher) {
+        val gate = kotlinx.coroutines.CompletableDeferred<ScannedPrescription>()
+        val slowScanner = object : BagScannerRepository {
+            override suspend fun scanLatestCapturedBag(): ScannedPrescription = gate.await()
+        }
+        val vm = DurResultViewModel(
+            bagScannerRepository = slowScanner,
+            medicationRepository = FakeMedicationRepository(),
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(),
+        )
+        val effects = mutableListOf<DurResultEffect>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.effect.collect { effects += it }
+        }
+
+        vm.onIntent(DurResultIntent.StartAnalysis)
+        testScheduler.runCurrent()
+        assertTrue(vm.state.value.phase is DurAnalysisPhase.Scanning)
+
+        vm.onIntent(DurResultIntent.RetryCapture)
+        gate.completeExceptionally(IllegalStateException("late boom"))
+        advanceUntilIdle()
+
+        assertTrue(vm.state.value.phase is DurAnalysisPhase.Exiting)
+        assertEquals(listOf<DurResultEffect>(DurResultEffect.NavigateBackToCamera), effects)
     }
 }

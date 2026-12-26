@@ -78,7 +78,6 @@ sealed interface PermissionPromptState {
     data object NotRequestedYet : PermissionPromptState
     data object DeniedDialogVisible : PermissionPromptState
     data object DeniedDialogDismissed : PermissionPromptState
-    data object AllGranted : PermissionPromptState
 }
 
 sealed interface OnboardingStep {
@@ -86,7 +85,7 @@ sealed interface OnboardingStep {
     data class Permissions(
         val promptState: PermissionPromptState = PermissionPromptState.NotRequestedYet,
     ) : OnboardingStep
-    data object Skipped : OnboardingStep
+    data object Completed : OnboardingStep
 }
 
 data class OnboardingUiState(
@@ -97,15 +96,14 @@ data class OnboardingUiState(
     val cameraGranted: Boolean get() = permissions.cameraGranted
     val notificationGranted: Boolean get() = permissions.notificationGranted
     val allRequiredGranted: Boolean get() = permissions.allRequiredGranted
-    val skippedPermissions: Boolean get() = step is OnboardingStep.Skipped
     val hasRequestedPermissions: Boolean
         get() = when (val s = step) {
             is OnboardingStep.Permissions -> s.promptState != PermissionPromptState.NotRequestedYet
-            else -> false
+            OnboardingStep.Splash, OnboardingStep.Completed -> false
         }
     val showSettingsDialog: Boolean
         get() = (step as? OnboardingStep.Permissions)?.promptState == PermissionPromptState.DeniedDialogVisible
-    val canEnterMainApp: Boolean get() = allRequiredGranted || skippedPermissions
+    val canEnterMainApp: Boolean get() = step is OnboardingStep.Completed
 }
 
 sealed interface OnboardingIntent : UiIntent {
@@ -148,12 +146,12 @@ class OnboardingViewModel : MviViewModel<OnboardingUiState, OnboardingIntent, On
         when (intent) {
             OnboardingIntent.CompleteSplash -> {
                 if (currentState.step is OnboardingStep.Splash) {
-                    val prompt = if (currentState.allRequiredGranted) {
-                        PermissionPromptState.AllGranted
+                    val nextStep = if (currentState.allRequiredGranted) {
+                        OnboardingStep.Completed
                     } else {
-                        PermissionPromptState.NotRequestedYet
+                        OnboardingStep.Permissions(PermissionPromptState.NotRequestedYet)
                     }
-                    updateState { copy(step = OnboardingStep.Permissions(prompt)) }
+                    updateState { copy(step = nextStep) }
                 }
             }
 
@@ -163,15 +161,10 @@ class OnboardingViewModel : MviViewModel<OnboardingUiState, OnboardingIntent, On
                     notificationGranted = intent.notificationGranted,
                 )
                 updateState {
-                    val nextStep = when (val s = step) {
-                        is OnboardingStep.Permissions -> {
-                            if (updated.allRequiredGranted) {
-                                OnboardingStep.Permissions(PermissionPromptState.AllGranted)
-                            } else {
-                                s
-                            }
-                        }
-                        else -> s
+                    val nextStep = if (step is OnboardingStep.Permissions && updated.allRequiredGranted) {
+                        OnboardingStep.Completed
+                    } else {
+                        step
                     }
                     copy(step = nextStep, permissions = updated)
                 }
@@ -179,6 +172,7 @@ class OnboardingViewModel : MviViewModel<OnboardingUiState, OnboardingIntent, On
 
             OnboardingIntent.ClickAllowAll -> {
                 if (currentState.allRequiredGranted) {
+                    updateState { copy(step = OnboardingStep.Completed) }
                     sendEffect(OnboardingEffect.ContinueToHome)
                 } else {
                     sendEffect(OnboardingEffect.RequestSystemPermissions)
@@ -186,20 +180,11 @@ class OnboardingViewModel : MviViewModel<OnboardingUiState, OnboardingIntent, On
             }
 
             OnboardingIntent.ClickSkip -> {
-                updateState { copy(step = OnboardingStep.Skipped) }
+                updateState { copy(step = OnboardingStep.Completed) }
                 sendEffect(OnboardingEffect.ContinueToHome)
             }
 
-            OnboardingIntent.DismissSettingsDialog -> {
-                updateState {
-                    val nextStep = if (step is OnboardingStep.Permissions) {
-                        OnboardingStep.Permissions(PermissionPromptState.DeniedDialogDismissed)
-                    } else {
-                        step
-                    }
-                    copy(step = nextStep)
-                }
-            }
+            OnboardingIntent.DismissSettingsDialog -> dismissSettingsDialog()
 
             OnboardingIntent.ConfirmOpenSettings -> {
                 val target = if (currentState.cameraGranted && !currentState.notificationGranted) {
@@ -207,14 +192,7 @@ class OnboardingViewModel : MviViewModel<OnboardingUiState, OnboardingIntent, On
                 } else {
                     AppSettingsTarget.APP_SETTINGS
                 }
-                updateState {
-                    val nextStep = if (step is OnboardingStep.Permissions) {
-                        OnboardingStep.Permissions(PermissionPromptState.DeniedDialogDismissed)
-                    } else {
-                        step
-                    }
-                    copy(step = nextStep)
-                }
+                dismissSettingsDialog()
                 sendEffect(OnboardingEffect.OpenAppSettings(target))
             }
 
@@ -223,22 +201,35 @@ class OnboardingViewModel : MviViewModel<OnboardingUiState, OnboardingIntent, On
                     cameraGranted = intent.cameraGranted,
                     notificationGranted = intent.notificationGranted,
                 )
-                val prompt = if (updated.allRequiredGranted) {
-                    PermissionPromptState.AllGranted
-                } else {
-                    PermissionPromptState.DeniedDialogVisible
-                }
+                var enteredMainNow = false
                 updateState {
-                    val nextStep = if (step is OnboardingStep.Skipped && !updated.allRequiredGranted) {
-                        step
-                    } else {
-                        OnboardingStep.Permissions(prompt)
+                    val nextStep = when (step) {
+                        is OnboardingStep.Splash, OnboardingStep.Completed -> step
+                        is OnboardingStep.Permissions -> {
+                            if (updated.allRequiredGranted) {
+                                enteredMainNow = true
+                                OnboardingStep.Completed
+                            } else {
+                                OnboardingStep.Permissions(PermissionPromptState.DeniedDialogVisible)
+                            }
+                        }
                     }
                     copy(step = nextStep, permissions = updated)
                 }
-                if (updated.allRequiredGranted) {
+                if (enteredMainNow) {
                     sendEffect(OnboardingEffect.ContinueToHome)
                 }
+            }
+        }
+    }
+
+    private fun dismissSettingsDialog() {
+        updateState {
+            val p = step
+            if (p is OnboardingStep.Permissions && p.promptState == PermissionPromptState.DeniedDialogVisible) {
+                copy(step = OnboardingStep.Permissions(PermissionPromptState.DeniedDialogDismissed))
+            } else {
+                this
             }
         }
     }
@@ -489,7 +480,12 @@ fun OnboardingScreen(
                 ),
             ) {
                 Text(
-                    text = if (state.allRequiredGranted) "권한 허용 완료 · 시작하기" else "한 번에 허용하고 시작하기",
+                    text = when {
+                        state.allRequiredGranted -> "권한 허용 완료 · 시작하기"
+                        state.cameraGranted && !state.notificationGranted -> "복약 알림 허용하고 시작하기"
+                        !state.cameraGranted && state.notificationGranted -> "카메라 권한 허용하고 시작하기"
+                        else -> "한 번에 허용하고 시작하기"
+                    },
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
                     lineHeight = 1.32.em,

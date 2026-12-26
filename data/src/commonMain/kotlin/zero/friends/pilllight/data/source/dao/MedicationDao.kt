@@ -148,12 +148,17 @@ interface MedicationDao {
             .flatMap { chunk -> getMedicationsForPrescriptions(chunk) }
             .groupBy { it.prescriptionId.ifBlank { it.id } }
 
+        val pendingByRx = affectedRxIds
+            .chunked(400)
+            .flatMap { chunk -> getPendingSchedulesForPrescriptions(chunk) }
+            .groupBy { it.prescriptionId }
+
         val shiftedAlarms = LinkedHashMap<PrescriptionId, EpochMinute>()
         val shiftedScheduleUpdates = mutableListOf<DoseScheduleEntity>()
         val updatedMedications = mutableListOf<ActiveMedicationEntity>()
 
         for (rxId in affectedRxIds) {
-            val remainingPending = getPendingSchedulesForPrescription(rxId)
+            val remainingPending = pendingByRx[rxId].orEmpty()
             var nextAlarmMinute = scheduledEpochMinute
             var prevTime = takenAtEpochMinute
 
@@ -300,7 +305,9 @@ interface MedicationDao {
         medications: List<ActiveMedicationEntity>,
     ) {
         if (prescriptionIds.isNotEmpty()) {
-            deletePendingSchedulesForPrescriptions(prescriptionIds)
+            prescriptionIds.chunked(400).forEach { chunk ->
+                deletePendingSchedulesForPrescriptions(chunk)
+            }
         }
         if (medications.isNotEmpty()) {
             updateMedications(medications)

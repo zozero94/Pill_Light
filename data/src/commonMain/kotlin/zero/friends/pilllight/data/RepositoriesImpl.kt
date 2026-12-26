@@ -94,7 +94,7 @@ class HybridDrugCatalogRepository(
     }
 
     override suspend fun enrichDrugForRegistration(drug: DrugSummary): DrugSummary {
-        if (drug.origin != DrugOrigin.MfdsVerified) {
+        if (!drug.isMfdsVerified) {
             return drug
         }
 
@@ -102,7 +102,7 @@ class HybridDrugCatalogRepository(
             edgeApi.enrichDrug(itemSeq = drug.itemSeq, name = drug.name)
         } ?: return drug
         val nextDrug = enriched.drug
-        if (nextDrug.origin == DrugOrigin.UnverifiedOcr) {
+        if (!nextDrug.isMfdsVerified) {
             return drug
         }
         if (enriched.contraindicationPairs.isNotEmpty()) {
@@ -718,11 +718,11 @@ class EdgeBagScannerRepository(
                 latencyMs = d.latencyMs,
             )
         } ?: run {
-            val mfdsMatched = parsed.drugs.count { it.isMfdsVerified }
+            val catalogMatched = parsed.drugs.count { it.isCatalogVerified }
             ScanClassificationDiagnostics(
                 acceptedCount = parsed.drugs.size,
-                mfdsMatchedCount = mfdsMatched,
-                unmatchedFallbackCount = parsed.drugs.size - mfdsMatched,
+                mfdsMatchedCount = catalogMatched,
+                unmatchedFallbackCount = parsed.drugs.size - catalogMatched,
                 pillImageCount = parsed.drugs.count { !it.pillImageUrl.isNullOrBlank() },
                 nonPillFormCount = parsed.drugs.count { it.isNonPillDosageForm },
             )

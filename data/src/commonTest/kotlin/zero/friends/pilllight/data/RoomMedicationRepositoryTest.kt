@@ -262,7 +262,10 @@ class RoomMedicationRepositoryTest {
             prescriptionId = PrescriptionId("prn-100"),
             schedule = DosageSchedule.AsNeeded,
         )
-        assertEquals(prnOriginal, prnOriginal.toEntity().toDomain())
+        val prnEntity = prnOriginal.toEntity()
+        assertFalse(prnEntity.alarmEnabled)
+        assertEquals(Long.MAX_VALUE, prnEntity.nextAlarmEpochMinute)
+        assertEquals(prnOriginal, prnEntity.toDomain())
     }
 
     @Test
@@ -343,9 +346,18 @@ class RoomMedicationRepositoryTest {
             schedule = DosageSchedule.Scheduled(dailyCount = 3, remainingDoses = 6, totalDoses = 9, nextAlarmAt = EpochMinute(1000L)),
         )
 
-        repo.addMedications(listOf(later, earlier))
+        val prn = ActiveMedication(
+            id = MedicationId("med-prn"),
+            drug = DrugSummary(ItemSeq("3"), "상비약", IngredientCode("C3"), "성분3", "그룹3", "효능3"),
+            schedule = DosageSchedule.AsNeeded,
+        )
+
+        repo.addMedications(listOf(prn, later, earlier))
         val observed = repo.observeActiveMedications().first()
-        assertEquals(listOf(MedicationId("med-earlier"), MedicationId("med-later")), observed.map { it.id })
+        assertEquals(
+            listOf(MedicationId("med-earlier"), MedicationId("med-later"), MedicationId("med-prn")),
+            observed.map { it.id },
+        )
 
         assertEquals(1, repo.incrementStreakDays())
         assertEquals(2, repo.incrementStreakDays())

@@ -64,7 +64,7 @@ class MedicineSearchViewModelTest {
         assertEquals(1, alarmScheduler.syncedUnifiedSlots.size)
         assertEquals(30, alarmScheduler.syncedUnifiedSlots.single().size)
         assertEquals(EpochMinute(32 * 60L), alarmScheduler.syncedUnifiedSlots.single().first())
-        assertEquals(MedicineSearchEffect.DrugAdded("비타민D"), vm.effect.first())
+        assertEquals(MedicineSearchEffect.DrugAdded(sessionId = 0, drugName = "비타민D"), vm.effect.first())
     }
 
     @Test
@@ -85,7 +85,7 @@ class MedicineSearchViewModelTest {
 
         val saved = medRepo.getActiveMedications().single()
         assertEquals(FolderId("folder-vit"), saved.folderId)
-        assertEquals(MedicineSearchEffect.DrugAdded("고려은단 비타민C 1000"), vm.effect.first())
+        assertEquals(MedicineSearchEffect.DrugAdded(sessionId = 0, drugName = "고려은단 비타민C 1000"), vm.effect.first())
     }
 
     @Test
@@ -216,7 +216,7 @@ class MedicineSearchViewModelTest {
         )
         advanceUntilIdle()
 
-        assertTrue(vm.state.value.isReplaceMode)
+        assertTrue(vm.state.value.purpose is SearchPurpose.ReplaceScannedDrug)
         assertEquals("펠루비", vm.state.value.query)
 
         val stub = DrugSummary(ItemSeq("200704314"), "펠루비정", IngredientCode("MFDS_200704314"), "펠루비정", "", "소염제")
@@ -224,6 +224,74 @@ class MedicineSearchViewModelTest {
         advanceUntilIdle()
 
         assertTrue(medRepo.getActiveMedications().isEmpty())
-        assertEquals(MedicineSearchEffect.DrugSelectedForReplace(enrichedDrug), vm.effect.first())
+        assertEquals(
+            MedicineSearchEffect.DrugSelectedForReplace(
+                sessionId = 0,
+                targetItemSeq = ItemSeq("ocr_keltu"),
+                drug = enrichedDrug,
+            ),
+            vm.effect.first(),
+        )
+    }
+
+    @Test
+    fun resetSessionClearsStateOnlyOnNewSessionIdAndPrnPurposeSavesAsNeeded() = runTest(dispatcher) {
+        val medRepo = FakeMedicationRepository()
+        val tylenol = DrugSummary(ItemSeq("202100001"), "타이레놀정", IngredientCode("INGR_ACET"), "아세트아미노펜", "해열진통", "해열")
+        val vm = MedicineSearchViewModel(
+            searchDrugsUseCase = SearchDrugsByChoseongUseCase(FakeDrugCatalogRepository(drugs = listOf(tylenol))),
+            medicationRepository = medRepo,
+            clockProvider = FakeClockProvider(),
+            purpose = SearchPurpose.AddMedication(targetFolderId = null, useDailyMorningAlarm = false),
+        )
+        advanceUntilIdle()
+
+        vm.onIntent(MedicineSearchIntent.QueryChanged("타이레놀"))
+        advanceUntilIdle()
+        assertEquals(listOf(tylenol.itemSeq), vm.state.value.results.map { it.itemSeq })
+        vm.onIntent(MedicineSearchIntent.SelectFilter(MedicineSearchFilter.MEDICINE))
+        assertEquals(MedicineSearchFilter.MEDICINE, vm.state.value.filter)
+        // Same sessionId preserves query, results, and filter (configuration change safety)
+        vm.onIntent(MedicineSearchIntent.ResetSession(sessionId = 0, purpose = SearchPurpose.AddMedication()))
+        assertEquals("타이레놀", vm.state.value.query)
+        assertEquals(listOf(tylenol.itemSeq), vm.state.value.results.map { it.itemSeq })
+        assertEquals(MedicineSearchFilter.MEDICINE, vm.state.value.filter)
+
+        // New sessionId resets query, results, filter and switches purpose
+        vm.onIntent(
+            MedicineSearchIntent.ResetSession(
+                sessionId = 2,
+                purpose = SearchPurpose.AddMedication(
+                    targetFolderId = FolderId("f-prn"),
+                    useDailyMorningAlarm = false,
+                ),
+            ),
+        )
+        assertEquals("", vm.state.value.query)
+        assertTrue(vm.state.value.results.isEmpty())
+        assertEquals(MedicineSearchFilter.ALL, vm.state.value.filter)
+        assertEquals(2, vm.state.value.sessionId)
+
+        vm.onIntent(MedicineSearchIntent.AddDrug(tylenol))
+        advanceUntilIdle()
+
+        val saved = medRepo.getActiveMedications().single()
+        assertEquals(zero.friends.pilllight.core.model.DosageSchedule.AsNeeded, saved.schedule)
+        assertEquals(FolderId("f-prn"), saved.folderId)
+
+        // Switching from AddMedication to ReplaceScannedDrug applies initialQuery on new sessionId
+        vm.onIntent(
+            MedicineSearchIntent.ResetSession(
+                sessionId = 3,
+                purpose = SearchPurpose.ReplaceScannedDrug(
+                    targetItemSeq = ItemSeq("ocr_1"),
+                    initialQuery = "펠루비",
+                ),
+            ),
+        )
+        assertEquals(3, vm.state.value.sessionId)
+        assertEquals("펠루비", vm.state.value.query)
+        assertTrue(vm.state.value.isReplaceMode)
+        assertEquals(MedicineSearchEffect.DrugAdded(sessionId = 2, drugName = "타이레놀정"), vm.effect.first())
     }
 }

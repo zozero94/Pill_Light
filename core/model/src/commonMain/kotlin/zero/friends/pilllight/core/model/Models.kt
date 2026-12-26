@@ -86,10 +86,10 @@ sealed interface DrugOrigin {
         private const val HTFS_PREFIX = "HTFS_"
 
         fun fromItemSeq(itemSeq: ItemSeq): DrugOrigin {
-            val raw = itemSeq.value
+            val raw = itemSeq.value.trim()
             return when {
-                raw.isBlank() || raw.startsWith(OCR_FALLBACK_PREFIX) -> UnverifiedOcr
-                raw.startsWith(HTFS_PREFIX) -> HealthFunctionalFood
+                raw.isBlank() || raw.startsWith(OCR_FALLBACK_PREFIX, ignoreCase = true) -> UnverifiedOcr
+                raw.startsWith(HTFS_PREFIX, ignoreCase = true) -> HealthFunctionalFood
                 else -> MfdsVerified
             }
         }
@@ -128,6 +128,9 @@ data class DrugSummary(
         get() = DrugOrigin.fromItemSeq(itemSeq)
 
     val isMfdsVerified: Boolean
+        get() = origin == DrugOrigin.MfdsVerified
+
+    val isCatalogVerified: Boolean
         get() = origin != DrugOrigin.UnverifiedOcr
 
     val isHealthFunctionalFood: Boolean

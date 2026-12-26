@@ -86,6 +86,7 @@ enum class MedicineSearchFilter {
 }
 
 data class MedicineSearchUiState(
+    val sessionId: Int = 0,
     val purpose: SearchPurpose = SearchPurpose.AddMedication(),
     val query: String = "",
     val results: List<DrugSummary> = emptyList(),
@@ -105,6 +106,7 @@ data class MedicineSearchUiState(
 }
 
 sealed interface MedicineSearchIntent : UiIntent {
+    data class ResetSession(val sessionId: Int, val purpose: SearchPurpose) : MedicineSearchIntent
     data class QueryChanged(val query: String) : MedicineSearchIntent
     data class SelectFilter(val filter: MedicineSearchFilter) : MedicineSearchIntent
     data class AddDrug(val drug: DrugSummary) : MedicineSearchIntent
@@ -112,9 +114,14 @@ sealed interface MedicineSearchIntent : UiIntent {
 }
 
 sealed interface MedicineSearchEffect : UiEffect {
-    data class DrugAdded(val drugName: String) : MedicineSearchEffect
-    data class DrugSelectedForReplace(val drug: DrugSummary) : MedicineSearchEffect
-    data object Dismiss : MedicineSearchEffect
+    val sessionId: Int
+    data class DrugAdded(override val sessionId: Int, val drugName: String) : MedicineSearchEffect
+    data class DrugSelectedForReplace(
+        override val sessionId: Int,
+        val targetItemSeq: ItemSeq,
+        val drug: DrugSummary,
+    ) : MedicineSearchEffect
+    data class Dismiss(override val sessionId: Int) : MedicineSearchEffect
 }
 
 class MedicineSearchViewModel(
@@ -124,8 +131,9 @@ class MedicineSearchViewModel(
     private val alarmScheduler: AlarmScheduler? = null,
     private val drugCatalogRepository: DrugCatalogRepository? = null,
     purpose: SearchPurpose = SearchPurpose.AddMedication(),
+    initialSessionId: Int = 0,
 ) : MviViewModel<MedicineSearchUiState, MedicineSearchIntent, MedicineSearchEffect>(
-    initialState = MedicineSearchUiState(purpose = purpose),
+    initialState = MedicineSearchUiState(sessionId = initialSessionId, purpose = purpose),
 ) {
 
     private var searchJob: Job? = null
@@ -138,6 +146,23 @@ class MedicineSearchViewModel(
 
     override fun onIntent(intent: MedicineSearchIntent) {
         when (intent) {
+            is MedicineSearchIntent.ResetSession -> {
+                if (currentState.sessionId == intent.sessionId) return
+                searchJob?.cancel()
+                searchJob = null
+                addJob?.cancel()
+                addJob = null
+                val initialQuery = (intent.purpose as? SearchPurpose.ReplaceScannedDrug)?.initialQuery.orEmpty()
+                updateState {
+                    MedicineSearchUiState(
+                        sessionId = intent.sessionId,
+                        purpose = intent.purpose,
+                        query = initialQuery,
+                    )
+                }
+                onIntent(MedicineSearchIntent.QueryChanged(initialQuery))
+            }
+
             is MedicineSearchIntent.QueryChanged -> {
                 val query = intent.query
                 updateState { copy(query = query, isSearching = query.trim().length >= 2) }
@@ -157,6 +182,7 @@ class MedicineSearchViewModel(
 
             is MedicineSearchIntent.AddDrug -> {
                 if (currentState.addingItemSeq != null) return
+                val capturedSessionId = currentState.sessionId
                 val purpose = currentState.purpose
                 val originalDrug = intent.drug
                 updateState { copy(addingItemSeq = originalDrug.itemSeq) }
@@ -169,9 +195,16 @@ class MedicineSearchViewModel(
                         } catch (_: Throwable) {
                             originalDrug
                         }
+                        if (currentState.sessionId != capturedSessionId) return@launch
                         when (purpose) {
                             is SearchPurpose.ReplaceScannedDrug -> {
-                                sendEffect(MedicineSearchEffect.DrugSelectedForReplace(resolvedDrug))
+                                sendEffect(
+                                    MedicineSearchEffect.DrugSelectedForReplace(
+                                        sessionId = capturedSessionId,
+                                        targetItemSeq = purpose.targetItemSeq,
+                                        drug = resolvedDrug,
+                                    ),
+                                )
                                 return@launch
                             }
 
@@ -226,20 +259,25 @@ class MedicineSearchViewModel(
                                         ),
                                     )
                                 }
-                                sendEffect(MedicineSearchEffect.DrugAdded(resolvedDrug.name))
+                                if (currentState.sessionId == capturedSessionId) {
+                                    sendEffect(MedicineSearchEffect.DrugAdded(capturedSessionId, resolvedDrug.name))
+                                }
                             }
                         }
                     } finally {
-                        updateState { copy(addingItemSeq = null) }
+                        if (currentState.sessionId == capturedSessionId) {
+                            updateState { copy(addingItemSeq = null) }
+                        }
                     }
                 }
             }
 
             MedicineSearchIntent.Close -> {
+                val capturedSessionId = currentState.sessionId
                 addJob?.cancel()
                 addJob = null
                 updateState { copy(addingItemSeq = null) }
-                sendEffect(MedicineSearchEffect.Dismiss)
+                sendEffect(MedicineSearchEffect.Dismiss(capturedSessionId))
             }
         }
     }

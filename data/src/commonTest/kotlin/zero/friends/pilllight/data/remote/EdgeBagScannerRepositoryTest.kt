@@ -164,4 +164,42 @@ class EdgeBagScannerRepositoryTest {
         assertEquals("daily_quota_exceeded", ex429.errorCode)
         assertTrue(ex429.userMessage.contains("한도"))
     }
+
+    @Test
+    fun `enrichDrug serializes ItemSeq as flat JSON string, trims input, and rejects short names and non-MFDS responses`() = runTest {
+        var capturedPath: String? = null
+        var capturedBody: String? = null
+        var responseItemSeq = "202100001"
+        var responsePairsJson = "[]"
+        val transport = FakeTransport(
+            postHandler = { path, body, _ ->
+                capturedPath = path
+                capturedBody = body
+                EdgeHttpResponse(
+                    statusCode = 200,
+                    body = """{"drug":{"itemSeq":"$responseItemSeq","name":"타이레놀정"},"contraindicationPairs":$responsePairsJson}""",
+                )
+            },
+        )
+        val api = PillLightEdgeApi(transport = transport)
+        val catalog = HybridDrugCatalogRepository(edgeApi = api)
+
+        // Short name returns null without HTTP call
+        assertEquals(null, api.enrichDrug(ItemSeq("202100001"), " 타 "))
+        assertEquals(0, transport.postCalls)
+
+        val res = api.enrichDrug(ItemSeq(" 202100001 "), " 타이레놀정 ")
+        assertEquals("/v1/drugs/enrich", capturedPath)
+        assertEquals("""{"itemSeq":"202100001","name":"타이레놀정"}""", capturedBody)
+        assertEquals(ItemSeq("202100001"), res?.drug?.itemSeq)
+
+        // Health functional food response must be rejected symmetrically by catalog without polluting pairs
+        responseItemSeq = "HTFS_999"
+        responsePairsJson = """[{"codeA":"M040001","codeB":"M088888","reason":"병용금기"}]"""
+        val original = zero.friends.pilllight.core.model.DrugSummary(ItemSeq("202100001"), "타이레놀정")
+        val enriched = catalog.enrichDrugForRegistration(original)
+        assertEquals(2, transport.postCalls)
+        assertEquals(original, enriched)
+        assertTrue((IngredientCode("M040001") to IngredientCode("M088888")) !in catalog.getContraindicationPairs())
+    }
 }

@@ -113,7 +113,7 @@ sealed interface TimelinePageState {
     data object Loading : TimelinePageState
     data object Failed : TimelinePageState
 
-    val hasMore: Boolean get() = this !is Exhausted
+    val hasMore: Boolean get() = this is ReadyToLoad || this is Loading
     val isLoading: Boolean get() = this is Loading
 }
 
@@ -705,6 +705,7 @@ fun HomeScreen(
                         hasMoreNewer = state.hasMoreNewer,
                         isLoadingOlder = state.isLoadingOlder,
                         isLoadingNewer = state.isLoadingNewer,
+                        isSubmittingDose = state.submissionState is DoseSubmissionState.Submitting,
                         shiftNotice = state.lastShiftNotice,
                         onTakeCard = { cardId -> onIntent(HomeIntent.TakeDoseCard(cardId)) },
                         onLoadOlder = { onIntent(HomeIntent.LoadOlderPage) },
@@ -748,6 +749,7 @@ private fun DoseCardsPager(
     hasMoreNewer: Boolean,
     isLoadingOlder: Boolean,
     isLoadingNewer: Boolean,
+    isSubmittingDose: Boolean,
     shiftNotice: String?,
     onTakeCard: (DoseCardId) -> Unit,
     onLoadOlder: () -> Unit,
@@ -804,6 +806,7 @@ private fun DoseCardsPager(
             DoseSchedulePagerCard(
                 card = card,
                 isCurrentSettledPage = page == pagerState.settledPage,
+                isSubmittingDose = isSubmittingDose,
                 shiftNotice = if (card.status == DoseCardStatus.ACTIVE) shiftNotice else null,
                 onTakeClick = { onTakeCard(card.id) },
                 modifier = Modifier.fillMaxWidth(),
@@ -829,6 +832,7 @@ private fun DoseCardsPager(
 private fun DoseSchedulePagerCard(
     card: HomeDoseCard,
     isCurrentSettledPage: Boolean,
+    isSubmittingDose: Boolean,
     shiftNotice: String?,
     onTakeClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -895,6 +899,7 @@ private fun DoseSchedulePagerCard(
         if (isActiveActionable) {
             Button(
                 onClick = onTakeClick,
+                enabled = !isSubmittingDose,
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 52.dp)

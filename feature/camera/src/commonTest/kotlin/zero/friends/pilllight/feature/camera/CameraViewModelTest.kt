@@ -219,8 +219,45 @@ class CameraViewModelTest {
         advanceUntilIdle()
 
         assertFalse(vm.state.value.flashEnabled)
-        assertFalse(vm.state.value.isCapturing)
+        assertEquals(CameraCaptureState.Idle, vm.state.value.captureState)
         assertEquals(CaptureTriggerToken.NONE, vm.state.value.captureTrigger)
         assertEquals(CameraEffect.NavigateBack, vm.effect.first())
+    }
+
+    @Test
+    fun `late capture callback after close or permission revoke is ignored`() = runTest(dispatcher) {
+        val vm = CameraViewModel()
+        val effects = mutableListOf<CameraEffect>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.effect.collect { effects += it }
+        }
+
+        vm.onIntent(CameraIntent.SyncCameraPermission(granted = true))
+        assertEquals(CameraPermissionState.Granted, vm.state.value.permissionState)
+        vm.onIntent(CameraIntent.CaptureBag)
+        assertEquals(CameraCaptureState.Capturing, vm.state.value.captureState)
+
+        // Revoking permission resets captureState to Idle and ignores late callback
+        vm.onIntent(CameraIntent.SyncCameraPermission(granted = false))
+        assertEquals(CameraPermissionState.Denied(requiresSettingsRedirect = false), vm.state.value.permissionState)
+        assertEquals(CameraCaptureState.Idle, vm.state.value.captureState)
+
+        vm.onIntent(CameraIntent.OnImageCaptured(byteArrayOf(1, 2, 3)))
+        advanceUntilIdle()
+        assertTrue(effects.isEmpty())
+
+        // Close while permission stays Granted resets captureState to Idle and ignores late callback
+        vm.onIntent(CameraIntent.SyncCameraPermission(granted = true))
+        vm.onIntent(CameraIntent.CaptureBag)
+        assertEquals(CameraPermissionState.Granted, vm.state.value.permissionState)
+        assertEquals(CameraCaptureState.Capturing, vm.state.value.captureState)
+
+        vm.onIntent(CameraIntent.Close)
+        assertEquals(CameraPermissionState.Granted, vm.state.value.permissionState)
+        assertEquals(CameraCaptureState.Idle, vm.state.value.captureState)
+
+        vm.onIntent(CameraIntent.OnImageCaptured(byteArrayOf(4, 5, 6)))
+        advanceUntilIdle()
+        assertEquals(listOf<CameraEffect>(CameraEffect.NavigateBack), effects)
     }
 }

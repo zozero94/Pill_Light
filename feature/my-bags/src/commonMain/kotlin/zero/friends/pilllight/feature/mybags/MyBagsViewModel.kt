@@ -30,6 +30,7 @@ class MyBagsViewModel(
 ) : MviViewModel<MyBagsUiState, MyBagsIntent, MyBagsEffect>(MyBagsUiState()) {
 
     private var blockedMergePairs: Set<Pair<CardGroupId, CardGroupId>> = emptySet()
+    private var pendingCreatedFolderId: FolderId? = null
 
     init {
         viewModelScope.launch {
@@ -69,31 +70,39 @@ class MyBagsViewModel(
             }
 
             is MyBagsIntent.UpdateFolderName -> {
-                val sheet = currentState.sheetState as? MyBagsSheetState.CreateFolder ?: return
                 val clipped = intent.name.take(MyBagsSheetState.CreateFolder.MAX_NAME_LENGTH)
-                updateState { copy(sheetState = sheet.copy(name = clipped)) }
+                updateState {
+                    val sheet = sheetState as? MyBagsSheetState.CreateFolder ?: return@updateState this
+                    copy(sheetState = sheet.copy(name = clipped))
+                }
             }
 
             is MyBagsIntent.SelectRecommendedFolderName -> {
-                val sheet = currentState.sheetState as? MyBagsSheetState.CreateFolder ?: return
                 val clipped = intent.name.take(MyBagsSheetState.CreateFolder.MAX_NAME_LENGTH)
-                updateState { copy(sheetState = sheet.copy(name = clipped)) }
+                updateState {
+                    val sheet = sheetState as? MyBagsSheetState.CreateFolder ?: return@updateState this
+                    copy(sheetState = sheet.copy(name = clipped))
+                }
             }
 
             MyBagsIntent.ClearFolderName -> {
-                val sheet = currentState.sheetState as? MyBagsSheetState.CreateFolder ?: return
-                updateState { copy(sheetState = sheet.copy(name = "")) }
+                updateState {
+                    val sheet = sheetState as? MyBagsSheetState.CreateFolder ?: return@updateState this
+                    copy(sheetState = sheet.copy(name = ""))
+                }
             }
 
             is MyBagsIntent.ToggleFolderCardSelection -> {
-                val sheet = currentState.sheetState as? MyBagsSheetState.CreateFolder ?: return
-                val current = sheet.selectedCardGroupIds
-                val next = if (intent.cardGroupId in current) {
-                    current - intent.cardGroupId
-                } else {
-                    current + intent.cardGroupId
+                updateState {
+                    val sheet = sheetState as? MyBagsSheetState.CreateFolder ?: return@updateState this
+                    val current = sheet.selectedCardGroupIds
+                    val next = if (intent.cardGroupId in current) {
+                        current - intent.cardGroupId
+                    } else {
+                        current + intent.cardGroupId
+                    }
+                    copy(sheetState = sheet.copy(selectedCardGroupIds = next))
                 }
-                updateState { copy(sheetState = sheet.copy(selectedCardGroupIds = next)) }
             }
 
             MyBagsIntent.SubmitCreateFolder -> submitCreateFolder()
@@ -111,13 +120,10 @@ class MyBagsViewModel(
             }
 
             is MyBagsIntent.UpdateManageFolderRename -> {
-                val sheet = currentState.sheetState as? MyBagsSheetState.FolderManage ?: return
+                val clipped = intent.name.take(MyBagsSheetState.CreateFolder.MAX_NAME_LENGTH)
                 updateState {
-                    copy(
-                        sheetState = sheet.copy(
-                            renameInput = intent.name.take(MyBagsSheetState.CreateFolder.MAX_NAME_LENGTH),
-                        ),
-                    )
+                    val sheet = sheetState as? MyBagsSheetState.FolderManage ?: return@updateState this
+                    copy(sheetState = sheet.copy(renameInput = clipped))
                 }
             }
 
@@ -143,6 +149,9 @@ class MyBagsViewModel(
             }
 
             is MyBagsIntent.DeleteFolder -> {
+                if (pendingCreatedFolderId == intent.folderId) {
+                    pendingCreatedFolderId = null
+                }
                 viewModelScope.launch {
                     medicationRepository.deleteFolder(intent.folderId)
                     updateState {
@@ -282,6 +291,7 @@ class MyBagsViewModel(
                 assignCardGroupIds = selectedIds,
                 now = clockProvider.nowEpochMinutes(),
             )
+            pendingCreatedFolderId = created.id
             updateState {
                 copy(
                     sheetState = MyBagsSheetState.Hidden,
@@ -398,12 +408,20 @@ class MyBagsViewModel(
         val activeGrouped = activeMeds
             .groupBy { it.effectiveCardGroupId }
             .values
+            .map { group ->
+                val minSortOrder = group.minOf { it.sortOrder }
+                var minNextAlarm: Long? = null
+                for (med in group) {
+                    val v = med.scheduledOrNull?.nextAlarmAt?.value ?: continue
+                    if (minNextAlarm == null || v < minNextAlarm) minNextAlarm = v
+                }
+                Triple(group, minSortOrder, minNextAlarm)
+            }
             .sortedWith(
-                compareBy<List<ActiveMedication>> { group -> group.minOf { it.sortOrder } }
-                    .thenBy(nullsLast()) { group ->
-                        group.mapNotNull { it.scheduledOrNull?.nextAlarmAt }.minOrNull()
-                    },
+                compareBy<Triple<List<ActiveMedication>, Int, Long?>> { it.second }
+                    .thenBy(nullsLast()) { it.third },
             )
+            .map { it.first }
 
         val rawActiveCards = activeGrouped.map { group ->
             buildCardUi(
@@ -475,20 +493,36 @@ class MyBagsViewModel(
                 )
             }
 
+        if (pendingCreatedFolderId != null && folders.any { it.id == pendingCreatedFolderId }) {
+            pendingCreatedFolderId = null
+        }
+        val allCards = activeCards + completedCards
         updateState {
             val validFilter = when (val f = selectedFilter) {
                 is BagFilterTab.Folder -> {
                     val latest = folders.firstOrNull { it.id == f.folderId }
-                    if (latest != null) BagFilterTab.Folder(latest.id, latest.name) else BagFilterTab.AllActive
+                    when {
+                        latest != null -> BagFilterTab.Folder(latest.id, latest.name)
+                        pendingCreatedFolderId == f.folderId -> f
+                        else -> BagFilterTab.AllActive
+                    }
                 }
 
                 else -> f
+            }
+            val nextSheetState = when (val s = sheetState) {
+                is MyBagsSheetState.CardQuickAction -> {
+                    val refreshed = allCards.firstOrNull { it.cardGroupId == s.card.cardGroupId }
+                    if (refreshed != null) MyBagsSheetState.CardQuickAction(refreshed) else MyBagsSheetState.Hidden
+                }
+                else -> s
             }
             copy(
                 selectedFilter = validFilter,
                 folders = folders,
                 activeCards = activeCards,
                 completedCards = completedCards,
+                sheetState = nextSheetState,
             )
         }
     }

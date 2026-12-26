@@ -91,6 +91,13 @@ data class ActiveMedicationEntity(
     )
 }
 
+/**
+ * SQLite sort key used exclusively for [DosageSchedule.AsNeeded] (alarm-free PRN) rows so they
+ * naturally sort after scheduled prescriptions under `ORDER BY nextAlarmEpochMinute ASC`.
+ * Note: `alarmEnabled == false` maps strictly to [DosageSchedule.AsNeeded] (PRN).
+ */
+private const val UNSCHEDULED_SORT_KEY = Long.MAX_VALUE
+
 fun ActiveMedication.toEntity(): ActiveMedicationEntity {
     val scheduled = scheduledOrNull
     return ActiveMedicationEntity(
@@ -109,7 +116,7 @@ fun ActiveMedication.toEntity(): ActiveMedicationEntity {
         remainingDoses = scheduled?.remainingDoses ?: 0,
         totalDoses = scheduled?.totalDoses ?: 0,
         dailyCount = scheduled?.dailyCount ?: 0,
-        nextAlarmEpochMinute = scheduled?.nextAlarmAt?.value ?: Long.MAX_VALUE,
+        nextAlarmEpochMinute = scheduled?.nextAlarmAt?.value ?: UNSCHEDULED_SORT_KEY,
         syncedAtEpochMinute = syncedAt.value,
         prescriptionId = effectivePrescriptionId.value,
         mealRelation = mealRelation,

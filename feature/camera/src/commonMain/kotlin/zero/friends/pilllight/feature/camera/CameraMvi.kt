@@ -193,6 +193,11 @@ class CameraViewModel : MviViewModel<CameraUiState, CameraIntent, CameraEffect>(
             }
 
             is CameraIntent.OnImageCaptured -> {
+                if (currentState.permissionState !is CameraPermissionState.Granted ||
+                    currentState.captureState !is CameraCaptureState.Capturing
+                ) {
+                    return
+                }
                 if (intent.imageBytes.isEmpty()) {
                     updateState {
                         copy(

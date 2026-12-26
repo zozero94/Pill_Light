@@ -260,8 +260,8 @@ class HomeViewModelTest {
         advanceUntilIdle()
 
         assertEquals(20, vm.state.value.doseCards.size)
-        assertTrue(vm.state.value.hasMoreOlder)
-        assertFalse(vm.state.value.hasMoreNewer)
+        assertEquals(TimelinePageState.ReadyToLoad, vm.state.value.olderPageState)
+        assertEquals(TimelinePageState.Exhausted, vm.state.value.newerPageState)
         assertEquals(19, vm.state.value.defaultCardIndex)
         val focusId = vm.state.value.focusTargetCardId
 
@@ -269,7 +269,7 @@ class HomeViewModelTest {
         advanceUntilIdle()
 
         assertEquals(25, vm.state.value.doseCards.size)
-        assertFalse(vm.state.value.hasMoreOlder)
+        assertEquals(TimelinePageState.Exhausted, vm.state.value.olderPageState)
         assertEquals(focusId, vm.state.value.focusTargetCardId)
     }
 
@@ -490,6 +490,7 @@ class HomeViewModelTest {
         vm.onIntent(HomeIntent.LoadOlderPage)
         advanceUntilIdle()
         assertEquals(TimelinePageState.Failed, vm.state.value.olderPageState)
+        assertFalse(vm.state.value.hasMoreOlder)
         assertEquals(1, olderCalls)
 
         // Repeated request while Failed is ignored
@@ -506,6 +507,49 @@ class HomeViewModelTest {
         advanceUntilIdle()
         assertEquals(TimelinePageState.Exhausted, vm.state.value.olderPageState)
         assertEquals(2, olderCalls)
+    }
+
+    @Test
+    fun doseSubmissionStateBlocksDuplicateTapsAndRecoversToIdle() = runTest(dispatcher) {
+        val slot = EpochMinute(12 * 60L + 30L)
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var takeCalls = 0
+        val baseRepo = FakeMedicationRepository()
+        baseRepo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("rx-sub"),
+                    prescriptionId = PrescriptionId("rx-sub"),
+                    drug = DrugSummary(ItemSeq("1"), "감기약"),
+                    schedule = DosageSchedule.Scheduled(dailyCount = 3, remainingDoses = 1, totalDoses = 1, nextAlarmAt = slot),
+                ),
+            ),
+            alarmEpochMinutes = listOf(slot),
+        )
+        val slowRepo = object : zero.friends.pilllight.domain.repository.MedicationRepository by baseRepo {
+            override suspend fun takeTimelineSlot(scheduledAt: EpochMinute, takenAt: EpochMinute) = run {
+                takeCalls += 1
+                gate.await()
+                throw kotlinx.coroutines.CancellationException("cancelled")
+            }
+        }
+        val vm = HomeViewModel(slowRepo, FakeAlarmScheduler(), FakeClockProvider(epochMinutes = slot))
+        advanceUntilIdle()
+
+        val cardId = DoseCardId("slot-$slot")
+        vm.onIntent(HomeIntent.TakeDoseCard(cardId))
+        testScheduler.runCurrent()
+        assertEquals(DoseSubmissionState.Submitting(cardId), vm.state.value.submissionState)
+
+        vm.onIntent(HomeIntent.TakeDoseNow)
+        vm.onIntent(HomeIntent.TakeDoseCard(cardId))
+        testScheduler.runCurrent()
+        assertEquals(1, takeCalls)
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(1, takeCalls)
+        assertEquals(DoseSubmissionState.Idle, vm.state.value.submissionState)
     }
 
     @Test

@@ -66,8 +66,10 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -117,6 +119,8 @@ private val DurBadgeBg = Color(0xFF7FFC97)
 private val DurBadgeText = Color(0xFF005320)
 private const val LOTTIE_ASPECT_RATIO = 480f / 220f
 
+private val EMPTY_DUR_RESULT = DurCheckResult(DurSignal.SAFE, emptyList())
+
 data class DurEvaluatedContent(
     val prescription: ScannedPrescription,
     val durResult: DurCheckResult,
@@ -124,16 +128,66 @@ data class DurEvaluatedContent(
     val selectedSlot: FirstDoseSlot,
     val alarmPlan: DoseAlarmPlan,
     val isTooltipVisible: Boolean,
-)
+) {
+    val hasConflicts: Boolean = durResult.alerts.isNotEmpty()
+    val hasDanger: Boolean = durResult.alerts.any { it.severity == DurSignal.DANGER }
+    val hasWarn: Boolean = durResult.alerts.any { it.severity == DurSignal.WARN }
+    val hasBlockingConflicts: Boolean = durResult.alerts.any { it.type != DurAlertType.EFFICACY_DUPLICATE }
+    val isEfficacyOnlyWarn: Boolean = hasConflicts && !hasBlockingConflicts
+    val unverifiedDrugCount: Int = prescription.drugs.count { !it.isCatalogVerified }
+
+    val safeDrugs: List<DrugSummary> = if (!hasBlockingConflicts) {
+        prescription.drugs
+    } else {
+        val blocked = buildSet {
+            for (alert in durResult.alerts) {
+                if (alert.type == DurAlertType.EFFICACY_DUPLICATE) continue
+                if (alert.newDrugItemSeq.isNotBlank()) add("seq:${alert.newDrugItemSeq}")
+                add("name:${alert.newDrugName}")
+                if (alert.isIntraPrescription) {
+                    if (alert.conflictingDrugItemSeq.isNotBlank()) add("seq:${alert.conflictingDrugItemSeq}")
+                    add("name:${alert.conflictingDrugName}")
+                }
+            }
+        }
+        prescription.drugs.filterNot { drug ->
+            ("seq:${drug.itemSeq}" in blocked) || ("name:${drug.name}" in blocked)
+        }
+    }
+
+    val conflictingDrugCount: Int = if (!hasConflicts) {
+        0
+    } else {
+        val allAlertKeys = buildSet {
+            for (alert in durResult.alerts) {
+                if (alert.newDrugItemSeq.isNotBlank()) add("seq:${alert.newDrugItemSeq}")
+                add("name:${alert.newDrugName}")
+                if (alert.isIntraPrescription) {
+                    if (alert.conflictingDrugItemSeq.isNotBlank()) add("seq:${alert.conflictingDrugItemSeq}")
+                    add("name:${alert.conflictingDrugName}")
+                }
+            }
+        }
+        val matched = prescription.drugs.count { drug ->
+            ("seq:${drug.itemSeq}" in allAlertKeys) || ("name:${drug.name}" in allAlertKeys)
+        }
+        if (matched > 0) matched else durResult.alerts.size
+    }
+}
 
 sealed interface DurAnalysisPhase {
     data object Idle : DurAnalysisPhase
     data class Scanning(val generation: Int = 0) : DurAnalysisPhase
     data class Reevaluating(val content: DurEvaluatedContent, val generation: Int) : DurAnalysisPhase
     data class SpinningToResult(val content: DurEvaluatedContent, val generation: Int) : DurAnalysisPhase
-    data class Settled(val content: DurEvaluatedContent, val generation: Int) : DurAnalysisPhase
+    data class Settled(
+        val content: DurEvaluatedContent,
+        val generation: Int,
+        val registrationError: String? = null,
+    ) : DurAnalysisPhase
     data class RegisteringAlarms(val content: DurEvaluatedContent, val generation: Int) : DurAnalysisPhase
     data class Failed(val userMessage: String) : DurAnalysisPhase
+    data object Exiting : DurAnalysisPhase
 }
 
 data class DurResultUiState(
@@ -145,7 +199,11 @@ data class DurResultUiState(
             is DurAnalysisPhase.SpinningToResult -> p.content
             is DurAnalysisPhase.Settled -> p.content
             is DurAnalysisPhase.RegisteringAlarms -> p.content
-            DurAnalysisPhase.Idle, is DurAnalysisPhase.Scanning, is DurAnalysisPhase.Failed -> null
+            DurAnalysisPhase.Idle,
+            is DurAnalysisPhase.Scanning,
+            is DurAnalysisPhase.Failed,
+            DurAnalysisPhase.Exiting,
+            -> null
         }
 
     val isRouletteSpinning: Boolean
@@ -157,6 +215,9 @@ data class DurResultUiState(
     val isReevaluating: Boolean
         get() = phase is DurAnalysisPhase.Reevaluating
 
+    val isRegisteringAlarms: Boolean
+        get() = phase is DurAnalysisPhase.RegisteringAlarms
+
     val durCheckGeneration: Int
         get() = when (val p = phase) {
             is DurAnalysisPhase.Scanning -> p.generation
@@ -164,69 +225,27 @@ data class DurResultUiState(
             is DurAnalysisPhase.SpinningToResult -> p.generation
             is DurAnalysisPhase.Settled -> p.generation
             is DurAnalysisPhase.RegisteringAlarms -> p.generation
-            DurAnalysisPhase.Idle, is DurAnalysisPhase.Failed -> 0
+            DurAnalysisPhase.Idle, is DurAnalysisPhase.Failed, DurAnalysisPhase.Exiting -> 0
         }
 
     val prescription: ScannedPrescription? get() = evaluatedContent?.prescription
-    val durResult: DurCheckResult
-        get() = evaluatedContent?.durResult ?: DurCheckResult(DurSignal.SAFE, emptyList())
+    val durResult: DurCheckResult get() = evaluatedContent?.durResult ?: EMPTY_DUR_RESULT
     val recommendation: FirstDoseRecommendation? get() = evaluatedContent?.recommendation
     val selectedSlot: FirstDoseSlot
         get() = evaluatedContent?.selectedSlot ?: FirstDoseSlot.IMMEDIATE_CURRENT_MEAL
     val alarmPlan: DoseAlarmPlan? get() = evaluatedContent?.alarmPlan
     val isTooltipVisible: Boolean get() = evaluatedContent?.isTooltipVisible == true
     val errorMessage: String? get() = (phase as? DurAnalysisPhase.Failed)?.userMessage
+    val registrationError: String? get() = (phase as? DurAnalysisPhase.Settled)?.registrationError
 
-    val hasConflicts: Boolean get() = durResult.alerts.isNotEmpty()
-    val hasDanger: Boolean get() = durResult.alerts.any { it.severity == DurSignal.DANGER }
-    val hasWarn: Boolean get() = durResult.alerts.any { it.severity == DurSignal.WARN }
-    val hasBlockingConflicts: Boolean
-        get() = durResult.alerts.any { it.type != DurAlertType.EFFICACY_DUPLICATE }
-    val isEfficacyOnlyWarn: Boolean get() = hasConflicts && !hasBlockingConflicts
-    val unverifiedDrugCount: Int get() = prescription?.drugs?.count { !it.isMfdsVerified } ?: 0
-
-    private val blockingNewDrugKeys: Set<String>
-        get() = buildSet {
-            for (alert in durResult.alerts) {
-                if (alert.type == DurAlertType.EFFICACY_DUPLICATE) continue
-                if (alert.newDrugItemSeq.isNotBlank()) add("seq:${alert.newDrugItemSeq}")
-                add("name:${alert.newDrugName}")
-                if (alert.isIntraPrescription) {
-                    if (alert.conflictingDrugItemSeq.isNotBlank()) add("seq:${alert.conflictingDrugItemSeq}")
-                    add("name:${alert.conflictingDrugName}")
-                }
-            }
-        }
-
-    val safeDrugs: List<DrugSummary>
-        get() {
-            val all = prescription?.drugs.orEmpty()
-            if (!hasBlockingConflicts) return all
-            val blocked = blockingNewDrugKeys
-            return all.filterNot { drug ->
-                ("seq:${drug.itemSeq}" in blocked) || ("name:${drug.name}" in blocked)
-            }
-        }
-
-    val conflictingDrugCount: Int
-        get() {
-            val all = prescription?.drugs.orEmpty()
-            if (!hasConflicts) return 0
-            val allAlertKeys = buildSet {
-                for (alert in durResult.alerts) {
-                    if (alert.newDrugItemSeq.isNotBlank()) add("seq:${alert.newDrugItemSeq}")
-                    add("name:${alert.newDrugName}")
-                    if (alert.isIntraPrescription) {
-                        if (alert.conflictingDrugItemSeq.isNotBlank()) add("seq:${alert.conflictingDrugItemSeq}")
-                        add("name:${alert.conflictingDrugName}")
-                    }
-                }
-            }
-            val matched = all.count { drug ->
-                ("seq:${drug.itemSeq}" in allAlertKeys) || ("name:${drug.name}" in allAlertKeys)
-            }
-            return if (matched > 0) matched else durResult.alerts.size
-        }
+    val hasConflicts: Boolean get() = evaluatedContent?.hasConflicts == true
+    val hasDanger: Boolean get() = evaluatedContent?.hasDanger == true
+    val hasWarn: Boolean get() = evaluatedContent?.hasWarn == true
+    val hasBlockingConflicts: Boolean get() = evaluatedContent?.hasBlockingConflicts == true
+    val isEfficacyOnlyWarn: Boolean get() = evaluatedContent?.isEfficacyOnlyWarn == true
+    val unverifiedDrugCount: Int get() = evaluatedContent?.unverifiedDrugCount ?: 0
+    val safeDrugs: List<DrugSummary> get() = evaluatedContent?.safeDrugs.orEmpty()
+    val conflictingDrugCount: Int get() = evaluatedContent?.conflictingDrugCount ?: 0
 }
 
 sealed interface DurResultIntent : UiIntent {
@@ -250,6 +269,7 @@ sealed interface DurResultEffect : UiEffect {
     data object NavigateToQuickAdd : DurResultEffect
     data class OpenReplaceDrugSearch(val targetDrug: DrugSummary) : DurResultEffect
     data class ScanFailed(val errorCode: String, val isSystemFailure: Boolean) : DurResultEffect
+    data class RegistrationFailed(val message: String) : DurResultEffect
     data class WrongDrugRemoved(
         val remainingCount: Int,
         val wasMfdsMatched: Boolean,
@@ -265,6 +285,7 @@ class DurResultViewModel(
     private val clockProvider: ClockProvider,
 ) : MviViewModel<DurResultUiState, DurResultIntent, DurResultEffect>(DurResultUiState()) {
 
+    private var analyzeJob: Job? = null
     private var reevaluateJob: Job? = null
 
     override fun onIntent(intent: DurResultIntent) {
@@ -278,20 +299,29 @@ class DurResultViewModel(
             }
             is DurResultIntent.SelectFirstDoseSlot -> selectSlot(intent.slot)
             DurResultIntent.DismissTooltip -> {
+                if (currentState.phase is DurAnalysisPhase.RegisteringAlarms) return
                 updateEvaluatedContent { if (isTooltipVisible) copy(isTooltipVisible = false) else this }
             }
 
             is DurResultIntent.RemoveRecognizedDrug -> removeRecognizedDrug(intent.itemSeq)
-            is DurResultIntent.RequestReplaceDrug -> sendEffect(DurResultEffect.OpenReplaceDrugSearch(intent.drug))
+            is DurResultIntent.RequestReplaceDrug -> {
+                if (currentState.phase is DurAnalysisPhase.RegisteringAlarms) return
+                sendEffect(DurResultEffect.OpenReplaceDrugSearch(intent.drug))
+            }
             is DurResultIntent.ReplaceRecognizedDrug -> replaceRecognizedDrug(intent.oldItemSeq, intent.replacement)
 
             DurResultIntent.RetryCapture -> {
+                if (currentState.phase is DurAnalysisPhase.RegisteringAlarms) return
+                analyzeJob?.cancel()
                 reevaluateJob?.cancel()
-                updateState { copy(phase = DurAnalysisPhase.Idle) }
+                if (currentState.phase !is DurAnalysisPhase.Failed) {
+                    updateState { copy(phase = DurAnalysisPhase.Exiting) }
+                }
                 sendEffect(DurResultEffect.NavigateBackToCamera)
             }
 
             DurResultIntent.DismissWithoutAlarms -> {
+                if (currentState.phase is DurAnalysisPhase.RegisteringAlarms) return
                 updateEvaluatedContent { if (isTooltipVisible) copy(isTooltipVisible = false) else this }
                 sendEffect(DurResultEffect.Dismissed)
             }
@@ -309,9 +339,13 @@ class DurResultViewModel(
             val nextPhase = when (val p = phase) {
                 is DurAnalysisPhase.Reevaluating -> p.copy(content = p.content.transform())
                 is DurAnalysisPhase.SpinningToResult -> p.copy(content = p.content.transform())
-                is DurAnalysisPhase.Settled -> p.copy(content = p.content.transform())
-                is DurAnalysisPhase.RegisteringAlarms -> p.copy(content = p.content.transform())
-                DurAnalysisPhase.Idle, is DurAnalysisPhase.Scanning, is DurAnalysisPhase.Failed -> p
+                is DurAnalysisPhase.Settled -> p.copy(content = p.content.transform(), registrationError = null)
+                is DurAnalysisPhase.RegisteringAlarms -> p
+                DurAnalysisPhase.Idle,
+                is DurAnalysisPhase.Scanning,
+                is DurAnalysisPhase.Failed,
+                DurAnalysisPhase.Exiting,
+                -> p
             }
             copy(phase = nextPhase)
         }
@@ -321,13 +355,14 @@ class DurResultViewModel(
         if (currentState.phase !is DurAnalysisPhase.Idle) return
         val generation = 0
         updateState { copy(phase = DurAnalysisPhase.Scanning(generation = generation)) }
-        viewModelScope.launch {
+        analyzeJob = viewModelScope.launch {
             try {
                 val scanned = bagScannerRepository.scanLatestCapturedBag()
                 val existing = medicationRepository.getActiveMedications()
                     .filter { !it.isCompleted }
                     .map { it.drug }
                 val dur = evaluateDurSignalUseCase(scanned.drugs, existing)
+                if (currentState.phase !is DurAnalysisPhase.Scanning) return@launch
                 val (hour, minute) = clockProvider.currentHourMinute()
                 val recommendation = DoseScheduleCalculator.recommendFirstDose(hour, minute)
                 val plan = DoseScheduleCalculator.buildAlarmPlan(
@@ -348,23 +383,32 @@ class DurResultViewModel(
                         !recommendation.tooltipMessage.isNullOrBlank(),
                 )
                 updateState {
-                    copy(phase = DurAnalysisPhase.SpinningToResult(content = content, generation = generation))
+                    if (phase is DurAnalysisPhase.Scanning) {
+                        copy(phase = DurAnalysisPhase.SpinningToResult(content = content, generation = generation))
+                    } else {
+                        this
+                    }
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
+                if (currentState.phase !is DurAnalysisPhase.Scanning) return@launch
                 val scanError = t as? BagScanError
                 val errorCode = scanError?.errorCode
                     ?: t::class.simpleName?.lowercase()
                     ?: "unknown_error"
                 val isSystemFailure = scanError?.isSystemFailure ?: true
                 updateState {
-                    copy(
-                        phase = DurAnalysisPhase.Failed(
-                            userMessage = t.message?.takeIf { it.isNotBlank() }
-                                ?: "약봉투를 분석하지 못했어요. 밝은 곳에서 다시 촬영해 주세요.",
-                        ),
-                    )
+                    if (phase is DurAnalysisPhase.Scanning) {
+                        copy(
+                            phase = DurAnalysisPhase.Failed(
+                                userMessage = t.message?.takeIf { it.isNotBlank() }
+                                    ?: "약봉투를 분석하지 못했어요. 밝은 곳에서 다시 촬영해 주세요.",
+                            ),
+                        )
+                    } else {
+                        this
+                    }
                 }
                 sendEffect(
                     DurResultEffect.ScanFailed(
@@ -377,19 +421,20 @@ class DurResultViewModel(
     }
 
     private fun replaceRecognizedDrug(oldItemSeq: ItemSeq, replacement: DrugSummary) {
+        if (currentState.phase is DurAnalysisPhase.RegisteringAlarms) return
         val currentContent = currentState.evaluatedContent ?: return
-        val prescription = currentContent.prescription
-        if (prescription.drugs.none { it.itemSeq == oldItemSeq }) return
+        val currentPrescription = currentContent.prescription
+        if (currentPrescription.drugs.none { it.itemSeq == oldItemSeq }) return
         val seen = HashSet<ItemSeq>()
         val replaced = buildList {
-            for (drug in prescription.drugs) {
+            for (drug in currentPrescription.drugs) {
                 val next = if (drug.itemSeq == oldItemSeq) replacement else drug
                 if (seen.add(next.itemSeq)) add(next)
             }
         }
         val nextGeneration = currentState.durCheckGeneration + 1
         val updatedContent = currentContent.copy(
-            prescription = prescription.copy(drugs = replaced),
+            prescription = currentPrescription.copy(drugs = replaced),
             isTooltipVisible = false,
         )
         reevaluateJob?.cancel()
@@ -406,6 +451,9 @@ class DurResultViewModel(
                 val rec = latestContent.recommendation
                 updateState {
                     val latest = evaluatedContent ?: return@updateState this
+                    if (phase !is DurAnalysisPhase.Reevaluating || durCheckGeneration != nextGeneration) {
+                        return@updateState this
+                    }
                     copy(
                         phase = DurAnalysisPhase.SpinningToResult(
                             content = latest.copy(
@@ -423,24 +471,32 @@ class DurResultViewModel(
             } catch (_: Throwable) {
                 updateState {
                     val latest = evaluatedContent ?: return@updateState this
-                    copy(phase = DurAnalysisPhase.SpinningToResult(latest, nextGeneration))
+                    if (phase is DurAnalysisPhase.Reevaluating && durCheckGeneration == nextGeneration) {
+                        copy(phase = DurAnalysisPhase.SpinningToResult(latest, nextGeneration))
+                    } else {
+                        this
+                    }
                 }
             }
         }
     }
 
     private fun removeRecognizedDrug(itemSeq: ItemSeq) {
+        if (currentState.phase is DurAnalysisPhase.RegisteringAlarms) return
         val currentContent = currentState.evaluatedContent ?: return
-        val prescription = currentContent.prescription
-        val removed = prescription.drugs.firstOrNull { it.itemSeq == itemSeq } ?: return
-        val remaining = prescription.drugs.filterNot { it.itemSeq == itemSeq }
-        val wasMfdsMatched = removed.isMfdsVerified
+        val currentPrescription = currentContent.prescription
+        val removed = currentPrescription.drugs.firstOrNull { it.itemSeq == itemSeq } ?: return
+        val remaining = currentPrescription.drugs.filterNot { it.itemSeq == itemSeq }
+        val wasMfdsMatched = removed.isCatalogVerified
         val hadConflictBefore = currentState.hasConflicts
+        val wasReevaluating = currentState.phase is DurAnalysisPhase.Reevaluating
+        val generation = currentState.durCheckGeneration
 
         reevaluateJob?.cancel()
 
         if (remaining.isEmpty()) {
-            updateState { copy(phase = DurAnalysisPhase.Idle) }
+            analyzeJob?.cancel()
+            updateState { copy(phase = DurAnalysisPhase.Exiting) }
             sendEffect(
                 DurResultEffect.WrongDrugRemoved(
                     remainingCount = 0,
@@ -455,29 +511,62 @@ class DurResultViewModel(
         // Update prescription synchronously so rapid consecutive taps never resurrect removed drugs
         updateEvaluatedContent {
             copy(
-                prescription = prescription.copy(drugs = remaining),
+                prescription = this.prescription.copy(drugs = remaining),
                 isTooltipVisible = false,
             )
         }
 
         reevaluateJob = viewModelScope.launch {
-            val existing = medicationRepository.getActiveMedications()
-                .filter { !it.isCompleted }
-                .map { it.drug }
-            val latestDrugs = currentState.prescription?.drugs ?: return@launch
-            val updatedDur = evaluateDurSignalUseCase(latestDrugs, existing)
-            updateEvaluatedContent { copy(durResult = updatedDur) }
-            sendEffect(
-                DurResultEffect.WrongDrugRemoved(
-                    remainingCount = latestDrugs.size,
-                    wasMfdsMatched = wasMfdsMatched,
-                    resolvedConflict = hadConflictBefore && updatedDur.alerts.isEmpty(),
-                ),
-            )
+            try {
+                val existing = medicationRepository.getActiveMedications()
+                    .filter { !it.isCompleted }
+                    .map { it.drug }
+                val latestDrugs = currentState.prescription?.drugs ?: return@launch
+                val updatedDur = evaluateDurSignalUseCase(latestDrugs, existing)
+                updateState {
+                    val latest = evaluatedContent ?: return@updateState this
+                    val nextContent = latest.copy(durResult = updatedDur)
+                    val nextPhase = when (val p = phase) {
+                        is DurAnalysisPhase.Reevaluating -> {
+                            DurAnalysisPhase.SpinningToResult(nextContent, p.generation)
+                        }
+                        is DurAnalysisPhase.SpinningToResult -> p.copy(content = nextContent)
+                        is DurAnalysisPhase.Settled -> p.copy(content = nextContent, registrationError = null)
+                        else -> p
+                    }
+                    copy(phase = nextPhase)
+                }
+                val currentPhase = currentState.phase
+                if (currentPhase !is DurAnalysisPhase.Exiting &&
+                    currentPhase !is DurAnalysisPhase.RegisteringAlarms
+                ) {
+                    sendEffect(
+                        DurResultEffect.WrongDrugRemoved(
+                            remainingCount = latestDrugs.size,
+                            wasMfdsMatched = wasMfdsMatched,
+                            resolvedConflict = hadConflictBefore && updatedDur.alerts.isEmpty(),
+                        ),
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                if (wasReevaluating) {
+                    updateState {
+                        val latest = evaluatedContent ?: return@updateState this
+                        if (phase is DurAnalysisPhase.Reevaluating && durCheckGeneration == generation) {
+                            copy(phase = DurAnalysisPhase.SpinningToResult(latest, generation))
+                        } else {
+                            this
+                        }
+                    }
+                }
+            }
         }
     }
 
     private fun selectSlot(slot: FirstDoseSlot) {
+        if (currentState.phase is DurAnalysisPhase.RegisteringAlarms) return
         val prescription = currentState.prescription ?: return
         val updatedPlan = DoseScheduleCalculator.buildAlarmPlan(
             firstSlot = slot,
@@ -491,23 +580,32 @@ class DurResultViewModel(
         }
     }
 
+    private fun restoreSettledIfRegistering(generation: Int, errorMessage: String? = null) {
+        updateState {
+            val p = phase
+            if (p is DurAnalysisPhase.RegisteringAlarms && p.generation == generation) {
+                copy(phase = DurAnalysisPhase.Settled(p.content, p.generation, registrationError = errorMessage))
+            } else {
+                this
+            }
+        }
+    }
+
     private fun registerAlarms() {
+        if (reevaluateJob?.isActive == true) return
         val currentPhase = currentState.phase
         val content = when (currentPhase) {
             is DurAnalysisPhase.SpinningToResult -> currentPhase.content
             is DurAnalysisPhase.Settled -> currentPhase.content
             else -> return
         }
-        val generation = currentState.durCheckGeneration
-        val plan = content.alarmPlan
-        if (content.isTooltipVisible) {
-            updateEvaluatedContent { copy(isTooltipVisible = false) }
-        }
-        val targetDrugs = currentState.safeDrugs
+        val targetDrugs = content.safeDrugs
         if (targetDrugs.isEmpty()) {
             sendEffect(DurResultEffect.Dismissed)
             return
         }
+        val generation = currentState.durCheckGeneration
+        val plan = content.alarmPlan
         updateState {
             copy(phase = DurAnalysisPhase.RegisteringAlarms(content.copy(isTooltipVisible = false), generation))
         }
@@ -544,22 +642,16 @@ class DurResultViewModel(
                 )
                 alarmScheduler.schedulePlan(prescriptionId, plan)
                 alarmScheduler.syncUnifiedSlotAlarms(plan.alarmEpochMinutes)
-                updateState {
-                    val latest = evaluatedContent ?: content
-                    copy(phase = DurAnalysisPhase.Settled(latest, generation))
-                }
+                restoreSettledIfRegistering(generation)
                 sendEffect(DurResultEffect.AlarmsRegistered(totalDoses = plan.totalDoses))
             } catch (ce: CancellationException) {
-                updateState {
-                    val latest = evaluatedContent ?: content
-                    copy(phase = DurAnalysisPhase.Settled(latest, generation))
-                }
+                restoreSettledIfRegistering(generation)
                 throw ce
-            } catch (_: Throwable) {
-                updateState {
-                    val latest = evaluatedContent ?: content
-                    copy(phase = DurAnalysisPhase.Settled(latest, generation))
-                }
+            } catch (t: Throwable) {
+                val message = t.message?.takeIf { it.isNotBlank() }
+                    ?: "알람을 저장하지 못했어요. 다시 시도해 주세요."
+                restoreSettledIfRegistering(generation, errorMessage = message)
+                sendEffect(DurResultEffect.RegistrationFailed(message = message))
             }
         }
     }
@@ -766,6 +858,7 @@ fun DurResultScreen(
                                 drugs.forEach { drug ->
                                     ScannedDrugCard(
                                         drug = drug,
+                                        actionsEnabled = !state.isRegisteringAlarms,
                                         onEditClick = {
                                             onIntent(DurResultIntent.RequestReplaceDrug(drug))
                                         },
@@ -1415,10 +1508,12 @@ private fun FirstDoseSelectionCard(
             ) {
                 options.forEach { opt ->
                     val selected = opt.slot == state.selectedSlot
+                    val chipsEnabled = !state.isRegisteringAlarms
                     Column(
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
+                            .alpha(if (chipsEnabled) 1f else 0.45f)
                             .clip(RoundedCornerShape(14.dp))
                             .background(if (selected) YakColors.SafeGreenTint else YakColors.CardInnerRowBg)
                             .border(
@@ -1428,6 +1523,7 @@ private fun FirstDoseSelectionCard(
                             )
                             .selectable(
                                 selected = selected,
+                                enabled = chipsEnabled,
                                 role = Role.RadioButton,
                                 onClick = { onSelectSlot(opt.slot) },
                             )
@@ -1502,16 +1598,40 @@ private fun DurBottomActionBar(
             textAlign = TextAlign.Center,
         )
 
+        val regError = state.registrationError
+        if (!regError.isNullOrBlank()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(YakColors.DangerRedTint)
+                    .border(1.dp, YakColors.DangerRed.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+            ) {
+                Text(
+                    text = regError,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = YakColors.OnDangerRedTint,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+
+        val actionsEnabled = !state.isRegisteringAlarms
         when {
             !state.hasConflicts -> {
                 val totalDays = state.prescription?.totalDays
-                val ctaLabel = if (totalDays != null && totalDays > 0) {
-                    "이대로 ${totalDays}일치 알람 한 번에 켜기"
-                } else {
-                    "이대로 알람 한 번에 켜기"
+                val ctaLabel = when {
+                    state.isRegisteringAlarms -> "알람 저장 중..."
+                    totalDays != null && totalDays > 0 -> "이대로 ${totalDays}일치 알람 한 번에 켜기"
+                    else -> "이대로 알람 한 번에 켜기"
                 }
                 Button(
                     onClick = onConfirmRegisterAlarms,
+                    enabled = actionsEnabled,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 56.dp)
@@ -1529,6 +1649,7 @@ private fun DurBottomActionBar(
             state.safeDrugs.isNotEmpty() -> {
                 Button(
                     onClick = onConfirmRegisterAlarms,
+                    enabled = actionsEnabled,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 56.dp)
@@ -1540,10 +1661,10 @@ private fun DurBottomActionBar(
                     ),
                 ) {
                     Text(
-                        text = if (state.isEfficacyOnlyWarn) {
-                            "주의사항 확인하고 전체 알람 켜기"
-                        } else {
-                            "충돌 약 빼고 안전한 약만 알람 켜기"
+                        text = when {
+                            state.isRegisteringAlarms -> "알람 저장 중..."
+                            state.isEfficacyOnlyWarn -> "주의사항 확인하고 전체 알람 켜기"
+                            else -> "충돌 약 빼고 안전한 약만 알람 켜기"
                         },
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
@@ -1554,8 +1675,9 @@ private fun DurBottomActionBar(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
+                        .alpha(if (actionsEnabled) 1f else 0.45f)
                         .clip(RoundedCornerShape(12.dp))
-                        .clickable(role = Role.Button) { onDismissWithoutAlarms() }
+                        .clickable(enabled = actionsEnabled, role = Role.Button) { onDismissWithoutAlarms() }
                         .testTag(YakTestTags.DUR_DISMISS_WITHOUT_ALARM_BTN),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -1571,6 +1693,7 @@ private fun DurBottomActionBar(
             else -> {
                 Button(
                     onClick = onDismissWithoutAlarms,
+                    enabled = actionsEnabled,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 56.dp)
@@ -1611,10 +1734,11 @@ private fun TooltipDownArrow(color: Color) {
 @Composable
 private fun ScannedDrugCard(
     drug: DrugSummary,
+    actionsEnabled: Boolean = true,
     onEditClick: () -> Unit,
     onRemoveClick: () -> Unit,
 ) {
-    val isUnverified = !drug.isMfdsVerified
+    val isUnverified = !drug.isCatalogVerified
     val normalizedClass = drug.drugClass.trim()
     val subtitleText = when {
         isUnverified && (
@@ -1745,9 +1869,10 @@ private fun ScannedDrugCard(
                 Box(
                     modifier = Modifier
                         .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        .alpha(if (actionsEnabled) 1f else 0.45f)
                         .clip(RoundedCornerShape(10.dp))
                         .background(YakColors.SafeGreenTint)
-                        .clickable(role = Role.Button) { onEditClick() }
+                        .clickable(enabled = actionsEnabled, role = Role.Button) { onEditClick() }
                         .semantics { contentDescription = "${drug.name} 검색해서 수정" }
                         .padding(horizontal = 12.dp, vertical = 10.dp)
                         .testTag("${YakTestTags.DUR_EDIT_DRUG_BTN_PREFIX}${drug.itemSeq}"),
@@ -1761,10 +1886,10 @@ private fun ScannedDrugCard(
                         maxLines = 1,
                     )
                 }
-                RemoveRecognizedDrugButton(drug = drug, onRemoveClick = onRemoveClick)
+                RemoveRecognizedDrugButton(drug = drug, enabled = actionsEnabled, onRemoveClick = onRemoveClick)
             }
         } else {
-            RemoveRecognizedDrugButton(drug = drug, onRemoveClick = onRemoveClick)
+            RemoveRecognizedDrugButton(drug = drug, enabled = actionsEnabled, onRemoveClick = onRemoveClick)
         }
     }
 }
@@ -1772,14 +1897,16 @@ private fun ScannedDrugCard(
 @Composable
 private fun RemoveRecognizedDrugButton(
     drug: DrugSummary,
+    enabled: Boolean = true,
     onRemoveClick: () -> Unit,
 ) {
     Box(
         modifier = Modifier
             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .alpha(if (enabled) 1f else 0.45f)
             .clip(RoundedCornerShape(10.dp))
             .background(YakColors.CardInnerRowBg)
-            .clickable(role = Role.Button) { onRemoveClick() }
+            .clickable(enabled = enabled, role = Role.Button) { onRemoveClick() }
             .semantics { contentDescription = "${drug.name} 목록에서 제외" }
             .padding(horizontal = 12.dp, vertical = 10.dp)
             .testTag("${YakTestTags.DUR_REMOVE_DRUG_BTN_PREFIX}${drug.itemSeq}"),
