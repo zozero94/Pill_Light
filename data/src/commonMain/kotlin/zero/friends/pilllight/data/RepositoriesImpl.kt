@@ -470,6 +470,19 @@ class RoomMedicationRepository(
         )
     }
 
+    override suspend fun getPendingAlarmMinutesForPrescriptions(
+        prescriptionIds: List<PrescriptionId>,
+    ): List<EpochMinute> {
+        if (prescriptionIds.isEmpty()) return emptyList()
+        return prescriptionIds
+            .map { it.value }
+            .distinct()
+            .chunked(400)
+            .flatMap { chunk -> dao.getPendingSchedulesForPrescriptions(chunk) }
+            .map { EpochMinute(it.scheduledEpochMinute) }
+            .sorted()
+    }
+
     override suspend fun getUpcomingPendingAlarmMinutes(
         from: EpochMinute,
         limit: Int,

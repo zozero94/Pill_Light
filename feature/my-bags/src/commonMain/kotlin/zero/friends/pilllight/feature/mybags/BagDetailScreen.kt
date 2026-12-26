@@ -58,7 +58,7 @@ import androidx.compose.ui.unit.sp
 import zero.friends.pilllight.core.designsystem.PillThumbnail
 import zero.friends.pilllight.core.designsystem.YakCloseIconButton
 import zero.friends.pilllight.core.designsystem.YakColors
-import zero.friends.pilllight.core.designsystem.YakCustomScheduleBottomSheet
+import zero.friends.pilllight.core.designsystem.YakCustomScheduleScreen
 import zero.friends.pilllight.core.designsystem.YakTestTags
 import zero.friends.pilllight.core.model.CustomScheduleSpec
 import zero.friends.pilllight.core.model.DrugSummary
@@ -455,14 +455,16 @@ fun BagDetailScreen(
 
             BagDetailSheetState.EditSchedule -> {
                 val defaultDaily = state.dailyCount.coerceIn(1, 3)
-                val initialTimes = when (defaultDaily) {
+                val defaultInitialTimes = when (defaultDaily) {
                     1 -> listOf(8 * 60)
                     2 -> listOf(8 * 60, 18 * 60 + 30)
                     else -> listOf(8 * 60, 12 * 60 + 30, 18 * 60 + 30)
                 }
+                val initialTimes = state.customDailyTimesMinuteOfDay.ifEmpty { defaultInitialTimes }
                 val initialDays = (state.totalDoses / defaultDaily).coerceIn(1, 90)
-                YakCustomScheduleBottomSheet(
-                    initialStartDayOffset = 0,
+                YakCustomScheduleScreen(
+                    todayEpochDay = state.todayEpochDay,
+                    initialStartDayOffset = state.startDayOffset,
                     initialDailyTimesMinuteOfDay = initialTimes,
                     initialTotalDays = initialDays,
                     onApply = { startOffset, times, days ->
@@ -476,7 +478,7 @@ fun BagDetailScreen(
                             ),
                         )
                     },
-                    onDismiss = { onIntent(BagDetailIntent.DismissSheet) },
+                    onBack = { onIntent(BagDetailIntent.DismissSheet) },
                 )
             }
 

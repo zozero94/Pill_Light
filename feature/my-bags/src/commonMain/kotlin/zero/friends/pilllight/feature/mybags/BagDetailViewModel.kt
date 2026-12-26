@@ -246,15 +246,42 @@ class BagDetailViewModel(
         val remainingDoses = scheduledMed?.scheduledOrNull?.remainingDoses ?: 0
         val totalDoses = scheduledMed?.scheduledOrNull?.totalDoses ?: 0
         val mealRelation = scheduledMed?.mealRelation?.ifBlank { "식후 30분" } ?: first.mealRelation
+        val nowMin = clockProvider.nowEpochMinutes()
+        val localHm = clockProvider.currentHourMinute()
+        val localOffset = DoseScheduleCalculator.computeLocalUtcOffsetMinutes(nowMin, localHm)
+        val todayEpochDay = DoseScheduleCalculator.todayLocalEpochDay(nowMin, localHm)
+
+        val pendingAlarms = if (alarmEnabled) {
+            medicationRepository.getPendingAlarmMinutesForPrescriptions(distinctRxIds)
+        } else {
+            emptyList()
+        }
+        val customTimes = if (alarmEnabled && pendingAlarms.isNotEmpty()) {
+            pendingAlarms
+                .map { epochMin ->
+                    val localEpoch = (epochMin + localOffset).value
+                    (((localEpoch % 1440L) + 1440L) % 1440L).toInt()
+                }
+                .distinct()
+                .sorted()
+                .take(dailyCount.coerceIn(1, 3))
+        } else {
+            emptyList()
+        }
+        val startDayOffset = if (alarmEnabled && pendingAlarms.isNotEmpty()) {
+            val firstLocalDay = (pendingAlarms.first() + localOffset).value.floorDiv(1440L)
+            (firstLocalDay - todayEpochDay).toInt().coerceIn(0, 60)
+        } else {
+            0
+        }
+        val displayTimes = customTimes.ifEmpty { defaultTimesForDaily(dailyCount) }
         val timesSummary = if (alarmEnabled) {
-            val timesText = defaultTimesForDaily(dailyCount)
+            val timesText = displayTimes
                 .joinToString(" · ") { DoseScheduleCalculator.formatMinuteOfDayKorean(it) }
             "하루 ${dailyCount}번 ($timesText)"
         } else {
             ""
         }
-        val nowMin = clockProvider.nowEpochMinutes()
-        val localHm = clockProvider.currentHourMinute()
         val lastTakenAt = groupMeds.mapNotNull { it.lastTakenAt }.maxOrNull()
         val lastTakenLabel = lastTakenAt?.let {
             DoseScheduleCalculator.formatTakenTimeLabel(it, nowMin, localHm)
@@ -296,6 +323,9 @@ class BagDetailViewModel(
                 totalDoses = totalDoses,
                 mealRelation = mealRelation,
                 alarmTimesSummary = timesSummary,
+                customDailyTimesMinuteOfDay = customTimes,
+                startDayOffset = startDayOffset,
+                todayEpochDay = todayEpochDay,
                 lastTakenLabel = lastTakenLabel,
                 primaryPrescriptionId = first.effectivePrescriptionId,
                 isLoaded = true,

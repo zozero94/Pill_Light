@@ -43,6 +43,7 @@ import zero.friends.pilllight.feature.durresult.DurResultEffect
 import zero.friends.pilllight.feature.durresult.DurResultIntent
 import zero.friends.pilllight.feature.durresult.DurResultScreen
 import zero.friends.pilllight.feature.durresult.DurResultViewModel
+import zero.friends.pilllight.feature.durresult.DurSheetState
 import zero.friends.pilllight.feature.home.HomeEffect
 import zero.friends.pilllight.feature.home.HomeScreen
 import zero.friends.pilllight.feature.home.HomeViewModel
@@ -569,7 +570,11 @@ fun PillLightApp(
                     var logStage by remember(durVm) { mutableStateOf(DurResultLogStage.WAITING_FOR_SPIN) }
 
                     backHandler(route == currentRoute && !isQuickSearchOpen) {
-                        mainSubRouteName = MainSubRoute.HOME.name
+                        if (durState.sheetState is DurSheetState.CustomSchedule) {
+                            durVm.onIntent(DurResultIntent.DismissCustomScheduleSheet)
+                        } else {
+                            mainSubRouteName = MainSubRoute.HOME.name
+                        }
                     }
 
                     LaunchedEffect(durVm) {

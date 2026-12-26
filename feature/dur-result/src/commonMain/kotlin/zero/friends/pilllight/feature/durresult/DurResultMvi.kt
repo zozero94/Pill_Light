@@ -91,7 +91,7 @@ import zero.friends.pilllight.core.designsystem.DurRoulettePhase
 import zero.friends.pilllight.core.designsystem.PillThumbnail
 import zero.friends.pilllight.core.designsystem.YakCollapsingTopBarContainer
 import zero.friends.pilllight.core.designsystem.YakColors
-import zero.friends.pilllight.core.designsystem.YakCustomScheduleBottomSheet
+import zero.friends.pilllight.core.designsystem.YakCustomScheduleScreen
 import zero.friends.pilllight.core.designsystem.YakTestTags
 import zero.friends.pilllight.core.designsystem.YakTrafficLightEmblem
 import zero.friends.pilllight.core.model.ActiveMedication
@@ -214,6 +214,7 @@ sealed interface DurAnalysisPhase {
 data class DurResultUiState(
     val phase: DurAnalysisPhase = DurAnalysisPhase.Idle,
     val sheetState: DurSheetState = DurSheetState.Hidden,
+    val todayEpochDay: Long = 0L,
 ) : UiState {
     val evaluatedContent: DurEvaluatedContent?
         get() = when (val p = phase) {
@@ -330,7 +331,11 @@ class DurResultViewModel(
             is DurResultIntent.SelectFirstDoseSlot -> selectSlot(intent.slot)
             DurResultIntent.OpenCustomScheduleSheet -> {
                 if (currentState.phase is DurAnalysisPhase.RegisteringAlarms || currentState.prescription == null) return
-                updateState { copy(sheetState = DurSheetState.CustomSchedule) }
+                val todayDay = DoseScheduleCalculator.todayLocalEpochDay(
+                    clockProvider.nowEpochMinutes(),
+                    clockProvider.currentHourMinute(),
+                )
+                updateState { copy(sheetState = DurSheetState.CustomSchedule, todayEpochDay = todayDay) }
             }
             DurResultIntent.DismissCustomScheduleSheet -> {
                 updateState { copy(sheetState = DurSheetState.Hidden) }
@@ -413,10 +418,12 @@ class DurResultViewModel(
                 val dur = evaluateDurSignalUseCase(scanned.drugs, existing)
                 if (currentState.phase !is DurAnalysisPhase.Scanning) return@launch
                 val (hour, minute) = clockProvider.currentHourMinute()
+                val nowMin = clockProvider.nowEpochMinutes()
+                val todayDay = DoseScheduleCalculator.todayLocalEpochDay(nowMin, hour to minute)
                 val recommendation = DoseScheduleCalculator.recommendFirstDose(hour, minute)
                 val plan = DoseScheduleCalculator.buildAlarmPlan(
                     firstSlot = recommendation.recommendedSlot,
-                    now = clockProvider.nowEpochMinutes(),
+                    now = nowMin,
                     dailyCount = scanned.dailyCount,
                     totalDoses = scanned.totalDoses,
                     localHourMinute = hour to minute,
@@ -433,7 +440,10 @@ class DurResultViewModel(
                 )
                 updateState {
                     if (phase is DurAnalysisPhase.Scanning) {
-                        copy(phase = DurAnalysisPhase.SpinningToResult(content = content, generation = generation))
+                        copy(
+                            phase = DurAnalysisPhase.SpinningToResult(content = content, generation = generation),
+                            todayEpochDay = todayDay,
+                        )
                     } else {
                         this
                     }
@@ -991,7 +1001,8 @@ fun DurResultScreen(
             val initialDays = existingCustom?.totalDays ?: (rx?.totalDays ?: 3).coerceIn(1, 90)
             val initialStartOffset = existingCustom?.startDayOffset ?: 0
 
-            YakCustomScheduleBottomSheet(
+            YakCustomScheduleScreen(
+                todayEpochDay = state.todayEpochDay,
                 initialStartDayOffset = initialStartOffset,
                 initialDailyTimesMinuteOfDay = initialTimes,
                 initialTotalDays = initialDays,
@@ -1006,7 +1017,7 @@ fun DurResultScreen(
                         ),
                     )
                 },
-                onDismiss = { onIntent(DurResultIntent.DismissCustomScheduleSheet) },
+                onBack = { onIntent(DurResultIntent.DismissCustomScheduleSheet) },
             )
         }
     }

@@ -473,6 +473,17 @@ class FakeMedicationRepository(
         upsertSchedules(records)
     }
 
+    override suspend fun getPendingAlarmMinutesForPrescriptions(
+        prescriptionIds: List<PrescriptionId>,
+    ): List<EpochMinute> {
+        if (prescriptionIds.isEmpty()) return emptyList()
+        val idSet = prescriptionIds.toSet()
+        return schedulesFlow.value
+            .filter { it.prescriptionId in idSet && it.status == DoseScheduleStatus.PENDING }
+            .map { it.scheduledAt }
+            .sorted()
+    }
+
     override suspend fun getUpcomingPendingAlarmMinutes(
         from: EpochMinute,
         limit: Int,

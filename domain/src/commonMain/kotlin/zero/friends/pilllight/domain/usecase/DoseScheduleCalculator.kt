@@ -101,6 +101,14 @@ object DoseScheduleCalculator {
         return UtcOffsetMinutes(diff)
     }
 
+    fun todayLocalEpochDay(
+        now: EpochMinute,
+        localHourMinute: Pair<Int, Int>,
+    ): Long {
+        val offset = computeLocalUtcOffsetMinutes(now, localHourMinute)
+        return (now + offset).value.floorDiv(MINUTES_PER_DAY)
+    }
+
     fun buildAlarmPlan(
         firstSlot: FirstDoseSlot,
         now: EpochMinute,

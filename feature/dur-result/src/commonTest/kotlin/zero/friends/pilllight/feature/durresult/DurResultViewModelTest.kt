@@ -691,6 +691,7 @@ class DurResultViewModelTest {
 
         vm.onIntent(DurResultIntent.OpenCustomScheduleSheet)
         assertTrue(vm.state.value.sheetState is DurSheetState.CustomSchedule)
+        assertEquals(0L, vm.state.value.todayEpochDay)
 
         val spec = zero.friends.pilllight.core.model.CustomScheduleSpec(
             startDayOffset = 1,

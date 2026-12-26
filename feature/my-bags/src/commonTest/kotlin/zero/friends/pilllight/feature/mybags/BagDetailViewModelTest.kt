@@ -108,6 +108,9 @@ class BagDetailViewModelTest {
         assertTrue(vm.state.value.alarmEnabled)
         assertEquals(2, vm.state.value.dailyCount)
         assertEquals(4, vm.state.value.totalDoses)
+        assertEquals(listOf(9 * 60, 21 * 60), vm.state.value.customDailyTimesMinuteOfDay)
+        assertEquals(1, vm.state.value.startDayOffset)
+        assertEquals("하루 2번 (오전 9:00 · 오후 9:00)", vm.state.value.alarmTimesSummary)
     }
 
     @Test

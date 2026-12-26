@@ -230,4 +230,12 @@ class DoseScheduleCalculatorTest {
         assertEquals("오전 8:00", DoseScheduleCalculator.formatMinuteOfDayKorean(8 * 60))
         assertEquals("오후 12:30", DoseScheduleCalculator.formatMinuteOfDayKorean(12 * 60 + 30))
     }
+
+    @Test
+    fun todayLocalEpochDayHandlesUtcToKstMidnightRollover() {
+        // 2026-12-26 15:30 UTC == 2026-12-27 00:30 KST (+09:00)
+        val utcDayStart = 20_813L * 1440L
+        val now = EpochMinute(utcDayStart + 15 * 60L + 30L)
+        assertEquals(20_814L, DoseScheduleCalculator.todayLocalEpochDay(now, 0 to 30))
+    }
 }

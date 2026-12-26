@@ -75,6 +75,9 @@ interface MedicationRepository {
         mealRelation: String,
     ) = Unit
     suspend fun deleteCardGroupPermanently(cardGroupId: CardGroupId) = Unit
+    suspend fun getPendingAlarmMinutesForPrescriptions(
+        prescriptionIds: List<PrescriptionId>,
+    ): List<EpochMinute> = emptyList()
     suspend fun getUpcomingPendingAlarmMinutes(from: EpochMinute, limit: Int = 30): List<EpochMinute> = emptyList()
 
     suspend fun loadInitialTimelineWindow(pageSize: Int = 20): DoseTimelineWindow
