@@ -9,7 +9,13 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import zero.friends.pilllight.core.model.ActiveMedication
+import zero.friends.pilllight.core.model.DosageSchedule
 import zero.friends.pilllight.core.model.DrugSummary
+import zero.friends.pilllight.core.model.EpochMinute
+import zero.friends.pilllight.core.model.IngredientCode
+import zero.friends.pilllight.core.model.ItemSeq
+import zero.friends.pilllight.core.model.MedicationId
+import zero.friends.pilllight.core.model.PrescriptionId
 import zero.friends.pilllight.core.testing.FakeAlarmScheduler
 import zero.friends.pilllight.core.testing.FakeClockProvider
 import zero.friends.pilllight.core.testing.FakeDrugCatalogRepository
@@ -40,37 +46,39 @@ class HomeViewModelTest {
     fun takeDoseCardOnlyActsOnActiveCardAndShiftsCloseAlarm() = runTest(dispatcher) {
         val sampleImageUrl = "https://nedrug.mfds.go.kr/pbp/cmn/itemImageDownload/sample"
         val med = ActiveMedication(
-            id = "med-1",
-            prescriptionId = "med-1",
+            id = MedicationId("med-1"),
+            prescriptionId = PrescriptionId("med-1"),
             drug = DrugSummary(
-                itemSeq = "1",
+                itemSeq = ItemSeq("1"),
                 name = "아목시실린캡슐 500mg",
-                ingredientCode = "INGR_AMOX",
+                ingredientCode = IngredientCode("INGR_AMOX"),
                 ingredientName = "아목시실린",
                 efficacyGroup = "항생제",
                 oneLineEfficacy = "염증 완화",
                 pillImageUrl = sampleImageUrl,
             ),
-            remainingDoses = 6,
-            totalDoses = 9,
-            dailyCount = 3,
-            nextAlarmEpochMinute = 12 * 60L + 30L, // 12:30 lunch
+            schedule = DosageSchedule.Scheduled(
+                dailyCount = 3,
+                remainingDoses = 6,
+                totalDoses = 9,
+                nextAlarmAt = EpochMinute(12 * 60L + 30L),
+            ),
         )
         // Schedule slots: 3 taken in past, 4th at 12:30 (active), 5th at 18:30 (dinner, 3.5h after 15:00)
         val medRepo = FakeMedicationRepository(streak = 3)
         val alarms = listOf(
-            -600L, -240L, 8 * 60L, // 3 taken
-            12 * 60L + 30L,        // 4th: active
-            18 * 60L + 30L,        // 5th: dinner (18:30 -> should shift to 20:00 when taken at 15:00)
-            24 * 60L + 8 * 60L,
-            24 * 60L + 12 * 60L + 30L,
-            24 * 60L + 18 * 60L + 30L,
-            48 * 60L + 8 * 60L,
+            EpochMinute(-600L), EpochMinute(-240L), EpochMinute(8 * 60L),
+            EpochMinute(12 * 60L + 30L),
+            EpochMinute(18 * 60L + 30L),
+            EpochMinute(24 * 60L + 8 * 60L),
+            EpochMinute(24 * 60L + 12 * 60L + 30L),
+            EpochMinute(24 * 60L + 18 * 60L + 30L),
+            EpochMinute(48 * 60L + 8 * 60L),
         )
         medRepo.registerPrescriptionSchedule(listOf(med), alarms)
         val alarmScheduler = FakeAlarmScheduler()
         // User takes dose late at 15:00 (< 5h before 18:30)
-        val clock = FakeClockProvider(epochMinutes = 15 * 60L, hour = 15, minute = 0)
+        val clock = FakeClockProvider(epochMinutes = EpochMinute(15 * 60L), hour = 15, minute = 0)
 
         val vm = HomeViewModel(medRepo, alarmScheduler, clock)
         advanceUntilIdle()
@@ -88,17 +96,17 @@ class HomeViewModelTest {
         // Tapping UPCOMING card must be ignored
         vm.onIntent(HomeIntent.TakeDoseCard(upcomingId))
         advanceUntilIdle()
-        assertEquals(6, vm.state.value.primaryMedication?.remainingDoses)
+        assertEquals(6, vm.state.value.primaryMedication?.scheduledOrNull?.remainingDoses)
         assertEquals(3, vm.state.value.streakDays)
 
         // Tapping ACTIVE card decrements doses, shifts 18:30 -> 20:00, and increments streak
         vm.onIntent(HomeIntent.TakeDoseCard(activeId))
         advanceUntilIdle()
 
-        assertEquals(5, vm.state.value.primaryMedication?.remainingDoses)
+        assertEquals(5, vm.state.value.primaryMedication?.scheduledOrNull?.remainingDoses)
         assertEquals(4, vm.state.value.streakDays)
         assertEquals(1, alarmScheduler.rescheduledAlarms.size)
-        assertEquals(20 * 60L, alarmScheduler.rescheduledAlarms.first().second) // shifted to 20:00
+        assertEquals(EpochMinute(20 * 60L), alarmScheduler.rescheduledAlarms.first().second) // shifted to 20:00
         val eff = vm.effect.first()
         assertTrue(eff is HomeEffect.ShowDoseTakenFeedback && eff.shiftedAlarm)
     }
@@ -106,13 +114,10 @@ class HomeViewModelTest {
     @Test
     fun completedMedicationKeepsAllPastCardsAndFocusesMostRecent() = runTest(dispatcher) {
         val med = ActiveMedication(
-            id = "med-done",
-            prescriptionId = "med-done",
-            drug = DrugSummary("1", "아목시실린", "C1", "아목시실린", "항생제", "염증 완화"),
-            remainingDoses = 0,
-            totalDoses = 9,
-            dailyCount = 3,
-            nextAlarmEpochMinute = 18 * 60L,
+            id = MedicationId("med-done"),
+            prescriptionId = PrescriptionId("med-done"),
+            drug = DrugSummary(ItemSeq("1"), "아목시실린", IngredientCode("C1"), "아목시실린", "항생제", "염증 완화"),
+            schedule = DosageSchedule.Scheduled(dailyCount = 3, remainingDoses = 0, totalDoses = 9, nextAlarmAt = EpochMinute(18 * 60L)),
         )
         val vm = HomeViewModel(
             medicationRepository = FakeMedicationRepository(initial = listOf(med), streak = 7),
@@ -131,15 +136,12 @@ class HomeViewModelTest {
     fun bidirectionalTwentyCardPagingLoadsOlderAndNewerChunksWithoutJumpingFocus() = runTest(dispatcher) {
         val medRepo = FakeMedicationRepository(streak = 5)
         val baseMinute = 100_000L
-        val alarms55 = (0 until 55).map { idx -> baseMinute + idx * 360L }
+        val alarms55 = (0 until 55).map { idx -> EpochMinute(baseMinute + idx * 360L) }
         val med = ActiveMedication(
-            id = "rx-long-0",
-            prescriptionId = "rx-long",
-            drug = DrugSummary("1", "장기처방약", "C1", "성분1", "만성", "관리"),
-            remainingDoses = 30,
-            totalDoses = 55,
-            dailyCount = 3,
-            nextAlarmEpochMinute = alarms55[25],
+            id = MedicationId("rx-long-0"),
+            prescriptionId = PrescriptionId("rx-long"),
+            drug = DrugSummary(ItemSeq("1"), "장기처방약", IngredientCode("C1"), "성분1", "만성", "관리"),
+            schedule = DosageSchedule.Scheduled(dailyCount = 3, remainingDoses = 30, totalDoses = 55, nextAlarmAt = alarms55[25]),
         )
         medRepo.registerPrescriptionSchedule(listOf(med), alarms55)
 
@@ -154,40 +156,37 @@ class HomeViewModelTest {
         assertEquals(20, vm.state.value.doseCards.size)
         assertEquals(10, vm.state.value.defaultCardIndex)
         assertEquals(DoseCardStatus.ACTIVE, vm.state.value.doseCards[10].status)
-        assertTrue(vm.state.value.hasMoreOlder)
-        assertTrue(vm.state.value.hasMoreNewer)
+        assertEquals(TimelinePageState.ReadyToLoad, vm.state.value.olderPageState)
+        assertEquals(TimelinePageState.ReadyToLoad, vm.state.value.newerPageState)
         val initialFocusId = vm.state.value.focusTargetCardId
 
         // Swipe left -> LoadOlderPage prepends remaining 15 older cards (25 total past - 10 loaded = 15)
         vm.onIntent(HomeIntent.LoadOlderPage)
         advanceUntilIdle()
         assertEquals(35, vm.state.value.doseCards.size)
-        assertFalse(vm.state.value.hasMoreOlder)
+        assertEquals(TimelinePageState.Exhausted, vm.state.value.olderPageState)
         assertEquals(initialFocusId, vm.state.value.focusTargetCardId)
 
         // Swipe right -> LoadNewerPage appends remaining 20 newer cards (30 total pending - 10 loaded = 20)
         vm.onIntent(HomeIntent.LoadNewerPage)
         advanceUntilIdle()
         assertEquals(55, vm.state.value.doseCards.size)
-        assertFalse(vm.state.value.hasMoreNewer)
+        assertEquals(TimelinePageState.Exhausted, vm.state.value.newerPageState)
         assertEquals(initialFocusId, vm.state.value.focusTargetCardId)
     }
 
     @Test
     fun sameTimePrescriptionsMergeIntoSingleCardAndTakeDoseAdvancesFocus() = runTest(dispatcher) {
         val medRepo = FakeMedicationRepository(streak = 1)
-        val slot1 = 12 * 60L + 30L
-        val slot2 = 18 * 60L + 30L
+        val slot1 = EpochMinute(12 * 60L + 30L)
+        val slot2 = EpochMinute(18 * 60L + 30L)
         medRepo.registerPrescriptionSchedule(
             medications = listOf(
                 ActiveMedication(
-                    id = "rx-a-0",
-                    prescriptionId = "rx-a",
-                    drug = DrugSummary("1", "감기약", "C1", "성분1", "감기", "완화"),
-                    remainingDoses = 2,
-                    totalDoses = 2,
-                    dailyCount = 3,
-                    nextAlarmEpochMinute = slot1,
+                    id = MedicationId("rx-a-0"),
+                    prescriptionId = PrescriptionId("rx-a"),
+                    drug = DrugSummary(ItemSeq("1"), "감기약", IngredientCode("C1"), "성분1", "감기", "완화"),
+                    schedule = DosageSchedule.Scheduled(dailyCount = 3, remainingDoses = 2, totalDoses = 2, nextAlarmAt = slot1),
                 ),
             ),
             alarmEpochMinutes = listOf(slot1, slot2),
@@ -195,13 +194,10 @@ class HomeViewModelTest {
         medRepo.registerPrescriptionSchedule(
             medications = listOf(
                 ActiveMedication(
-                    id = "rx-b-0",
-                    prescriptionId = "rx-b",
-                    drug = DrugSummary("2", "비타민D", "C2", "비타민D", "영양제", "보조"),
-                    remainingDoses = 1,
-                    totalDoses = 1,
-                    dailyCount = 1,
-                    nextAlarmEpochMinute = slot1,
+                    id = MedicationId("rx-b-0"),
+                    prescriptionId = PrescriptionId("rx-b"),
+                    drug = DrugSummary(ItemSeq("2"), "비타민D", IngredientCode("C2"), "비타민D", "영양제", "보조"),
+                    schedule = DosageSchedule.Scheduled(dailyCount = 1, remainingDoses = 1, totalDoses = 1, nextAlarmAt = slot1),
                 ),
             ),
             alarmEpochMinutes = listOf(slot1),
@@ -216,14 +212,14 @@ class HomeViewModelTest {
 
         assertEquals(2, vm.state.value.doseCards.size)
         assertEquals(listOf("감기약", "비타민D"), vm.state.value.doseCards[0].drugs.map { it.name })
-        assertEquals("slot-$slot1", vm.state.value.focusTargetCardId)
+        assertEquals(DoseCardId("slot-$slot1"), vm.state.value.focusTargetCardId)
 
-        vm.onIntent(HomeIntent.TakeDoseCard("slot-$slot1"))
+        vm.onIntent(HomeIntent.TakeDoseCard(DoseCardId("slot-$slot1")))
         advanceUntilIdle()
 
         assertEquals(DoseCardStatus.PAST, vm.state.value.doseCards[0].status)
         assertEquals(DoseCardStatus.ACTIVE, vm.state.value.doseCards[1].status)
-        assertEquals("slot-$slot2", vm.state.value.focusTargetCardId)
+        assertEquals(DoseCardId("slot-$slot2"), vm.state.value.focusTargetCardId)
     }
 
     @Test
@@ -243,17 +239,14 @@ class HomeViewModelTest {
     @Test
     fun completedMedicationWithOverTwentySlotsLoadsInitialTwentyAndPagesOlder() = runTest(dispatcher) {
         val medRepo = FakeMedicationRepository(streak = 10)
-        val alarms25 = (0 until 25).map { idx -> 50_000L + idx * 360L }
+        val alarms25 = (0 until 25).map { idx -> EpochMinute(50_000L + idx * 360L) }
         medRepo.registerPrescriptionSchedule(
             medications = listOf(
                 ActiveMedication(
-                    id = "rx-done-25",
-                    prescriptionId = "rx-done-25",
-                    drug = DrugSummary("1", "완료감기약", "C1", "성분1", "감기", "완화"),
-                    remainingDoses = 0,
-                    totalDoses = 25,
-                    dailyCount = 3,
-                    nextAlarmEpochMinute = alarms25.last(),
+                    id = MedicationId("rx-done-25"),
+                    prescriptionId = PrescriptionId("rx-done-25"),
+                    drug = DrugSummary(ItemSeq("1"), "완료감기약", IngredientCode("C1"), "성분1", "감기", "완화"),
+                    schedule = DosageSchedule.Scheduled(dailyCount = 3, remainingDoses = 0, totalDoses = 25, nextAlarmAt = alarms25.last()),
                 ),
             ),
             alarmEpochMinutes = alarms25,
@@ -284,20 +277,17 @@ class HomeViewModelTest {
     fun multiPrescriptionSlotReschedulesOnlyShiftedPrescription() = runTest(dispatcher) {
         val medRepo = FakeMedicationRepository(streak = 2)
         val alarmScheduler = FakeAlarmScheduler()
-        val slot1 = 12 * 60L + 30L
-        val slot2Close = 18 * 60L + 30L // 3.5h after 15:00 -> shifts for 3x/day (min 5h)
-        val slot2Far = 24 * 60L + 12 * 60L + 30L // 21.5h after 15:00 -> NOT shifted for 1x/day (min 18h)
+        val slot1 = EpochMinute(12 * 60L + 30L)
+        val slot2Close = EpochMinute(18 * 60L + 30L) // 3.5h after 15:00 -> shifts for 3x/day (min 5h)
+        val slot2Far = EpochMinute(24 * 60L + 12 * 60L + 30L) // 21.5h after 15:00 -> NOT shifted for 1x/day (min 18h)
 
         medRepo.registerPrescriptionSchedule(
             medications = listOf(
                 ActiveMedication(
-                    id = "rx-shift-0",
-                    prescriptionId = "rx-shift",
-                    drug = DrugSummary("1", "감기약", "C1", "성분1", "감기", "완화"),
-                    remainingDoses = 2,
-                    totalDoses = 2,
-                    dailyCount = 3,
-                    nextAlarmEpochMinute = slot1,
+                    id = MedicationId("rx-shift-0"),
+                    prescriptionId = PrescriptionId("rx-shift"),
+                    drug = DrugSummary(ItemSeq("1"), "감기약", IngredientCode("C1"), "성분1", "감기", "완화"),
+                    schedule = DosageSchedule.Scheduled(dailyCount = 3, remainingDoses = 2, totalDoses = 2, nextAlarmAt = slot1),
                 ),
             ),
             alarmEpochMinutes = listOf(slot1, slot2Close),
@@ -305,13 +295,10 @@ class HomeViewModelTest {
         medRepo.registerPrescriptionSchedule(
             medications = listOf(
                 ActiveMedication(
-                    id = "rx-keep-0",
-                    prescriptionId = "rx-keep",
-                    drug = DrugSummary("2", "비타민D", "C2", "비타민D", "영양제", "보조"),
-                    remainingDoses = 2,
-                    totalDoses = 2,
-                    dailyCount = 1,
-                    nextAlarmEpochMinute = slot1,
+                    id = MedicationId("rx-keep-0"),
+                    prescriptionId = PrescriptionId("rx-keep"),
+                    drug = DrugSummary(ItemSeq("2"), "비타민D", IngredientCode("C2"), "비타민D", "영양제", "보조"),
+                    schedule = DosageSchedule.Scheduled(dailyCount = 1, remainingDoses = 2, totalDoses = 2, nextAlarmAt = slot1),
                 ),
             ),
             alarmEpochMinutes = listOf(slot1, slot2Far),
@@ -321,17 +308,17 @@ class HomeViewModelTest {
         val vm = HomeViewModel(
             medicationRepository = medRepo,
             alarmScheduler = alarmScheduler,
-            clockProvider = FakeClockProvider(epochMinutes = 15 * 60L, hour = 15, minute = 0),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(15 * 60L), hour = 15, minute = 0),
         )
         advanceUntilIdle()
 
         assertTrue(vm.state.value.doseCards[0].subtitle.contains("총 2종"))
 
-        vm.onIntent(HomeIntent.TakeDoseCard("slot-$slot1"))
+        vm.onIntent(HomeIntent.TakeDoseCard(DoseCardId("slot-$slot1")))
         advanceUntilIdle()
 
         // Only rx-shift should be rescheduled to 20:00; rx-keep stays untouched!
-        assertEquals(listOf("rx-shift" to 20 * 60L), alarmScheduler.rescheduledAlarms)
+        assertEquals(listOf(PrescriptionId("rx-shift") to EpochMinute(20 * 60L)), alarmScheduler.rescheduledAlarms)
     }
 
     @Test
@@ -352,24 +339,18 @@ class HomeViewModelTest {
     @Test
     fun backfillsMissingPillImageOnceAndSkipsNonPillSyrups() = runTest(dispatcher) {
         val medRepo = FakeMedicationRepository()
-        val slot = 18 * 60L + 30L
+        val slot = EpochMinute(18 * 60L + 30L)
         val pillMed = ActiveMedication(
-            id = "rx-1-0",
-            prescriptionId = "rx-1",
-            drug = DrugSummary("ocr_1", "트라시논정(트리암시놀론)_(4mg/", pillImageUrl = null),
-            remainingDoses = 3,
-            totalDoses = 3,
-            dailyCount = 3,
-            nextAlarmEpochMinute = slot,
+            id = MedicationId("rx-1-0"),
+            prescriptionId = PrescriptionId("rx-1"),
+            drug = DrugSummary(ItemSeq("ocr_1"), "트라시논정(트리암시놀론)_(4mg/", pillImageUrl = null),
+            schedule = DosageSchedule.Scheduled(dailyCount = 3, remainingDoses = 3, totalDoses = 3, nextAlarmAt = slot),
         )
         val syrupMed = ActiveMedication(
-            id = "rx-1-1",
-            prescriptionId = "rx-1",
-            drug = DrugSummary("200809095", "움카민시럽", pillImageUrl = null),
-            remainingDoses = 3,
-            totalDoses = 3,
-            dailyCount = 3,
-            nextAlarmEpochMinute = slot,
+            id = MedicationId("rx-1-1"),
+            prescriptionId = PrescriptionId("rx-1"),
+            drug = DrugSummary(ItemSeq("200809095"), "움카민시럽", pillImageUrl = null),
+            schedule = DosageSchedule.Scheduled(dailyCount = 3, remainingDoses = 3, totalDoses = 3, nextAlarmAt = slot),
         )
         medRepo.registerPrescriptionSchedule(listOf(pillMed, syrupMed), listOf(slot))
 
@@ -379,7 +360,7 @@ class HomeViewModelTest {
                 queriedNames += query
                 return listOf(
                     DrugSummary(
-                        itemSeq = "199401972",
+                        itemSeq = ItemSeq("199401972"),
                         name = "트라시논정1밀리그램(트리암시놀론)",
                         pillImageUrl = "https://nedrug.mfds.go.kr/pbp/cmn/itemImageDownload/1OnUY_VtDEJ",
                         catalogRevision = "20260309",
@@ -397,7 +378,7 @@ class HomeViewModelTest {
         advanceUntilIdle()
 
         assertEquals(listOf("트라시논정(트리암시놀론)_(4mg/"), queriedNames)
-        val updatedPill = medRepo.getActiveMedications().first { it.id == "rx-1-0" }
+        val updatedPill = medRepo.getActiveMedications().first { it.id == MedicationId("rx-1-0") }
         assertEquals(
             "https://nedrug.mfds.go.kr/pbp/cmn/itemImageDownload/1OnUY_VtDEJ",
             updatedPill.drug.pillImageUrl,
@@ -426,45 +407,33 @@ class HomeViewModelTest {
 
     @Test
     fun mergedMultiBagSlotOrdersRepresentativeDrugsAndShowsTotalCountCta() = runTest(dispatcher) {
-        val slot = 12 * 60L + 30L
+        val slot = EpochMinute(12 * 60L + 30L)
         val medRepo = FakeMedicationRepository()
         val coldMeds = listOf(
             ActiveMedication(
-                id = "rx-cold-1",
-                prescriptionId = "rx-cold",
-                drug = DrugSummary("c1", "감기약A"),
-                remainingDoses = 3,
-                totalDoses = 3,
-                dailyCount = 3,
-                nextAlarmEpochMinute = slot,
+                id = MedicationId("rx-cold-1"),
+                prescriptionId = PrescriptionId("rx-cold"),
+                drug = DrugSummary(ItemSeq("c1"), "감기약A"),
+                schedule = DosageSchedule.Scheduled(dailyCount = 3, remainingDoses = 3, totalDoses = 3, nextAlarmAt = slot),
             ),
             ActiveMedication(
-                id = "rx-cold-2",
-                prescriptionId = "rx-cold",
-                drug = DrugSummary("c2", "감기약B"),
-                remainingDoses = 3,
-                totalDoses = 3,
-                dailyCount = 3,
-                nextAlarmEpochMinute = slot,
+                id = MedicationId("rx-cold-2"),
+                prescriptionId = PrescriptionId("rx-cold"),
+                drug = DrugSummary(ItemSeq("c2"), "감기약B"),
+                schedule = DosageSchedule.Scheduled(dailyCount = 3, remainingDoses = 3, totalDoses = 3, nextAlarmAt = slot),
             ),
             ActiveMedication(
-                id = "rx-cold-3",
-                prescriptionId = "rx-cold",
-                drug = DrugSummary("c3", "감기약C"),
-                remainingDoses = 3,
-                totalDoses = 3,
-                dailyCount = 3,
-                nextAlarmEpochMinute = slot,
+                id = MedicationId("rx-cold-3"),
+                prescriptionId = PrescriptionId("rx-cold"),
+                drug = DrugSummary(ItemSeq("c3"), "감기약C"),
+                schedule = DosageSchedule.Scheduled(dailyCount = 3, remainingDoses = 3, totalDoses = 3, nextAlarmAt = slot),
             ),
         )
         val vitamin = ActiveMedication(
-            id = "rx-vit-1",
-            prescriptionId = "rx-vit",
-            drug = DrugSummary("v1", "비타민D"),
-            remainingDoses = 30,
-            totalDoses = 30,
-            dailyCount = 1,
-            nextAlarmEpochMinute = slot,
+            id = MedicationId("rx-vit-1"),
+            prescriptionId = PrescriptionId("rx-vit"),
+            drug = DrugSummary(ItemSeq("v1"), "비타민D"),
+            schedule = DosageSchedule.Scheduled(dailyCount = 1, remainingDoses = 30, totalDoses = 30, nextAlarmAt = slot),
         )
         medRepo.registerPrescriptionSchedule(coldMeds, listOf(slot))
         medRepo.registerPrescriptionSchedule(listOf(vitamin), listOf(slot))
@@ -482,6 +451,61 @@ class HomeViewModelTest {
         assertEquals(3, collapsedTopThreeNames.size)
         assertTrue("비타민D" in collapsedTopThreeNames)
         assertTrue("감기약A" in collapsedTopThreeNames)
+    }
+
+    @Test
+    fun timelinePageFailureBlocksRepeatedLoadAndRecoversOnReload() = runTest(dispatcher) {
+        val baseRepo = FakeMedicationRepository()
+        val alarms = (0 until 25).map { idx -> EpochMinute(10_000L + idx * 360L) }
+        baseRepo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("rx-fail"),
+                    prescriptionId = PrescriptionId("rx-fail"),
+                    drug = DrugSummary(ItemSeq("1"), "약"),
+                    schedule = DosageSchedule.Scheduled(dailyCount = 3, remainingDoses = 0, totalDoses = 25, nextAlarmAt = alarms.last()),
+                ),
+            ),
+            alarmEpochMinutes = alarms,
+        )
+        var olderCalls = 0
+        var shouldFail = true
+        val flakyRepo = object : zero.friends.pilllight.domain.repository.MedicationRepository by baseRepo {
+            override suspend fun loadOlderTimelinePage(before: EpochMinute, limit: Int) =
+                if (shouldFail) {
+                    olderCalls += 1
+                    error("boom")
+                } else {
+                    olderCalls += 1
+                    baseRepo.loadOlderTimelinePage(before, limit)
+                }
+        }
+        val vm = HomeViewModel(
+            medicationRepository = flakyRepo,
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(),
+        )
+        advanceUntilIdle()
+
+        vm.onIntent(HomeIntent.LoadOlderPage)
+        advanceUntilIdle()
+        assertEquals(TimelinePageState.Failed, vm.state.value.olderPageState)
+        assertEquals(1, olderCalls)
+
+        // Repeated request while Failed is ignored
+        vm.onIntent(HomeIntent.LoadOlderPage)
+        advanceUntilIdle()
+        assertEquals(1, olderCalls)
+
+        // Full Load recovers to ReadyToLoad
+        shouldFail = false
+        vm.onIntent(HomeIntent.Load)
+        advanceUntilIdle()
+        assertEquals(TimelinePageState.ReadyToLoad, vm.state.value.olderPageState)
+        vm.onIntent(HomeIntent.LoadOlderPage)
+        advanceUntilIdle()
+        assertEquals(TimelinePageState.Exhausted, vm.state.value.olderPageState)
+        assertEquals(2, olderCalls)
     }
 
     @Test

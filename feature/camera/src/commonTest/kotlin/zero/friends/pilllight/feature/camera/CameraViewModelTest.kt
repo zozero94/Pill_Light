@@ -37,7 +37,7 @@ class CameraViewModelTest {
         val vm = CameraViewModel()
         assertFalse(vm.state.value.cameraPermissionGranted)
         assertFalse(vm.state.value.requiresSettingsRedirect)
-        assertEquals(0, vm.state.value.captureTrigger)
+        assertEquals(CaptureTriggerToken.NONE, vm.state.value.captureTrigger)
     }
 
     @Test
@@ -65,10 +65,10 @@ class CameraViewModelTest {
 
         vm.onIntent(CameraIntent.CaptureBag)
         assertTrue(vm.state.value.isCapturing)
-        assertEquals(1, vm.state.value.captureTrigger)
+        assertEquals(CaptureTriggerToken(1), vm.state.value.captureTrigger)
 
         vm.onIntent(CameraIntent.CaptureBag)
-        assertEquals(1, vm.state.value.captureTrigger)
+        assertEquals(CaptureTriggerToken(1), vm.state.value.captureTrigger)
     }
 
     @Test
@@ -78,7 +78,7 @@ class CameraViewModelTest {
         advanceUntilIdle()
 
         assertFalse(vm.state.value.isCapturing)
-        assertEquals(0, vm.state.value.captureTrigger)
+        assertEquals(CaptureTriggerToken.NONE, vm.state.value.captureTrigger)
         assertEquals(CameraEffect.RequestCameraPermission, vm.effect.first())
     }
 
@@ -98,12 +98,12 @@ class CameraViewModelTest {
         val bytes = byteArrayOf(1, 2, 3, 4)
 
         vm.onIntent(CameraIntent.CaptureBag)
-        assertEquals(1, vm.state.value.captureTrigger)
+        assertEquals(CaptureTriggerToken(1), vm.state.value.captureTrigger)
         vm.onIntent(CameraIntent.OnImageCaptured(bytes))
         advanceUntilIdle()
 
         assertFalse(vm.state.value.isCapturing)
-        assertEquals(1, vm.state.value.captureTrigger)
+        assertEquals(CaptureTriggerToken(1), vm.state.value.captureTrigger)
         assertNull(vm.state.value.errorMessage)
         assertEquals(CameraEffect.NavigateToDurResult(bytes), vm.effect.first())
     }
@@ -113,16 +113,16 @@ class CameraViewModelTest {
         val vm = CameraViewModel()
         vm.onIntent(CameraIntent.SyncCameraPermission(granted = true))
         vm.onIntent(CameraIntent.CaptureBag)
-        assertEquals(1, vm.state.value.captureTrigger)
+        assertEquals(CaptureTriggerToken(1), vm.state.value.captureTrigger)
         vm.onIntent(CameraIntent.OnCaptureError("촬영에 실패했어요."))
 
         assertFalse(vm.state.value.isCapturing)
-        assertEquals(1, vm.state.value.captureTrigger)
+        assertEquals(CaptureTriggerToken(1), vm.state.value.captureTrigger)
         assertEquals("촬영에 실패했어요.", vm.state.value.errorMessage)
 
         vm.onIntent(CameraIntent.CaptureBag)
         assertTrue(vm.state.value.isCapturing)
-        assertEquals(2, vm.state.value.captureTrigger)
+        assertEquals(CaptureTriggerToken(2), vm.state.value.captureTrigger)
         assertNull(vm.state.value.errorMessage)
     }
 
@@ -134,7 +134,7 @@ class CameraViewModelTest {
         vm.onIntent(CameraIntent.OnImageCaptured(byteArrayOf()))
 
         assertFalse(vm.state.value.isCapturing)
-        assertEquals(1, vm.state.value.captureTrigger)
+        assertEquals(CaptureTriggerToken(1), vm.state.value.captureTrigger)
         assertTrue(!vm.state.value.errorMessage.isNullOrBlank())
 
         vm.onIntent(CameraIntent.DismissError)
@@ -191,7 +191,7 @@ class CameraViewModelTest {
         advanceUntilIdle()
 
         assertFalse(vm.state.value.isCapturing)
-        assertEquals(0, vm.state.value.captureTrigger)
+        assertEquals(CaptureTriggerToken.NONE, vm.state.value.captureTrigger)
         assertEquals("선택한 사진을 불러오지 못했어요.", vm.state.value.errorMessage)
         assertTrue(effects.isEmpty())
     }
@@ -213,14 +213,14 @@ class CameraViewModelTest {
         vm.onIntent(CameraIntent.ToggleFlash)
         vm.onIntent(CameraIntent.CaptureBag)
         assertTrue(vm.state.value.flashEnabled)
-        assertEquals(1, vm.state.value.captureTrigger)
+        assertEquals(CaptureTriggerToken(1), vm.state.value.captureTrigger)
 
         vm.onIntent(CameraIntent.Close)
         advanceUntilIdle()
 
         assertFalse(vm.state.value.flashEnabled)
         assertFalse(vm.state.value.isCapturing)
-        assertEquals(0, vm.state.value.captureTrigger)
+        assertEquals(CaptureTriggerToken.NONE, vm.state.value.captureTrigger)
         assertEquals(CameraEffect.NavigateBack, vm.effect.first())
     }
 }

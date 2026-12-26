@@ -115,6 +115,8 @@ import zero.friends.pilllight.core.designsystem.YakMainTopBar
 import zero.friends.pilllight.core.designsystem.YakPlusIcon
 import zero.friends.pilllight.core.designsystem.YakTestTags
 import zero.friends.pilllight.core.model.BagFolder
+import zero.friends.pilllight.core.model.CardGroupId
+import zero.friends.pilllight.core.model.FolderId
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -125,7 +127,7 @@ fun MyBagsScreen(
 ) {
     val scrollState = rememberScrollState()
     val density = LocalDensity.current
-    val cardBoundsMap = remember { mutableMapOf<String, CardVerticalBounds>() }
+    val cardBoundsMap = remember { mutableMapOf<CardGroupId, CardVerticalBounds>() }
     val activeDragOffsetYState = remember { mutableFloatStateOf(0f) }
     var activeDragStartBounds by remember { mutableStateOf<CardVerticalBounds?>(null) }
     var activeDragStartScrollValue by remember { mutableIntStateOf(0) }
@@ -135,16 +137,15 @@ fun MyBagsScreen(
     val currentStartBounds by rememberUpdatedState(activeDragStartBounds)
     val currentStartScrollValue by rememberUpdatedState(activeDragStartScrollValue)
     val currentVisibleCardsForScroll by rememberUpdatedState(state.visibleCards)
-    val isAnySheetOpen = state.createFolderSheet.isVisible ||
-        state.cardActionSheet.card != null ||
-        state.folderManageSheet.folder != null
+    val isAnySheetOpen = state.isAnySheetOpen
+    val draggingState = state.dragState as? CardDragState.Dragging
 
     LaunchedEffect(state.selectedFilter) {
         scrollState.scrollTo(0)
     }
 
-    LaunchedEffect(state.dragState.draggedCardGroupId) {
-        val draggedId = state.dragState.draggedCardGroupId ?: return@LaunchedEffect
+    LaunchedEffect(draggingState?.draggedCardGroupId) {
+        val draggedId = draggingState?.draggedCardGroupId ?: return@LaunchedEffect
         val edgeZonePx = with(density) { 80.dp.toPx() }
         val maxStepPer60HzFramePx = with(density) { 12.dp.toPx() }
         var lastFrameNanos = 0L
@@ -373,13 +374,16 @@ fun MyBagsScreen(
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
                         var nonDraggedIndex = 0
+                        val activeHover = draggingState?.hover
+                        val mergeHover = activeHover as? DragHoverState.MergeTarget
+                        val reorderHover = activeHover as? DragHoverState.ReorderAt
                         visibleCards.forEach { card ->
-                            val isDragged = state.dragState.draggedCardGroupId == card.cardGroupId
+                            val isDragged = draggingState?.draggedCardGroupId == card.cardGroupId
                             val currentNonDraggedIndex = if (isDragged) -1 else nonDraggedIndex++
-                            val isMergeHover = state.dragState.hoverMergeTargetId == card.cardGroupId
-                            val isMergeBlocked = isMergeHover && state.dragState.isHoverMergeBlockedByDur
+                            val isMergeHover = mergeHover?.targetCardGroupId == card.cardGroupId
+                            val isMergeBlocked = isMergeHover && mergeHover.isBlocked
                             val showInsertionLineAbove = !isDragged &&
-                                state.dragState.reorderInsertIndex == currentNonDraggedIndex
+                                reorderHover?.insertIndex == currentNonDraggedIndex
 
                             if (showInsertionLineAbove) {
                                 ReorderInsertionDivider()
@@ -504,10 +508,8 @@ fun MyBagsScreen(
                             }
                         }
 
-                        val nonDraggedCount = visibleCards.count { it.cardGroupId != state.dragState.draggedCardGroupId }
-                        if (state.dragState.reorderInsertIndex != null &&
-                            state.dragState.reorderInsertIndex >= nonDraggedCount
-                        ) {
+                        val nonDraggedCount = visibleCards.count { it.cardGroupId != draggingState?.draggedCardGroupId }
+                        if (reorderHover != null && reorderHover.insertIndex >= nonDraggedCount) {
                             ReorderInsertionDivider()
                         }
                     }
@@ -531,41 +533,43 @@ fun MyBagsScreen(
             )
         }
 
-        // Modal 1: 새 폴더 만들기 바텀시트 (Stitch 12d28c0cc8dd45e1adad38094a358581)
-        if (state.createFolderSheet.isVisible) {
-            CreateFolderBottomSheet(
-                sheetState = state.createFolderSheet,
-                activeCards = state.activeCards,
-                onNameChanged = { onIntent(MyBagsIntent.UpdateFolderName(it)) },
-                onClearName = { onIntent(MyBagsIntent.ClearFolderName) },
-                onSelectRecommended = { onIntent(MyBagsIntent.SelectRecommendedFolderName(it)) },
-                onToggleCard = { onIntent(MyBagsIntent.ToggleFolderCardSelection(it)) },
-                onSubmit = { onIntent(MyBagsIntent.SubmitCreateFolder) },
-                onDismiss = { onIntent(MyBagsIntent.CloseCreateFolderSheet) },
-            )
-        }
+        when (val sheet = state.sheetState) {
+            MyBagsSheetState.Hidden -> Unit
 
-        // Modal 2: 카드 빠른 관리 시트 (상세 › 탭 시 분리 · 폴더 이동 · 복용 완료)
-        state.cardActionSheet.card?.let { selectedCard ->
-            CardQuickActionSheet(
-                card = selectedCard,
-                folders = state.folders,
-                onUnmerge = { onIntent(MyBagsIntent.UnmergeCardGroup(selectedCard.cardGroupId)) },
-                onAssignFolder = { folderId -> onIntent(MyBagsIntent.AssignCardToFolder(selectedCard.cardGroupId, folderId)) },
-                onComplete = { onIntent(MyBagsIntent.CompleteCardGroup(selectedCard.cardGroupId)) },
-                onDismiss = { onIntent(MyBagsIntent.CloseCardActionSheet) },
-            )
-        }
+            is MyBagsSheetState.CreateFolder -> {
+                CreateFolderBottomSheet(
+                    sheetState = sheet,
+                    activeCards = state.activeCards,
+                    onNameChanged = { onIntent(MyBagsIntent.UpdateFolderName(it)) },
+                    onClearName = { onIntent(MyBagsIntent.ClearFolderName) },
+                    onSelectRecommended = { onIntent(MyBagsIntent.SelectRecommendedFolderName(it)) },
+                    onToggleCard = { onIntent(MyBagsIntent.ToggleFolderCardSelection(it)) },
+                    onSubmit = { onIntent(MyBagsIntent.SubmitCreateFolder) },
+                    onDismiss = { onIntent(MyBagsIntent.CloseCreateFolderSheet) },
+                )
+            }
 
-        // Modal 3: 폴더 길게 누르기 관리 시트 (이름 수정 · 삭제)
-        state.folderManageSheet.folder?.let { folder ->
-            FolderManageBottomSheet(
-                state = state.folderManageSheet,
-                onRenameInput = { onIntent(MyBagsIntent.UpdateManageFolderRename(it)) },
-                onSubmitRename = { onIntent(MyBagsIntent.SubmitRenameFolder) },
-                onDelete = { onIntent(MyBagsIntent.DeleteFolder(folder.id)) },
-                onDismiss = { onIntent(MyBagsIntent.CloseFolderManageSheet) },
-            )
+            is MyBagsSheetState.CardQuickAction -> {
+                val selectedCard = sheet.card
+                CardQuickActionSheet(
+                    card = selectedCard,
+                    folders = state.folders,
+                    onUnmerge = { onIntent(MyBagsIntent.UnmergeCardGroup(selectedCard.cardGroupId)) },
+                    onAssignFolder = { folderId -> onIntent(MyBagsIntent.AssignCardToFolder(selectedCard.cardGroupId, folderId)) },
+                    onComplete = { onIntent(MyBagsIntent.CompleteCardGroup(selectedCard.cardGroupId)) },
+                    onDismiss = { onIntent(MyBagsIntent.CloseCardActionSheet) },
+                )
+            }
+
+            is MyBagsSheetState.FolderManage -> {
+                FolderManageBottomSheet(
+                    state = sheet,
+                    onRenameInput = { onIntent(MyBagsIntent.UpdateManageFolderRename(it)) },
+                    onSubmitRename = { onIntent(MyBagsIntent.SubmitRenameFolder) },
+                    onDelete = { onIntent(MyBagsIntent.DeleteFolder(sheet.folder.id)) },
+                    onDismiss = { onIntent(MyBagsIntent.CloseFolderManageSheet) },
+                )
+            }
         }
     }
 }
@@ -1176,12 +1180,12 @@ private fun StatusBadge(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CreateFolderBottomSheet(
-    sheetState: CreateFolderSheetState,
+    sheetState: MyBagsSheetState.CreateFolder,
     activeCards: List<MyBagCardUi>,
     onNameChanged: (String) -> Unit,
     onClearName: () -> Unit,
     onSelectRecommended: (String) -> Unit,
-    onToggleCard: (String) -> Unit,
+    onToggleCard: (CardGroupId) -> Unit,
     onSubmit: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1256,7 +1260,7 @@ private fun CreateFolderBottomSheet(
                             color = YakColors.TextSecondary,
                         )
                         Text(
-                            text = "${sheetState.name.length} / ${CreateFolderSheetState.MAX_NAME_LENGTH}자",
+                            text = "${sheetState.name.length} / ${MyBagsSheetState.CreateFolder.MAX_NAME_LENGTH}자",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                             color = YakColors.TextMuted,
@@ -1516,7 +1520,7 @@ private fun CardQuickActionSheet(
     card: MyBagCardUi,
     folders: List<BagFolder>,
     onUnmerge: () -> Unit,
-    onAssignFolder: (String?) -> Unit,
+    onAssignFolder: (FolderId?) -> Unit,
     onComplete: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1642,13 +1646,13 @@ private fun CardQuickActionSheet(
 
 @Composable
 private fun FolderManageBottomSheet(
-    state: FolderManageSheetState,
+    state: MyBagsSheetState.FolderManage,
     onRenameInput: (String) -> Unit,
     onSubmitRename: () -> Unit,
     onDelete: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val folder = state.folder ?: return
+    val folder = state.folder
     Box(
         modifier = Modifier
             .fillMaxSize()

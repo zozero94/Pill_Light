@@ -9,9 +9,14 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import zero.friends.pilllight.core.model.ActiveMedication
+import zero.friends.pilllight.core.model.DosageSchedule
 import zero.friends.pilllight.core.model.DrugSummary
 import zero.friends.pilllight.core.model.DurSignal
+import zero.friends.pilllight.core.model.EpochMinute
 import zero.friends.pilllight.core.model.FirstDoseSlot
+import zero.friends.pilllight.core.model.IngredientCode
+import zero.friends.pilllight.core.model.ItemSeq
+import zero.friends.pilllight.core.model.MedicationId
 import zero.friends.pilllight.core.model.ScannedPrescription
 import zero.friends.pilllight.core.testing.FakeAlarmScheduler
 import zero.friends.pilllight.core.testing.FakeBagScannerRepository
@@ -43,11 +48,11 @@ class DurResultViewModelTest {
 
     @Test
     fun rouletteSpinToSettledSlotSwitchAndAlarmRegistrationFlow() = runTest(dispatcher) {
-        val sampleDrug = DrugSummary("1", "록소프로펜나트륨정 60mg", "INGR_LOXO", "록소프로펜", "소염진통", "소염 완화")
+        val sampleDrug = DrugSummary(ItemSeq("1"), "록소프로펜나트륨정 60mg", IngredientCode("INGR_LOXO"), "록소프로펜", "소염진통", "소염 완화")
         val scanner = FakeBagScannerRepository(ScannedPrescription(listOf(sampleDrug), dailyCount = 3, totalDays = 3))
         val medRepo = FakeMedicationRepository()
         val alarmScheduler = FakeAlarmScheduler()
-        val clock = FakeClockProvider(epochMinutes = 12 * 60L + 20L, hour = 12, minute = 20)
+        val clock = FakeClockProvider(epochMinutes = EpochMinute(12 * 60L + 20L), hour = 12, minute = 20)
 
         val vm = DurResultViewModel(
             bagScannerRepository = scanner,
@@ -57,9 +62,11 @@ class DurResultViewModelTest {
             clockProvider = clock,
         )
 
+        assertTrue(vm.state.value.phase is DurAnalysisPhase.Idle)
         vm.onIntent(DurResultIntent.StartAnalysis)
         advanceUntilIdle()
 
+        assertTrue(vm.state.value.phase is DurAnalysisPhase.SpinningToResult)
         assertTrue(vm.state.value.isRouletteSpinning)
         assertEquals(DurSignal.SAFE, vm.state.value.durResult.overallSignal)
         assertEquals(FirstDoseSlot.IMMEDIATE_CURRENT_MEAL, vm.state.value.selectedSlot)
@@ -67,6 +74,7 @@ class DurResultViewModelTest {
         assertTrue(vm.state.value.isTooltipVisible)
 
         vm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+        assertTrue(vm.state.value.phase is DurAnalysisPhase.Settled)
         assertFalse(vm.state.value.isRouletteSpinning)
 
         vm.onIntent(DurResultIntent.SelectFirstDoseSlot(FirstDoseSlot.TODAY_DINNER))
@@ -85,13 +93,13 @@ class DurResultViewModelTest {
 
     @Test
     fun dismissTooltipHidesBubbleWithoutChangingSelectedSlot() = runTest(dispatcher) {
-        val sampleDrug = DrugSummary("1", "록소프로펜나트륨정 60mg", "INGR_LOXO", "록소프로펜", "소염진통", "소염 완화")
+        val sampleDrug = DrugSummary(ItemSeq("1"), "록소프로펜나트륨정 60mg", IngredientCode("INGR_LOXO"), "록소프로펜", "소염진통", "소염 완화")
         val vm = DurResultViewModel(
             bagScannerRepository = FakeBagScannerRepository(ScannedPrescription(listOf(sampleDrug), dailyCount = 3, totalDays = 3)),
             medicationRepository = FakeMedicationRepository(),
             evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
             alarmScheduler = FakeAlarmScheduler(),
-            clockProvider = FakeClockProvider(epochMinutes = 10 * 60L + 20L, hour = 10, minute = 20),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(10 * 60L + 20L), hour = 10, minute = 20),
         )
 
         vm.onIntent(DurResultIntent.StartAnalysis)
@@ -108,13 +116,13 @@ class DurResultViewModelTest {
 
     @Test
     fun nonProximityHourKeepsTooltipHidden() = runTest(dispatcher) {
-        val sampleDrug = DrugSummary("1", "록소프로펜나트륨정 60mg", "INGR_LOXO", "록소프로펜", "소염진통", "소염 완화")
+        val sampleDrug = DrugSummary(ItemSeq("1"), "록소프로펜나트륨정 60mg", IngredientCode("INGR_LOXO"), "록소프로펜", "소염진통", "소염 완화")
         val vm = DurResultViewModel(
             bagScannerRepository = FakeBagScannerRepository(ScannedPrescription(listOf(sampleDrug), dailyCount = 3, totalDays = 3)),
             medicationRepository = FakeMedicationRepository(),
             evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
             alarmScheduler = FakeAlarmScheduler(),
-            clockProvider = FakeClockProvider(epochMinutes = 15 * 60L, hour = 15, minute = 0),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(15 * 60L), hour = 15, minute = 0),
         )
 
         vm.onIntent(DurResultIntent.StartAnalysis)
@@ -125,7 +133,7 @@ class DurResultViewModelTest {
     }
 
     @Test
-    fun scanFailureStopsRouletteShowsErrorAndRetryNavigatesBackToCamera() = runTest(dispatcher) {
+    fun scanFailureStopsRouletteShowsErrorAndRetryResetsPhaseToIdle() = runTest(dispatcher) {
         val failingScanner = object : BagScannerRepository {
             override suspend fun scanLatestCapturedBag(): ScannedPrescription {
                 throw IllegalStateException("약봉투에서 약 이름을 찾지 못했어요.")
@@ -136,12 +144,13 @@ class DurResultViewModelTest {
             medicationRepository = FakeMedicationRepository(),
             evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
             alarmScheduler = FakeAlarmScheduler(),
-            clockProvider = FakeClockProvider(epochMinutes = 10 * 60L, hour = 10, minute = 0),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(10 * 60L), hour = 10, minute = 0),
         )
 
         vm.onIntent(DurResultIntent.StartAnalysis)
         advanceUntilIdle()
 
+        assertTrue(vm.state.value.phase is DurAnalysisPhase.Failed)
         assertFalse(vm.state.value.isRouletteSpinning)
         assertEquals("약봉투에서 약 이름을 찾지 못했어요.", vm.state.value.errorMessage)
         assertEquals(
@@ -151,26 +160,27 @@ class DurResultViewModelTest {
 
         vm.onIntent(DurResultIntent.RetryCapture)
         advanceUntilIdle()
+        assertTrue(vm.state.value.phase is DurAnalysisPhase.Idle)
         assertEquals(DurResultEffect.NavigateBackToCamera, vm.effect.first())
     }
 
     @Test
     fun conflictFlowFiltersOutConflictingDrugsWhenRegisteringSafeOnlyAlarms() = runTest(dispatcher) {
-        val aspirin = DrugSummary("6", "아스피린프로텍트정 100mg", "INGR_ASPI", "아스피린", "항혈전", "혈전 예방")
-        val tylenol = DrugSummary("3", "타이레놀정 500mg", "INGR_ACET", "아세트아미노펜", "해열진통", "해열")
-        val ibuprofen = DrugSummary("5", "이부프로펜정 400mg", "INGR_IBUP", "이부프로펜", "소염진통", "진통")
-        val codewon = DrugSummary("4", "코대원정", "INGR_ACET", "아세트아미노펜", "감기", "기침·발열")
-        val rebamipide = DrugSummary("2", "레바미피드정 100mg", "INGR_REBA", "레바미피드", "위장보호", "위 보호")
+        val aspirin = DrugSummary(ItemSeq("6"), "아스피린프로텍트정 100mg", IngredientCode("INGR_ASPI"), "아스피린", "항혈전", "혈전 예방")
+        val tylenol = DrugSummary(ItemSeq("3"), "타이레놀정 500mg", IngredientCode("INGR_ACET"), "아세트아미노펜", "해열진통", "해열")
+        val ibuprofen = DrugSummary(ItemSeq("5"), "이부프로펜정 400mg", IngredientCode("INGR_IBUP"), "이부프로펜", "소염진통", "진통")
+        val codewon = DrugSummary(ItemSeq("4"), "코대원정", IngredientCode("INGR_ACET"), "아세트아미노펜", "감기", "기침·발열")
+        val rebamipide = DrugSummary(ItemSeq("2"), "레바미피드정 100mg", IngredientCode("INGR_REBA"), "레바미피드", "위장보호", "위 보호")
 
         val medRepo = FakeMedicationRepository(
             initial = listOf(
-                ActiveMedication("existing-1", aspirin, 10, 10, 1, 1000L),
-                ActiveMedication("existing-2", tylenol, 10, 10, 1, 1000L),
+                ActiveMedication(MedicationId("existing-1"), aspirin, DosageSchedule.Scheduled(1, 10, 10, EpochMinute(1000L))),
+                ActiveMedication(MedicationId("existing-2"), tylenol, DosageSchedule.Scheduled(1, 10, 10, EpochMinute(1000L))),
             ),
         )
         val alarmScheduler = FakeAlarmScheduler()
         val catalog = FakeDrugCatalogRepository(
-            contraindications = setOf("INGR_IBUP" to "INGR_ASPI"),
+            contraindications = setOf(IngredientCode("INGR_IBUP") to IngredientCode("INGR_ASPI")),
         )
         val vm = DurResultViewModel(
             bagScannerRepository = FakeBagScannerRepository(
@@ -179,7 +189,7 @@ class DurResultViewModelTest {
             medicationRepository = medRepo,
             evaluateDurSignalUseCase = EvaluateDurSignalUseCase(catalog),
             alarmScheduler = alarmScheduler,
-            clockProvider = FakeClockProvider(epochMinutes = 12 * 60L + 20L, hour = 12, minute = 20),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(12 * 60L + 20L), hour = 12, minute = 20),
         )
 
         vm.onIntent(DurResultIntent.StartAnalysis)
@@ -206,13 +216,13 @@ class DurResultViewModelTest {
     fun dismissWithoutAlarmsEmitsDismissedWithoutSavingMedications() = runTest(dispatcher) {
         val medRepo = FakeMedicationRepository()
         val alarmScheduler = FakeAlarmScheduler()
-        val sampleDrug = DrugSummary("1", "록소프로펜나트륨정 60mg", "INGR_LOXO", "록소프로펜", "소염진통", "소염 완화")
+        val sampleDrug = DrugSummary(ItemSeq("1"), "록소프로펜나트륨정 60mg", IngredientCode("INGR_LOXO"), "록소프로펜", "소염진통", "소염 완화")
         val vm = DurResultViewModel(
             bagScannerRepository = FakeBagScannerRepository(ScannedPrescription(listOf(sampleDrug), dailyCount = 3, totalDays = 3)),
             medicationRepository = medRepo,
             evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
             alarmScheduler = alarmScheduler,
-            clockProvider = FakeClockProvider(epochMinutes = 10 * 60L, hour = 10, minute = 0),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(10 * 60L), hour = 10, minute = 0),
         )
 
         vm.onIntent(DurResultIntent.StartAnalysis)
@@ -229,12 +239,12 @@ class DurResultViewModelTest {
     @Test
     fun removeWrongRecognizedDrugReevaluatesDurAndTurnsSignalSafe() = runTest(dispatcher) {
         val medRepo = FakeMedicationRepository()
-        val existingTylenol = DrugSummary("202100001", "타이레놀정 500mg", "INGR_ACET", "아세트아미노펜", "해열진통", "해열")
+        val existingTylenol = DrugSummary(ItemSeq("202100001"), "타이레놀정 500mg", IngredientCode("INGR_ACET"), "아세트아미노펜", "해열진통", "해열")
         medRepo.addMedications(
-            listOf(ActiveMedication("m1", existingTylenol, 3, 3, 1, 100L)),
+            listOf(ActiveMedication(MedicationId("m1"), existingTylenol, DosageSchedule.Scheduled(1, 3, 3, EpochMinute(100L)))),
         )
-        val phantomTylenol = DrugSummary("202106092", "타이레놀정500밀리그람", "INGR_ACET", "아세트아미노펜", "해열진통", "해열")
-        val realDrug = DrugSummary("197000049", "셉트린정", "INGR_TMP", "트리메토프림·설파메톡사졸", "항균제", "항균")
+        val phantomTylenol = DrugSummary(ItemSeq("202106092"), "타이레놀정500밀리그람", IngredientCode("INGR_ACET"), "아세트아미노펜", "해열진통", "해열")
+        val realDrug = DrugSummary(ItemSeq("197000049"), "셉트린정", IngredientCode("INGR_TMP"), "트리메토프림·설파메톡사졸", "항균제", "항균")
         val vm = DurResultViewModel(
             bagScannerRepository = FakeBagScannerRepository(
                 ScannedPrescription(listOf(phantomTylenol, realDrug), dailyCount = 3, totalDays = 3),
@@ -242,14 +252,14 @@ class DurResultViewModelTest {
             medicationRepository = medRepo,
             evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
             alarmScheduler = FakeAlarmScheduler(),
-            clockProvider = FakeClockProvider(epochMinutes = 12 * 60L, hour = 12, minute = 0),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(12 * 60L), hour = 12, minute = 0),
         )
 
         vm.onIntent(DurResultIntent.StartAnalysis)
         advanceUntilIdle()
         assertEquals(DurSignal.WARN, vm.state.value.durResult.overallSignal)
 
-        vm.onIntent(DurResultIntent.RemoveRecognizedDrug("202106092"))
+        vm.onIntent(DurResultIntent.RemoveRecognizedDrug(ItemSeq("202106092")))
         advanceUntilIdle()
 
         assertEquals(DurSignal.SAFE, vm.state.value.durResult.overallSignal)
@@ -267,9 +277,9 @@ class DurResultViewModelTest {
     @Test
     fun duplicateStartAnalysisIsIgnoredAndRapidDrugRemovalRemovesBoth() = runTest(dispatcher) {
         var scanCalls = 0
-        val drugA = DrugSummary("1", "약A", "INGR_A", "성분A", "효능A", "설명A")
-        val drugB = DrugSummary("2", "약B", "INGR_B", "성분B", "효능B", "설명B")
-        val drugC = DrugSummary("3", "약C", "INGR_C", "성분C", "효능C", "설명C")
+        val drugA = DrugSummary(ItemSeq("1"), "약A", IngredientCode("INGR_A"), "성분A", "효능A", "설명A")
+        val drugB = DrugSummary(ItemSeq("2"), "약B", IngredientCode("INGR_B"), "성분B", "효능B", "설명B")
+        val drugC = DrugSummary(ItemSeq("3"), "약C", IngredientCode("INGR_C"), "성분C", "효능C", "설명C")
         val countingScanner = object : BagScannerRepository {
             override suspend fun scanLatestCapturedBag(): ScannedPrescription {
                 scanCalls += 1
@@ -281,7 +291,7 @@ class DurResultViewModelTest {
             medicationRepository = FakeMedicationRepository(),
             evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
             alarmScheduler = FakeAlarmScheduler(),
-            clockProvider = FakeClockProvider(epochMinutes = 12 * 60L, hour = 12, minute = 0),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(12 * 60L), hour = 12, minute = 0),
         )
 
         // Premature tap before prescription arrives must keep roulette spinning
@@ -294,8 +304,8 @@ class DurResultViewModelTest {
         assertEquals(1, scanCalls)
 
         // Rapid consecutive removals without advancing coroutines in between must remove BOTH
-        vm.onIntent(DurResultIntent.RemoveRecognizedDrug("1"))
-        vm.onIntent(DurResultIntent.RemoveRecognizedDrug("2"))
+        vm.onIntent(DurResultIntent.RemoveRecognizedDrug(ItemSeq("1")))
+        vm.onIntent(DurResultIntent.RemoveRecognizedDrug(ItemSeq("2")))
         advanceUntilIdle()
 
         assertEquals(listOf("약C"), vm.state.value.prescription?.drugs?.map { it.name })
@@ -319,12 +329,12 @@ class DurResultViewModelTest {
 
     @Test
     fun efficacyDuplicateOnlyWarnKeepsAllNewDrugsWhenRegisteringAlarms() = runTest(dispatcher) {
-        val chlorpheniramine = DrugSummary("12", "페니라민정", "INGR_CHLO", "클로르페니라민말레산염", "항히스타민제", "항히스타민제")
-        val levocetirizine = DrugSummary("11", "레보코나진정", "INGR_LEVO", "레보세티리진염산염", "항히스타민제", "항히스타민제")
-        val erdosteine = DrugSummary("10", "엘도신캡슐", "INGR_ERDO", "에르도스테인", "", "진해거담제")
+        val chlorpheniramine = DrugSummary(ItemSeq("12"), "페니라민정", IngredientCode("INGR_CHLO"), "클로르페니라민말레산염", "항히스타민제", "항히스타민제")
+        val levocetirizine = DrugSummary(ItemSeq("11"), "레보코나진정", IngredientCode("INGR_LEVO"), "레보세티리진염산염", "항히스타민제", "항히스타민제")
+        val erdosteine = DrugSummary(ItemSeq("10"), "엘도신캡슐", IngredientCode("INGR_ERDO"), "에르도스테인", "", "진해거담제")
 
         val medRepo = FakeMedicationRepository(
-            initial = listOf(ActiveMedication("existing-1", chlorpheniramine, 10, 10, 1, 1000L)),
+            initial = listOf(ActiveMedication(MedicationId("existing-1"), chlorpheniramine, DosageSchedule.Scheduled(1, 10, 10, EpochMinute(1000L)))),
         )
         val alarmScheduler = FakeAlarmScheduler()
         val vm = DurResultViewModel(
@@ -334,7 +344,7 @@ class DurResultViewModelTest {
             medicationRepository = medRepo,
             evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
             alarmScheduler = alarmScheduler,
-            clockProvider = FakeClockProvider(epochMinutes = 12 * 60L, hour = 12, minute = 0),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(12 * 60L), hour = 12, minute = 0),
         )
 
         vm.onIntent(DurResultIntent.StartAnalysis)
@@ -356,10 +366,10 @@ class DurResultViewModelTest {
 
     @Test
     fun mfdsVerifiedFlagAndCompoundDosageNonPillCheck() {
-        val verified = DrugSummary("201602206", "로이코비에스액")
-        val unverified = DrugSummary("ocr_ab12cd", "페니리민정 2mg")
-        val lipstar = DrugSummary("202000123", "립스타플러스정10/5밀리")
-        val syrup = DrugSummary("202000124", "코푸시럽200mg/5mL")
+        val verified = DrugSummary(ItemSeq("201602206"), "로이코비에스액")
+        val unverified = DrugSummary(ItemSeq("ocr_ab12cd"), "페니리민정 2mg")
+        val lipstar = DrugSummary(ItemSeq("202000123"), "립스타플러스정10/5밀리")
+        val syrup = DrugSummary(ItemSeq("202000124"), "코푸시럽200mg/5mL")
 
         assertTrue(verified.isMfdsVerified)
         assertFalse(unverified.isMfdsVerified)
@@ -370,14 +380,14 @@ class DurResultViewModelTest {
 
     @Test
     fun replaceRecognizedDrugSwapsUnverifiedDrugAndReevaluatesDur() = runTest(dispatcher) {
-        val unverified = DrugSummary("ocr_keltu", "켈투비정", "OCR_keltu", "켈투비정", "", "처방약")
-        val existing = DrugSummary("202100007", "아스피린프로텍트정", "INGR_ASPI", "아스피린", "항혈전", "혈전 예방")
-        val replacement = DrugSummary("200704314", "펠루비정(펠루비프로펜)", "INGR_PELU", "펠루비프로펜", "소염진통", "소염 완화")
+        val unverified = DrugSummary(ItemSeq("ocr_keltu"), "켈투비정", IngredientCode("OCR_keltu"), "켈투비정", "", "처방약")
+        val existing = DrugSummary(ItemSeq("202100007"), "아스피린프로텍트정", IngredientCode("INGR_ASPI"), "아스피린", "항혈전", "혈전 예방")
+        val replacement = DrugSummary(ItemSeq("200704314"), "펠루비정(펠루비프로펜)", IngredientCode("INGR_PELU"), "펠루비프로펜", "소염진통", "소염 완화")
         val medRepo = FakeMedicationRepository(
-            initial = listOf(ActiveMedication("ex-1", existing, 10, 10, 1, 1000L)),
+            initial = listOf(ActiveMedication(MedicationId("ex-1"), existing, DosageSchedule.Scheduled(1, 10, 10, EpochMinute(1000L)))),
         )
         val catalog = FakeDrugCatalogRepository(
-            contraindications = setOf("INGR_PELU" to "INGR_ASPI"),
+            contraindications = setOf(IngredientCode("INGR_PELU") to IngredientCode("INGR_ASPI")),
         )
         val vm = DurResultViewModel(
             bagScannerRepository = FakeBagScannerRepository(ScannedPrescription(listOf(unverified), dailyCount = 3, totalDays = 3)),
@@ -390,18 +400,22 @@ class DurResultViewModelTest {
         vm.onIntent(DurResultIntent.StartAnalysis)
         advanceUntilIdle()
         vm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
-        assertFalse(vm.state.value.isRouletteSpinning)
+        assertTrue(vm.state.value.phase is DurAnalysisPhase.Settled)
         assertEquals(DurSignal.SAFE, vm.state.value.durResult.overallSignal)
         assertEquals(1, vm.state.value.unverifiedDrugCount)
 
-        vm.onIntent(DurResultIntent.ReplaceRecognizedDrug("ocr_keltu", replacement))
+        vm.onIntent(DurResultIntent.ReplaceRecognizedDrug(ItemSeq("ocr_keltu"), replacement))
+        // Premature finish during Reevaluating must be ignored
+        vm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+        assertTrue(vm.state.value.isRouletteSpinning)
+
         advanceUntilIdle()
 
-        assertTrue(vm.state.value.isRouletteSpinning)
+        assertTrue(vm.state.value.phase is DurAnalysisPhase.SpinningToResult)
         assertFalse(vm.state.value.isReevaluating)
         assertEquals(1, vm.state.value.durCheckGeneration)
         assertEquals(0, vm.state.value.unverifiedDrugCount)
-        assertEquals(listOf("200704314"), vm.state.value.prescription!!.drugs.map { it.itemSeq })
+        assertEquals(listOf(ItemSeq("200704314")), vm.state.value.prescription!!.drugs.map { it.itemSeq })
         assertEquals(DurSignal.DANGER, vm.state.value.durResult.overallSignal)
     }
 }

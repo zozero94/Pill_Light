@@ -9,7 +9,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import zero.friends.pilllight.core.model.ActiveMedication
 import zero.friends.pilllight.core.model.BagFolder
+import zero.friends.pilllight.core.model.CardGroupId
 import zero.friends.pilllight.core.model.DurSignal
+import zero.friends.pilllight.core.model.EpochMinute
+import zero.friends.pilllight.core.model.FolderId
+import zero.friends.pilllight.core.model.PrescriptionId
 import zero.friends.pilllight.core.mvi.ClockProvider
 import zero.friends.pilllight.core.mvi.MviViewModel
 import zero.friends.pilllight.domain.repository.AlarmScheduler
@@ -25,7 +29,7 @@ class MyBagsViewModel(
     private val durDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : MviViewModel<MyBagsUiState, MyBagsIntent, MyBagsEffect>(MyBagsUiState()) {
 
-    private var blockedMergePairs: Set<Pair<String, String>> = emptySet()
+    private var blockedMergePairs: Set<Pair<CardGroupId, CardGroupId>> = emptySet()
 
     init {
         viewModelScope.launch {
@@ -42,7 +46,7 @@ class MyBagsViewModel(
     override fun onIntent(intent: MyBagsIntent) {
         when (intent) {
             is MyBagsIntent.SelectFilter -> {
-                updateState { copy(selectedFilter = intent.filter, dragState = DragState()) }
+                updateState { copy(selectedFilter = intent.filter, dragState = CardDragState.Idle) }
             }
 
             MyBagsIntent.DismissDragHint -> updateState { copy(dragHintDismissed = true) }
@@ -50,82 +54,78 @@ class MyBagsViewModel(
 
             MyBagsIntent.OpenCreateFolderSheet -> {
                 val existingNames = currentState.folders.map { it.name }.toSet()
-                val recommended = CreateFolderSheetState.DEFAULT_RECOMMENDED_FOLDER_NAMES
+                val recommended = MyBagsSheetState.CreateFolder.DEFAULT_RECOMMENDED_FOLDER_NAMES
                     .filterNot { it in existingNames }
-                    .ifEmpty { CreateFolderSheetState.DEFAULT_RECOMMENDED_FOLDER_NAMES }
+                    .ifEmpty { MyBagsSheetState.CreateFolder.DEFAULT_RECOMMENDED_FOLDER_NAMES }
                 updateState {
-                    copy(
-                        createFolderSheet = CreateFolderSheetState(
-                            isVisible = true,
-                            name = "",
-                            selectedCardGroupIds = emptySet(),
-                            recommendedNames = recommended,
-                        ),
-                    )
+                    copy(sheetState = MyBagsSheetState.CreateFolder(recommendedNames = recommended))
                 }
             }
 
             MyBagsIntent.CloseCreateFolderSheet -> {
-                updateState { copy(createFolderSheet = CreateFolderSheetState(isVisible = false)) }
+                if (currentState.sheetState is MyBagsSheetState.CreateFolder) {
+                    updateState { copy(sheetState = MyBagsSheetState.Hidden) }
+                }
             }
 
             is MyBagsIntent.UpdateFolderName -> {
-                val clipped = intent.name.take(CreateFolderSheetState.MAX_NAME_LENGTH)
-                updateState { copy(createFolderSheet = createFolderSheet.copy(name = clipped)) }
+                val sheet = currentState.sheetState as? MyBagsSheetState.CreateFolder ?: return
+                val clipped = intent.name.take(MyBagsSheetState.CreateFolder.MAX_NAME_LENGTH)
+                updateState { copy(sheetState = sheet.copy(name = clipped)) }
             }
 
             is MyBagsIntent.SelectRecommendedFolderName -> {
-                val clipped = intent.name.take(CreateFolderSheetState.MAX_NAME_LENGTH)
-                updateState { copy(createFolderSheet = createFolderSheet.copy(name = clipped)) }
+                val sheet = currentState.sheetState as? MyBagsSheetState.CreateFolder ?: return
+                val clipped = intent.name.take(MyBagsSheetState.CreateFolder.MAX_NAME_LENGTH)
+                updateState { copy(sheetState = sheet.copy(name = clipped)) }
             }
 
             MyBagsIntent.ClearFolderName -> {
-                updateState { copy(createFolderSheet = createFolderSheet.copy(name = "")) }
+                val sheet = currentState.sheetState as? MyBagsSheetState.CreateFolder ?: return
+                updateState { copy(sheetState = sheet.copy(name = "")) }
             }
 
             is MyBagsIntent.ToggleFolderCardSelection -> {
-                updateState {
-                    val current = createFolderSheet.selectedCardGroupIds
-                    val next = if (intent.cardGroupId in current) {
-                        current - intent.cardGroupId
-                    } else {
-                        current + intent.cardGroupId
-                    }
-                    copy(createFolderSheet = createFolderSheet.copy(selectedCardGroupIds = next))
+                val sheet = currentState.sheetState as? MyBagsSheetState.CreateFolder ?: return
+                val current = sheet.selectedCardGroupIds
+                val next = if (intent.cardGroupId in current) {
+                    current - intent.cardGroupId
+                } else {
+                    current + intent.cardGroupId
                 }
+                updateState { copy(sheetState = sheet.copy(selectedCardGroupIds = next)) }
             }
 
             MyBagsIntent.SubmitCreateFolder -> submitCreateFolder()
 
             is MyBagsIntent.OpenFolderManageSheet -> {
                 updateState {
-                    copy(
-                        folderManageSheet = FolderManageSheetState(
-                            folder = intent.folder,
-                            renameInput = intent.folder.name,
-                        ),
-                    )
+                    copy(sheetState = MyBagsSheetState.FolderManage(folder = intent.folder, renameInput = intent.folder.name))
                 }
             }
 
             MyBagsIntent.CloseFolderManageSheet -> {
-                updateState { copy(folderManageSheet = FolderManageSheetState()) }
+                if (currentState.sheetState is MyBagsSheetState.FolderManage) {
+                    updateState { copy(sheetState = MyBagsSheetState.Hidden) }
+                }
             }
 
             is MyBagsIntent.UpdateManageFolderRename -> {
+                val sheet = currentState.sheetState as? MyBagsSheetState.FolderManage ?: return
                 updateState {
                     copy(
-                        folderManageSheet = folderManageSheet.copy(
-                            renameInput = intent.name.take(CreateFolderSheetState.MAX_NAME_LENGTH),
+                        sheetState = sheet.copy(
+                            renameInput = intent.name.take(MyBagsSheetState.CreateFolder.MAX_NAME_LENGTH),
                         ),
                     )
                 }
             }
 
             MyBagsIntent.SubmitRenameFolder -> {
-                val folder = currentState.folderManageSheet.folder ?: return
-                val trimmed = currentState.folderManageSheet.renameInput.trim()
+                val sheet = currentState.sheetState as? MyBagsSheetState.FolderManage ?: return
+                val trimmed = sheet.renameInput.trim()
                 if (trimmed.isEmpty()) return
+                val folder = sheet.folder
                 viewModelScope.launch {
                     medicationRepository.renameFolder(folder.id, trimmed)
                     updateState {
@@ -135,7 +135,7 @@ class MyBagsViewModel(
                         }
                         copy(
                             selectedFilter = updatedFilter,
-                            folderManageSheet = FolderManageSheetState(),
+                            sheetState = MyBagsSheetState.Hidden,
                             feedbackBanner = "'$trimmed' 폴더로 이름을 바꿨어요",
                         )
                     }
@@ -155,7 +155,7 @@ class MyBagsViewModel(
                         }
                         copy(
                             selectedFilter = resetFilter,
-                            folderManageSheet = FolderManageSheetState(),
+                            sheetState = MyBagsSheetState.Hidden,
                             feedbackBanner = "폴더를 삭제했어요. 안에 있던 약은 '전체'에 그대로 있어요",
                         )
                     }
@@ -166,79 +166,52 @@ class MyBagsViewModel(
                 if (currentState.isCompletedTab) return
                 updateState {
                     copy(
-                        dragState = DragState(draggedCardGroupId = intent.cardGroupId),
+                        dragState = CardDragState.Dragging(draggedCardGroupId = intent.cardGroupId),
                         feedbackBanner = null,
                     )
                 }
             }
 
             is MyBagsIntent.UpdateDragTarget -> {
-                val drag = currentState.dragState
-                val draggedId = drag.draggedCardGroupId ?: return
-                when (val target = intent.target) {
-                    DragDropTarget.None -> {
-                        if (drag.hoverMergeTargetId == null &&
-                            !drag.isHoverMergeBlockedByDur &&
-                            drag.reorderInsertIndex == null
-                        ) return
-                        updateState {
-                            copy(dragState = dragState.copy(hoverMergeTargetId = null, isHoverMergeBlockedByDur = false, reorderInsertIndex = null))
-                        }
-                    }
-
+                val dragging = currentState.dragState as? CardDragState.Dragging ?: return
+                val nextHover = when (val target = intent.target) {
+                    DragDropTarget.None -> DragHoverState.None
                     is DragDropTarget.Merge -> {
-                        val isBlocked = isPairMergeBlocked(draggedId, target.targetCardGroupId) ||
-                            isMixedAlarmPair(draggedId, target.targetCardGroupId)
-                        if (drag.hoverMergeTargetId == target.targetCardGroupId &&
-                            drag.isHoverMergeBlockedByDur == isBlocked &&
-                            drag.reorderInsertIndex == null
-                        ) return
-                        updateState {
-                            copy(
-                                dragState = dragState.copy(
-                                    hoverMergeTargetId = target.targetCardGroupId,
-                                    isHoverMergeBlockedByDur = isBlocked,
-                                    reorderInsertIndex = null,
-                                ),
-                            )
-                        }
+                        val isBlocked = isPairMergeBlocked(dragging.draggedCardGroupId, target.targetCardGroupId) ||
+                            isMixedAlarmPair(dragging.draggedCardGroupId, target.targetCardGroupId)
+                        DragHoverState.MergeTarget(
+                            targetCardGroupId = target.targetCardGroupId,
+                            isBlocked = isBlocked,
+                        )
                     }
 
-                    is DragDropTarget.Reorder -> {
-                        if (drag.hoverMergeTargetId == null &&
-                            !drag.isHoverMergeBlockedByDur &&
-                            drag.reorderInsertIndex == target.targetIndex
-                        ) return
-                        updateState {
-                            copy(
-                                dragState = dragState.copy(
-                                    hoverMergeTargetId = null,
-                                    isHoverMergeBlockedByDur = false,
-                                    reorderInsertIndex = target.targetIndex,
-                                ),
-                            )
-                        }
-                    }
+                    is DragDropTarget.Reorder -> DragHoverState.ReorderAt(insertIndex = target.targetIndex)
                 }
+                if (dragging.hover == nextHover) return
+                updateState { copy(dragState = dragging.copy(hover = nextHover)) }
             }
 
             MyBagsIntent.EndDragAndCommit -> commitDragDrop()
-            MyBagsIntent.CancelDrag -> updateState { copy(dragState = DragState()) }
+            MyBagsIntent.CancelDrag -> updateState { copy(dragState = CardDragState.Idle) }
 
             is MyBagsIntent.OpenCardActionSheet -> {
                 val card = (currentState.activeCards + currentState.completedCards)
                     .firstOrNull { it.cardGroupId == intent.cardGroupId } ?: return
-                updateState { copy(cardActionSheet = CardActionSheetState(card = card)) }
+                updateState { copy(sheetState = MyBagsSheetState.CardQuickAction(card = card)) }
             }
 
-            MyBagsIntent.CloseCardActionSheet -> updateState { copy(cardActionSheet = CardActionSheetState()) }
+            MyBagsIntent.CloseCardActionSheet -> {
+                if (currentState.sheetState is MyBagsSheetState.CardQuickAction) {
+                    updateState { copy(sheetState = MyBagsSheetState.Hidden) }
+                }
+            }
 
             is MyBagsIntent.UnmergeCardGroup -> {
                 viewModelScope.launch {
                     medicationRepository.unmergeCardGroup(intent.cardGroupId)
                     updateState {
                         copy(
-                            cardActionSheet = CardActionSheetState(),
+                            sheetState = MyBagsSheetState.Hidden,
                             feedbackBanner = "개별 카드로 분리하고 원래 폴더로 되돌렸어요",
                         )
                     }
@@ -252,7 +225,7 @@ class MyBagsViewModel(
                     val msg = if (targetName != null) "'$targetName' 폴더로 옮겼어요" else "폴더에서 빼서 '전체'로 옮겼어요"
                     updateState {
                         copy(
-                            cardActionSheet = CardActionSheetState(),
+                            sheetState = MyBagsSheetState.Hidden,
                             feedbackBanner = msg,
                         )
                     }
@@ -264,12 +237,12 @@ class MyBagsViewModel(
                     val nowMin = clockProvider.nowEpochMinutes()
                     medicationRepository.completeCardGroup(
                         cardGroupId = intent.cardGroupId,
-                        completedAtEpochMinute = nowMin,
+                        completedAt = nowMin,
                     )
                     syncUpcomingAlarms(nowMin)
                     updateState {
                         copy(
-                            cardActionSheet = CardActionSheetState(),
+                            sheetState = MyBagsSheetState.Hidden,
                             feedbackBanner = "복용 완료 보관함으로 옮겼어요",
                         )
                     }
@@ -280,7 +253,7 @@ class MyBagsViewModel(
                 viewModelScope.launch {
                     medicationRepository.recordPrnDoseTaken(
                         prescriptionId = intent.prescriptionId,
-                        takenAtEpochMinute = clockProvider.nowEpochMinutes(),
+                        takenAt = clockProvider.nowEpochMinutes(),
                     )
                     val msg = "방금 1회 복용 기록을 남겼어요 ✓"
                     updateState { copy(feedbackBanner = msg) }
@@ -299,7 +272,7 @@ class MyBagsViewModel(
     }
 
     private fun submitCreateFolder() {
-        val sheet = currentState.createFolderSheet
+        val sheet = currentState.sheetState as? MyBagsSheetState.CreateFolder ?: return
         val trimmed = sheet.name.trim()
         if (trimmed.isEmpty()) return
         val selectedIds = sheet.selectedCardGroupIds.toList()
@@ -307,11 +280,11 @@ class MyBagsViewModel(
             val created = medicationRepository.createFolder(
                 name = trimmed,
                 assignCardGroupIds = selectedIds,
-                nowEpochMinute = clockProvider.nowEpochMinutes(),
+                now = clockProvider.nowEpochMinutes(),
             )
             updateState {
                 copy(
-                    createFolderSheet = CreateFolderSheetState(isVisible = false),
+                    sheetState = MyBagsSheetState.Hidden,
                     selectedFilter = BagFilterTab.Folder(created.id, created.name),
                     feedbackBanner = if (selectedIds.isNotEmpty()) {
                         "'${created.name}' 폴더에 ${selectedIds.size}개를 담았어요"
@@ -324,86 +297,88 @@ class MyBagsViewModel(
     }
 
     private fun commitDragDrop() {
-        val drag = currentState.dragState
-        val draggedId = drag.draggedCardGroupId ?: run {
-            updateState { copy(dragState = DragState()) }
+        val dragging = currentState.dragState as? CardDragState.Dragging ?: run {
+            updateState { copy(dragState = CardDragState.Idle) }
             return
         }
-        val hoverTargetId = drag.hoverMergeTargetId
-        val insertIndex = drag.reorderInsertIndex
+        val draggedId = dragging.draggedCardGroupId
+        when (val hover = dragging.hover) {
+            DragHoverState.None -> {
+                updateState { copy(dragState = CardDragState.Idle) }
+            }
 
-        if (hoverTargetId != null) {
-            if (isMixedAlarmPair(draggedId, hoverTargetId)) {
-                val msg = "알람 약과 무알람 상비약은 한 카드로 합칠 수 없어요"
-                updateState { copy(dragState = DragState(), feedbackBanner = msg) }
-                sendEffect(MyBagsEffect.ShowToast(msg))
-                return
-            }
-            if (drag.isHoverMergeBlockedByDur) {
-                val msg = "병용금기 약끼리는 한 알람으로 합칠 수 없어요"
-                updateState { copy(dragState = DragState(), feedbackBanner = msg) }
-                sendEffect(MyBagsEffect.ShowToast(msg))
-                return
-            }
-            val sourceCard = currentState.activeCards.firstOrNull { it.cardGroupId == draggedId }
-            val targetCard = currentState.activeCards.firstOrNull { it.cardGroupId == hoverTargetId }
-            updateState { copy(dragState = DragState(), dragHintDismissed = true) }
-            viewModelScope.launch {
-                val nowMin = clockProvider.nowEpochMinutes()
-                val localOffset = DoseScheduleCalculator.computeLocalUtcOffsetMinutes(
-                    nowEpochMinute = nowMin,
-                    localHourMinute = clockProvider.currentHourMinute(),
-                )
-                medicationRepository.mergeCardGroups(
-                    sourceGroupId = draggedId,
-                    targetGroupId = hoverTargetId,
-                    localUtcOffsetMinutes = localOffset,
-                )
-                syncUpcomingAlarms(nowMin)
-                val msg = if (targetCard?.folderName != null && sourceCard?.folderId != targetCard.folderId) {
-                    "'${targetCard.folderName}' 폴더로 한 알람 묶음이 합쳐졌어요"
-                } else {
-                    "두 약 카드가 한 알람으로 합쳐졌어요"
+            is DragHoverState.MergeTarget -> {
+                val hoverTargetId = hover.targetCardGroupId
+                if (isMixedAlarmPair(draggedId, hoverTargetId)) {
+                    val msg = "알람 약과 무알람 상비약은 한 카드로 합칠 수 없어요"
+                    updateState { copy(dragState = CardDragState.Idle, feedbackBanner = msg) }
+                    sendEffect(MyBagsEffect.ShowToast(msg))
+                    return
                 }
-                updateState { copy(feedbackBanner = msg) }
-                sendEffect(MyBagsEffect.ShowToast(msg))
-            }
-            return
-        }
-
-        if (insertIndex != null) {
-            val visibleIds = currentState.visibleCards.map { it.cardGroupId }.toMutableList()
-            val fromIdx = visibleIds.indexOf(draggedId)
-            if (fromIdx >= 0) {
-                visibleIds.removeAt(fromIdx)
-                val safeIdx = insertIndex.coerceIn(0, visibleIds.size)
-                visibleIds.add(safeIdx, draggedId)
-                // Preserve relative ordering of non-visible cards after visible ones
-                val remainingActiveIds = currentState.activeCards
-                    .map { it.cardGroupId }
-                    .filterNot { it in visibleIds }
-                val finalOrder = visibleIds + remainingActiveIds
-                updateState { copy(dragState = DragState()) }
+                if (hover.isBlocked) {
+                    val msg = "병용금기 약끼리는 한 알람으로 합칠 수 없어요"
+                    updateState { copy(dragState = CardDragState.Idle, feedbackBanner = msg) }
+                    sendEffect(MyBagsEffect.ShowToast(msg))
+                    return
+                }
+                val sourceCard = currentState.activeCards.firstOrNull { it.cardGroupId == draggedId }
+                val targetCard = currentState.activeCards.firstOrNull { it.cardGroupId == hoverTargetId }
+                updateState { copy(dragState = CardDragState.Idle, dragHintDismissed = true) }
                 viewModelScope.launch {
-                    medicationRepository.reorderCardGroups(finalOrder)
+                    val nowMin = clockProvider.nowEpochMinutes()
+                    val localOffset = DoseScheduleCalculator.computeLocalUtcOffsetMinutes(
+                        now = nowMin,
+                        localHourMinute = clockProvider.currentHourMinute(),
+                    )
+                    medicationRepository.mergeCardGroups(
+                        sourceGroupId = draggedId,
+                        targetGroupId = hoverTargetId,
+                        localUtcOffset = localOffset,
+                    )
+                    syncUpcomingAlarms(nowMin)
+                    val msg = if (targetCard?.folderName != null && sourceCard?.folderId != targetCard.folderId) {
+                        "'${targetCard.folderName}' 폴더로 한 알람 묶음이 합쳐졌어요"
+                    } else {
+                        "두 약 카드가 한 알람으로 합쳐졌어요"
+                    }
+                    updateState { copy(feedbackBanner = msg) }
+                    sendEffect(MyBagsEffect.ShowToast(msg))
                 }
-                return
+            }
+
+            is DragHoverState.ReorderAt -> {
+                val visibleIds = currentState.visibleCards.map { it.cardGroupId }.toMutableList()
+                val fromIdx = visibleIds.indexOf(draggedId)
+                if (fromIdx >= 0) {
+                    visibleIds.removeAt(fromIdx)
+                    val safeIdx = hover.insertIndex.coerceIn(0, visibleIds.size)
+                    visibleIds.add(safeIdx, draggedId)
+                    // Preserve relative ordering of non-visible cards after visible ones
+                    val remainingActiveIds = currentState.activeCards
+                        .map { it.cardGroupId }
+                        .filterNot { it in visibleIds }
+                    val finalOrder = visibleIds + remainingActiveIds
+                    updateState { copy(dragState = CardDragState.Idle) }
+                    viewModelScope.launch {
+                        medicationRepository.reorderCardGroups(finalOrder)
+                    }
+                } else {
+                    updateState { copy(dragState = CardDragState.Idle) }
+                }
             }
         }
-
-        updateState { copy(dragState = DragState()) }
     }
 
-    private fun isPairMergeBlocked(idA: String, idB: String): Boolean =
+    private fun isPairMergeBlocked(idA: CardGroupId, idB: CardGroupId): Boolean =
         (idA to idB) in blockedMergePairs || (idB to idA) in blockedMergePairs
 
-    private fun isMixedAlarmPair(idA: String, idB: String): Boolean {
+    private fun isMixedAlarmPair(idA: CardGroupId, idB: CardGroupId): Boolean {
         val cardA = currentState.activeCards.firstOrNull { it.cardGroupId == idA } ?: return false
         val cardB = currentState.activeCards.firstOrNull { it.cardGroupId == idB } ?: return false
         return cardA.alarmEnabled != cardB.alarmEnabled
     }
 
-    private suspend fun syncUpcomingAlarms(nowMin: Long) {
+    private suspend fun syncUpcomingAlarms(nowMin: EpochMinute) {
         val scheduler = alarmScheduler ?: return
         val upcomingSlots = medicationRepository.getUpcomingPendingAlarmMinutes(nowMin)
         scheduler.syncUnifiedSlotAlarms(upcomingSlots)
@@ -413,7 +388,7 @@ class MyBagsViewModel(
         medications: List<ActiveMedication>,
         folders: List<BagFolder>,
     ) {
-        val folderNameById = folders.associate { it.id to it.name }
+        val folderNameById: Map<FolderId, String> = folders.associate { it.id to it.name }
         val nowMin = clockProvider.nowEpochMinutes()
         val localHm = clockProvider.currentHourMinute()
 
@@ -424,10 +399,10 @@ class MyBagsViewModel(
             .groupBy { it.effectiveCardGroupId }
             .values
             .sortedWith(
-                compareBy(
-                    { group -> group.minOf { it.sortOrder } },
-                    { group -> group.minOf { it.nextAlarmEpochMinute } },
-                ),
+                compareBy<List<ActiveMedication>> { group -> group.minOf { it.sortOrder } }
+                    .thenBy(nullsLast()) { group ->
+                        group.mapNotNull { it.scheduledOrNull?.nextAlarmAt }.minOrNull()
+                    },
             )
 
         val rawActiveCards = activeGrouped.map { group ->
@@ -442,8 +417,8 @@ class MyBagsViewModel(
 
         // Pre-compute pairwise cross-card DUR safety & per-card caution badges off the main thread
         val (blocked, cautionByCardId) = withContext(durDispatcher) {
-            val blockedPairs = mutableSetOf<Pair<String, String>>()
-            val cautions = mutableMapOf<String, String>()
+            val blockedPairs = mutableSetOf<Pair<CardGroupId, CardGroupId>>()
+            val cautions = mutableMapOf<CardGroupId, String>()
             for (i in rawActiveCards.indices) {
                 for (j in i + 1 until rawActiveCards.size) {
                     val a = rawActiveCards[i]
@@ -487,7 +462,9 @@ class MyBagsViewModel(
         val completedCards = completedMeds
             .groupBy { it.effectivePrescriptionId }
             .values
-            .sortedByDescending { group -> group.maxOf { it.completedAtEpochMinute ?: it.lastTakenAtEpochMinute ?: 0L } }
+            .sortedByDescending { group ->
+                group.maxOf { (it.completedAt ?: it.lastTakenAt)?.value ?: 0L }
+            }
             .map { group ->
                 buildCardUi(
                     group = group,
@@ -519,15 +496,15 @@ class MyBagsViewModel(
     private fun buildCardUi(
         group: List<ActiveMedication>,
         isCompleted: Boolean,
-        folderNameById: Map<String, String>,
-        nowMin: Long,
+        folderNameById: Map<FolderId, String>,
+        nowMin: EpochMinute,
         localHm: Pair<Int, Int>,
     ): MyBagCardUi {
         val byRx = group.groupBy { it.effectivePrescriptionId }
         val isMerged = !isCompleted && byRx.size > 1
         val sample = group.first()
-        val anyAlarmEnabled = group.any { it.alarmEnabled }
-        val maxDaily = group.filter { it.alarmEnabled }.maxOfOrNull { it.dailyCount } ?: 0
+        val anyAlarmEnabled = group.any { it.isScheduled }
+        val maxDaily = group.mapNotNull { it.scheduledOrNull?.dailyCount }.maxOrNull() ?: 0
         val mealRelation = group.firstOrNull { it.mealRelation.isNotBlank() }?.mealRelation ?: "식후 30분"
 
         val subGroups = byRx.entries.map { (rxId, rxMeds) ->
@@ -537,16 +514,17 @@ class MyBagsViewModel(
                 rxDrugs.size == 1 -> rxDrugs.first().name
                 else -> "${rxDrugs.first().name} 외 ${rxDrugs.size - 1}종"
             }
-            val slotSuffix = if (isMerged && firstMed.alarmEnabled && firstMed.dailyCount < maxDaily && firstMed.dailyCount == 1) {
+            val firstScheduled = firstMed.scheduledOrNull
+            val slotSuffix = if (isMerged && firstScheduled != null && firstScheduled.dailyCount < maxDaily && firstScheduled.dailyCount == 1) {
                 " (아침만)"
             } else {
                 ""
             }
             val unit = if (firstMed.drug.efficacyGroup == "영양제") "회" else "포"
-            val remainingLabel = if (!firstMed.alarmEnabled) {
+            val remainingLabel = if (firstScheduled == null) {
                 "필요시 복용"
             } else {
-                "${firstMed.remainingDoses}/${firstMed.totalDoses}${unit} 남음"
+                "${firstScheduled.remainingDoses}/${firstScheduled.totalDoses}${unit} 남음"
             }
             MyBagSubGroupUi(
                 prescriptionId = rxId,
@@ -562,28 +540,30 @@ class MyBagsViewModel(
             resolveBagTitle(group)
         }
 
-        val alarmChipText = if (!anyAlarmEnabled || isCompleted) {
+        val sampleNextAlarm = group.mapNotNull { it.scheduledOrNull?.nextAlarmAt }.minOrNull()
+        val alarmChipText = if (!anyAlarmEnabled || isCompleted || sampleNextAlarm == null) {
             null
         } else {
-            formatDailyScheduleChip(maxDaily, sample.nextAlarmEpochMinute, nowMin, localHm)
+            formatDailyScheduleChip(maxDaily, sampleNextAlarm, nowMin, localHm)
         }
 
-        val primaryDrug = group.first().drug
+        val primaryDrug = sample.drug
+        val sampleScheduled = sample.scheduledOrNull
         val unit = if (primaryDrug.efficacyGroup == "영양제") "회" else "포"
         val singleDrugLabel = if (group.size == 1) {
             primaryDrug.name
         } else {
             "${primaryDrug.name} 외 ${group.size - 1}종"
         }
-        val singleSummaryText = if (!anyAlarmEnabled) {
+        val singleSummaryText = if (!anyAlarmEnabled || sampleScheduled == null) {
             singleDrugLabel
         } else if (isCompleted) {
-            "$singleDrugLabel · 총 ${sample.totalDoses}${unit} 복용 완료"
+            "$singleDrugLabel · 총 ${sampleScheduled.totalDoses}${unit} 복용 완료"
         } else {
-            "$singleDrugLabel · ${sample.remainingDoses}/${sample.totalDoses}${unit} 남음"
+            "$singleDrugLabel · ${sampleScheduled.remainingDoses}/${sampleScheduled.totalDoses}${unit} 남음"
         }
 
-        val lastTakenEpoch = group.mapNotNull { it.lastTakenAtEpochMinute ?: it.completedAtEpochMinute }.maxOrNull()
+        val lastTakenEpoch = group.mapNotNull { it.lastTakenAt ?: it.completedAt }.maxOrNull()
         val lastTakenLabel = when {
             lastTakenEpoch == null && !anyAlarmEnabled -> "아직 복용 기록 없음"
             lastTakenEpoch != null -> {
@@ -596,7 +576,7 @@ class MyBagsViewModel(
         }
 
         return MyBagCardUi(
-            cardGroupId = if (isCompleted) sample.effectivePrescriptionId else sample.effectiveCardGroupId,
+            cardGroupId = if (isCompleted) CardGroupId(sample.effectivePrescriptionId.value) else sample.effectiveCardGroupId,
             primaryPrescriptionId = sample.effectivePrescriptionId,
             title = title,
             isMerged = isMerged,
@@ -623,7 +603,7 @@ class MyBagsViewModel(
         if (explicit != null) return explicit
         val first = rxMeds.first()
         return when {
-            !first.alarmEnabled -> "${first.drug.efficacyGroup.ifBlank { "상비" }} 상비약"
+            !first.isScheduled -> "${first.drug.efficacyGroup.ifBlank { "상비" }} 상비약"
             first.drug.efficacyGroup == "영양제" -> "매일 영양제"
             rxMeds.size == 1 -> first.drug.name
             first.drug.efficacyGroup.isNotBlank() -> "${first.drug.efficacyGroup} 처방약"
@@ -633,15 +613,15 @@ class MyBagsViewModel(
 
     private fun formatDailyScheduleChip(
         dailyCount: Int,
-        nextAlarmEpochMinute: Long,
-        nowMin: Long,
+        nextAlarmAt: EpochMinute,
+        nowMin: EpochMinute,
         localHm: Pair<Int, Int>,
     ): String = when {
         dailyCount >= 3 -> "하루 3번 (08:00 · 12:30 · 18:30)"
         dailyCount == 2 -> "하루 2번 (08:00 · 18:30)"
         else -> {
             val todayStart = nowMin - (localHm.first * 60L + localHm.second)
-            val minuteOfDay = (((nextAlarmEpochMinute - todayStart) % (24 * 60L)) + 24 * 60L) % (24 * 60L)
+            val minuteOfDay = (((nextAlarmAt - todayStart) % (24 * 60L)) + 24 * 60L) % (24 * 60L)
             val h = (minuteOfDay / 60L).toInt()
             val m = (minuteOfDay % 60L).toInt()
             val period = if (h < 12) "오전" else "오후"

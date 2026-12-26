@@ -67,15 +67,45 @@ import zero.friends.pilllight.core.mvi.UiEffect
 import zero.friends.pilllight.core.mvi.UiIntent
 import zero.friends.pilllight.core.mvi.UiState
 
-data class OnboardingUiState(
-    val splashCompleted: Boolean = false,
+data class PermissionGrantStatus(
     val cameraGranted: Boolean = false,
     val notificationGranted: Boolean = false,
-    val hasRequestedPermissions: Boolean = false,
-    val skippedPermissions: Boolean = false,
-    val showSettingsDialog: Boolean = false,
-) : UiState {
+) {
     val allRequiredGranted: Boolean get() = cameraGranted && notificationGranted
+}
+
+sealed interface PermissionPromptState {
+    data object NotRequestedYet : PermissionPromptState
+    data object DeniedDialogVisible : PermissionPromptState
+    data object DeniedDialogDismissed : PermissionPromptState
+    data object AllGranted : PermissionPromptState
+}
+
+sealed interface OnboardingStep {
+    data object Splash : OnboardingStep
+    data class Permissions(
+        val promptState: PermissionPromptState = PermissionPromptState.NotRequestedYet,
+    ) : OnboardingStep
+    data object Skipped : OnboardingStep
+}
+
+data class OnboardingUiState(
+    val step: OnboardingStep = OnboardingStep.Splash,
+    val permissions: PermissionGrantStatus = PermissionGrantStatus(),
+) : UiState {
+    val splashCompleted: Boolean get() = step !is OnboardingStep.Splash
+    val cameraGranted: Boolean get() = permissions.cameraGranted
+    val notificationGranted: Boolean get() = permissions.notificationGranted
+    val allRequiredGranted: Boolean get() = permissions.allRequiredGranted
+    val skippedPermissions: Boolean get() = step is OnboardingStep.Skipped
+    val hasRequestedPermissions: Boolean
+        get() = when (val s = step) {
+            is OnboardingStep.Permissions -> s.promptState != PermissionPromptState.NotRequestedYet
+            else -> false
+        }
+    val showSettingsDialog: Boolean
+        get() = (step as? OnboardingStep.Permissions)?.promptState == PermissionPromptState.DeniedDialogVisible
+    val canEnterMainApp: Boolean get() = allRequiredGranted || skippedPermissions
 }
 
 sealed interface OnboardingIntent : UiIntent {
@@ -117,19 +147,33 @@ class OnboardingViewModel : MviViewModel<OnboardingUiState, OnboardingIntent, On
     override fun onIntent(intent: OnboardingIntent) {
         when (intent) {
             OnboardingIntent.CompleteSplash -> {
-                if (!currentState.splashCompleted) {
-                    updateState { copy(splashCompleted = true) }
+                if (currentState.step is OnboardingStep.Splash) {
+                    val prompt = if (currentState.allRequiredGranted) {
+                        PermissionPromptState.AllGranted
+                    } else {
+                        PermissionPromptState.NotRequestedYet
+                    }
+                    updateState { copy(step = OnboardingStep.Permissions(prompt)) }
                 }
             }
 
             is OnboardingIntent.SyncInitialPermissions -> {
-                val allGranted = intent.cameraGranted && intent.notificationGranted
+                val updated = PermissionGrantStatus(
+                    cameraGranted = intent.cameraGranted,
+                    notificationGranted = intent.notificationGranted,
+                )
                 updateState {
-                    copy(
-                        cameraGranted = intent.cameraGranted,
-                        notificationGranted = intent.notificationGranted,
-                        showSettingsDialog = if (allGranted) false else showSettingsDialog,
-                    )
+                    val nextStep = when (val s = step) {
+                        is OnboardingStep.Permissions -> {
+                            if (updated.allRequiredGranted) {
+                                OnboardingStep.Permissions(PermissionPromptState.AllGranted)
+                            } else {
+                                s
+                            }
+                        }
+                        else -> s
+                    }
+                    copy(step = nextStep, permissions = updated)
                 }
             }
 
@@ -142,12 +186,19 @@ class OnboardingViewModel : MviViewModel<OnboardingUiState, OnboardingIntent, On
             }
 
             OnboardingIntent.ClickSkip -> {
-                updateState { copy(skippedPermissions = true, showSettingsDialog = false) }
+                updateState { copy(step = OnboardingStep.Skipped) }
                 sendEffect(OnboardingEffect.ContinueToHome)
             }
 
             OnboardingIntent.DismissSettingsDialog -> {
-                updateState { copy(showSettingsDialog = false) }
+                updateState {
+                    val nextStep = if (step is OnboardingStep.Permissions) {
+                        OnboardingStep.Permissions(PermissionPromptState.DeniedDialogDismissed)
+                    } else {
+                        step
+                    }
+                    copy(step = nextStep)
+                }
             }
 
             OnboardingIntent.ConfirmOpenSettings -> {
@@ -156,21 +207,36 @@ class OnboardingViewModel : MviViewModel<OnboardingUiState, OnboardingIntent, On
                 } else {
                     AppSettingsTarget.APP_SETTINGS
                 }
-                updateState { copy(showSettingsDialog = false) }
+                updateState {
+                    val nextStep = if (step is OnboardingStep.Permissions) {
+                        OnboardingStep.Permissions(PermissionPromptState.DeniedDialogDismissed)
+                    } else {
+                        step
+                    }
+                    copy(step = nextStep)
+                }
                 sendEffect(OnboardingEffect.OpenAppSettings(target))
             }
 
             is OnboardingIntent.OnPermissionsResult -> {
-                val allGranted = intent.cameraGranted && intent.notificationGranted
-                updateState {
-                    copy(
-                        cameraGranted = intent.cameraGranted,
-                        notificationGranted = intent.notificationGranted,
-                        hasRequestedPermissions = true,
-                        showSettingsDialog = !allGranted,
-                    )
+                val updated = PermissionGrantStatus(
+                    cameraGranted = intent.cameraGranted,
+                    notificationGranted = intent.notificationGranted,
+                )
+                val prompt = if (updated.allRequiredGranted) {
+                    PermissionPromptState.AllGranted
+                } else {
+                    PermissionPromptState.DeniedDialogVisible
                 }
-                if (allGranted) {
+                updateState {
+                    val nextStep = if (step is OnboardingStep.Skipped && !updated.allRequiredGranted) {
+                        step
+                    } else {
+                        OnboardingStep.Permissions(prompt)
+                    }
+                    copy(step = nextStep, permissions = updated)
+                }
+                if (updated.allRequiredGranted) {
                     sendEffect(OnboardingEffect.ContinueToHome)
                 }
             }

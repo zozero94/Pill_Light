@@ -51,7 +51,12 @@ import zero.friends.pilllight.core.designsystem.YakCloseIconButton
 import zero.friends.pilllight.core.designsystem.YakColors
 import zero.friends.pilllight.core.designsystem.YakTestTags
 import zero.friends.pilllight.core.model.ActiveMedication
+import zero.friends.pilllight.core.model.DosageSchedule
 import zero.friends.pilllight.core.model.DrugSummary
+import zero.friends.pilllight.core.model.FolderId
+import zero.friends.pilllight.core.model.ItemSeq
+import zero.friends.pilllight.core.model.MedicationId
+import zero.friends.pilllight.core.model.PrescriptionId
 import zero.friends.pilllight.core.mvi.ClockProvider
 import zero.friends.pilllight.core.mvi.MviViewModel
 import zero.friends.pilllight.core.mvi.UiEffect
@@ -62,6 +67,18 @@ import zero.friends.pilllight.domain.repository.DrugCatalogRepository
 import zero.friends.pilllight.domain.repository.MedicationRepository
 import zero.friends.pilllight.domain.usecase.SearchDrugsByChoseongUseCase
 
+sealed interface SearchPurpose {
+    data class AddMedication(
+        val targetFolderId: FolderId? = null,
+        val useDailyMorningAlarm: Boolean = true,
+    ) : SearchPurpose
+
+    data class ReplaceScannedDrug(
+        val targetItemSeq: ItemSeq,
+        val initialQuery: String = "",
+    ) : SearchPurpose
+}
+
 enum class MedicineSearchFilter {
     ALL,
     MEDICINE,
@@ -69,30 +86,25 @@ enum class MedicineSearchFilter {
 }
 
 data class MedicineSearchUiState(
+    val purpose: SearchPurpose = SearchPurpose.AddMedication(),
     val query: String = "",
     val results: List<DrugSummary> = emptyList(),
-    val alarmEnabled: Boolean = true,
-    val targetFolderId: String? = null,
     val isSearching: Boolean = false,
     val filter: MedicineSearchFilter = MedicineSearchFilter.ALL,
-    val addingItemSeq: String? = null,
-    val isReplaceMode: Boolean = false,
+    val addingItemSeq: ItemSeq? = null,
 ) : UiState {
+    val isReplaceMode: Boolean
+        get() = purpose is SearchPurpose.ReplaceScannedDrug
+
     val filteredResults: List<DrugSummary>
         get() = when (filter) {
             MedicineSearchFilter.ALL -> results
-            MedicineSearchFilter.SUPPLEMENT -> results.filter {
-                it.itemSeq.startsWith("HTFS_") || it.efficacyGroup == "영양제"
-            }
-            MedicineSearchFilter.MEDICINE -> results.filterNot {
-                it.itemSeq.startsWith("HTFS_") || it.efficacyGroup == "영양제"
-            }
+            MedicineSearchFilter.SUPPLEMENT -> results.filter { it.isSupplementCategory }
+            MedicineSearchFilter.MEDICINE -> results.filterNot { it.isSupplementCategory }
         }
 }
 
 sealed interface MedicineSearchIntent : UiIntent {
-    data class SetTargetFolder(val folderId: String?) : MedicineSearchIntent
-    data class SetReplaceMode(val enabled: Boolean, val initialQuery: String = "") : MedicineSearchIntent
     data class QueryChanged(val query: String) : MedicineSearchIntent
     data class SelectFilter(val filter: MedicineSearchFilter) : MedicineSearchIntent
     data class AddDrug(val drug: DrugSummary) : MedicineSearchIntent
@@ -111,28 +123,21 @@ class MedicineSearchViewModel(
     private val clockProvider: ClockProvider,
     private val alarmScheduler: AlarmScheduler? = null,
     private val drugCatalogRepository: DrugCatalogRepository? = null,
-) : MviViewModel<MedicineSearchUiState, MedicineSearchIntent, MedicineSearchEffect>(MedicineSearchUiState()) {
+    purpose: SearchPurpose = SearchPurpose.AddMedication(),
+) : MviViewModel<MedicineSearchUiState, MedicineSearchIntent, MedicineSearchEffect>(
+    initialState = MedicineSearchUiState(purpose = purpose),
+) {
 
     private var searchJob: Job? = null
     private var addJob: Job? = null
 
     init {
-        onIntent(MedicineSearchIntent.QueryChanged(""))
+        val initialQuery = (purpose as? SearchPurpose.ReplaceScannedDrug)?.initialQuery.orEmpty()
+        onIntent(MedicineSearchIntent.QueryChanged(initialQuery))
     }
 
     override fun onIntent(intent: MedicineSearchIntent) {
         when (intent) {
-            is MedicineSearchIntent.SetTargetFolder -> {
-                updateState { copy(targetFolderId = intent.folderId) }
-            }
-
-            is MedicineSearchIntent.SetReplaceMode -> {
-                updateState { copy(isReplaceMode = intent.enabled) }
-                if (intent.initialQuery.isNotBlank()) {
-                    onIntent(MedicineSearchIntent.QueryChanged(intent.initialQuery))
-                }
-            }
-
             is MedicineSearchIntent.QueryChanged -> {
                 val query = intent.query
                 updateState { copy(query = query, isSearching = query.trim().length >= 2) }
@@ -152,8 +157,7 @@ class MedicineSearchViewModel(
 
             is MedicineSearchIntent.AddDrug -> {
                 if (currentState.addingItemSeq != null) return
-                val useAlarm = currentState.alarmEnabled
-                val folderId = currentState.targetFolderId
+                val purpose = currentState.purpose
                 val originalDrug = intent.drug
                 updateState { copy(addingItemSeq = originalDrug.itemSeq) }
                 addJob = viewModelScope.launch {
@@ -165,64 +169,66 @@ class MedicineSearchViewModel(
                         } catch (_: Throwable) {
                             originalDrug
                         }
-                        if (currentState.isReplaceMode) {
-                            sendEffect(MedicineSearchEffect.DrugSelectedForReplace(resolvedDrug))
-                            return@launch
-                        }
-                        val seq = ++processAddSeq
-                        val suffix = Random.nextInt(1000, 10000)
-                        val nowMin = clockProvider.nowEpochMinutes()
-                        val (localHour, localMinute) = clockProvider.currentHourMinute()
-                        val minutesPerDay = 24 * 60L
-                        val todayLocalStart = nowMin - (localHour * 60L + localMinute)
-                        val tomorrowMorning = todayLocalStart + minutesPerDay + 8 * 60L
-                        val rxId = "home-${resolvedDrug.itemSeq}-$nowMin-$seq-$suffix"
-                        if (useAlarm) {
-                            val alarms = (0 until 30).map { day -> tomorrowMorning + day * minutesPerDay }
-                            medicationRepository.registerPrescriptionSchedule(
-                                medications = listOf(
-                                    ActiveMedication(
-                                        id = rxId,
-                                        prescriptionId = rxId,
-                                        drug = resolvedDrug,
-                                        remainingDoses = 30,
-                                        totalDoses = 30,
-                                        dailyCount = 1,
-                                        nextAlarmEpochMinute = tomorrowMorning,
+                        when (purpose) {
+                            is SearchPurpose.ReplaceScannedDrug -> {
+                                sendEffect(MedicineSearchEffect.DrugSelectedForReplace(resolvedDrug))
+                                return@launch
+                            }
+
+                            is SearchPurpose.AddMedication -> {
+                                val seq = ++processAddSeq
+                                val suffix = Random.nextInt(1000, 10000)
+                                val nowMin = clockProvider.nowEpochMinutes()
+                                val (localHour, localMinute) = clockProvider.currentHourMinute()
+                                val minutesPerDay = 24 * 60L
+                                val todayLocalStart = nowMin - (localHour * 60L + localMinute)
+                                val tomorrowMorning = todayLocalStart + minutesPerDay + 8 * 60L
+                                val rxId = PrescriptionId("home-${resolvedDrug.itemSeq}-$nowMin-$seq-$suffix")
+                                if (purpose.useDailyMorningAlarm) {
+                                    val alarms = (0 until 30).map { day -> tomorrowMorning + day * minutesPerDay }
+                                    medicationRepository.registerPrescriptionSchedule(
+                                        medications = listOf(
+                                            ActiveMedication(
+                                                id = MedicationId(rxId.value),
+                                                prescriptionId = rxId,
+                                                drug = resolvedDrug,
+                                                schedule = DosageSchedule.Scheduled(
+                                                    dailyCount = 1,
+                                                    remainingDoses = 30,
+                                                    totalDoses = 30,
+                                                    nextAlarmAt = tomorrowMorning,
+                                                ),
+                                                mealRelation = "식후 30분",
+                                                bagTitle = if (resolvedDrug.efficacyGroup == "영양제") {
+                                                    "매일 아침 영양제"
+                                                } else {
+                                                    resolvedDrug.name
+                                                },
+                                                folderId = purpose.targetFolderId,
+                                            ),
+                                        ),
+                                        alarmEpochMinutes = alarms,
                                         mealRelation = "식후 30분",
-                                        bagTitle = if (resolvedDrug.efficacyGroup == "영양제") {
-                                            "매일 아침 영양제"
-                                        } else {
-                                            resolvedDrug.name
-                                        },
-                                        alarmEnabled = true,
-                                        folderId = folderId,
-                                    ),
-                                ),
-                                alarmEpochMinutes = alarms,
-                                mealRelation = "식후 30분",
-                            )
-                            alarmScheduler?.syncUnifiedSlotAlarms(
-                                medicationRepository.getUpcomingPendingAlarmMinutes(nowMin),
-                            )
-                        } else {
-                            medicationRepository.registerPrnMedication(
-                                ActiveMedication(
-                                    id = rxId,
-                                    prescriptionId = rxId,
-                                    drug = resolvedDrug,
-                                    remainingDoses = 0,
-                                    totalDoses = 0,
-                                    dailyCount = 0,
-                                    nextAlarmEpochMinute = Long.MAX_VALUE,
-                                    mealRelation = "필요시 복용",
-                                    bagTitle = "${resolvedDrug.efficacyGroup.ifBlank { "상비" }} 상비약",
-                                    alarmEnabled = false,
-                                    folderId = folderId,
-                                ),
-                            )
+                                    )
+                                    alarmScheduler?.syncUnifiedSlotAlarms(
+                                        medicationRepository.getUpcomingPendingAlarmMinutes(nowMin),
+                                    )
+                                } else {
+                                    medicationRepository.registerPrnMedication(
+                                        ActiveMedication(
+                                            id = MedicationId(rxId.value),
+                                            prescriptionId = rxId,
+                                            drug = resolvedDrug,
+                                            schedule = DosageSchedule.AsNeeded,
+                                            mealRelation = "필요시 복용",
+                                            bagTitle = "${resolvedDrug.efficacyGroup.ifBlank { "상비" }} 상비약",
+                                            folderId = purpose.targetFolderId,
+                                        ),
+                                    )
+                                }
+                                sendEffect(MedicineSearchEffect.DrugAdded(resolvedDrug.name))
+                            }
                         }
-                        sendEffect(MedicineSearchEffect.DrugAdded(resolvedDrug.name))
                     } finally {
                         updateState { copy(addingItemSeq = null) }
                     }

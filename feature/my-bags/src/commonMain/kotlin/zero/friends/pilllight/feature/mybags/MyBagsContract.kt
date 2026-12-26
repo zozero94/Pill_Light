@@ -1,27 +1,30 @@
 package zero.friends.pilllight.feature.mybags
 
 import zero.friends.pilllight.core.model.BagFolder
+import zero.friends.pilllight.core.model.CardGroupId
 import zero.friends.pilllight.core.model.DrugSummary
+import zero.friends.pilllight.core.model.FolderId
+import zero.friends.pilllight.core.model.PrescriptionId
 import zero.friends.pilllight.core.mvi.UiEffect
 import zero.friends.pilllight.core.mvi.UiIntent
 import zero.friends.pilllight.core.mvi.UiState
 
 sealed interface BagFilterTab {
     data object AllActive : BagFilterTab
-    data class Folder(val folderId: String, val name: String) : BagFilterTab
+    data class Folder(val folderId: FolderId, val name: String) : BagFilterTab
     data object Completed : BagFilterTab
 }
 
 data class MyBagSubGroupUi(
-    val prescriptionId: String,
+    val prescriptionId: PrescriptionId,
     val label: String,
     val thumbnailUrl: String?,
     val remainingLabel: String,
 )
 
 data class MyBagCardUi(
-    val cardGroupId: String,
-    val primaryPrescriptionId: String,
+    val cardGroupId: CardGroupId,
+    val primaryPrescriptionId: PrescriptionId,
     val title: String,
     val isMerged: Boolean,
     val mergedBagCount: Int,
@@ -30,7 +33,7 @@ data class MyBagCardUi(
     val alarmChipText: String?,
     val mealRelation: String,
     val cautionBadgeText: String?,
-    val folderId: String?,
+    val folderId: FolderId?,
     val folderName: String?,
     val subGroups: List<MyBagSubGroupUi>,
     val primaryDrugName: String,
@@ -41,37 +44,38 @@ data class MyBagCardUi(
     val sortOrder: Int = 0,
 )
 
-data class CreateFolderSheetState(
-    val isVisible: Boolean = false,
-    val name: String = "",
-    val selectedCardGroupIds: Set<String> = emptySet(),
-    val recommendedNames: List<String> = DEFAULT_RECOMMENDED_FOLDER_NAMES,
-) {
-    val canSubmit: Boolean get() = name.trim().isNotEmpty()
-    val submitButtonLabel: String
-        get() = if (selectedCardGroupIds.isNotEmpty()) {
-            "${selectedCardGroupIds.size}개 담고 폴더 만들기"
-        } else {
-            "폴더 만들기"
-        }
+sealed interface MyBagsSheetState {
+    data object Hidden : MyBagsSheetState
 
-    companion object {
-        const val MAX_NAME_LENGTH = 8
-        val DEFAULT_RECOMMENDED_FOLDER_NAMES = listOf("영양제", "상비약", "처방약", "아침약", "가족약")
+    data class CreateFolder(
+        val name: String = "",
+        val selectedCardGroupIds: Set<CardGroupId> = emptySet(),
+        val recommendedNames: List<String> = DEFAULT_RECOMMENDED_FOLDER_NAMES,
+    ) : MyBagsSheetState {
+        val canSubmit: Boolean get() = name.trim().isNotEmpty()
+        val submitButtonLabel: String
+            get() = if (selectedCardGroupIds.isNotEmpty()) {
+                "${selectedCardGroupIds.size}개 담고 폴더 만들기"
+            } else {
+                "폴더 만들기"
+            }
+
+        companion object {
+            const val MAX_NAME_LENGTH = 8
+            val DEFAULT_RECOMMENDED_FOLDER_NAMES = listOf("영양제", "상비약", "처방약", "아침약", "가족약")
+        }
     }
+
+    data class CardQuickAction(val card: MyBagCardUi) : MyBagsSheetState
+
+    data class FolderManage(
+        val folder: BagFolder,
+        val renameInput: String = folder.name,
+    ) : MyBagsSheetState
 }
 
-data class CardActionSheetState(
-    val card: MyBagCardUi? = null,
-)
-
-data class FolderManageSheetState(
-    val folder: BagFolder? = null,
-    val renameInput: String = "",
-)
-
 data class CardVerticalBounds(
-    val cardGroupId: String,
+    val cardGroupId: CardGroupId,
     val topPx: Float,
     val bottomPx: Float,
 ) {
@@ -81,7 +85,7 @@ data class CardVerticalBounds(
 
 sealed interface DragDropTarget {
     data object None : DragDropTarget
-    data class Merge(val targetCardGroupId: String, val overlapRatio: Float) : DragDropTarget
+    data class Merge(val targetCardGroupId: CardGroupId, val overlapRatio: Float) : DragDropTarget
     data class Reorder(val targetIndex: Int) : DragDropTarget
 }
 
@@ -92,7 +96,7 @@ sealed interface DragDropTarget {
  * - Otherwise resolves to [DragDropTarget.Reorder] at the insertion index between cards.
  */
 fun resolveMyBagDragTarget(
-    draggedCardGroupId: String,
+    draggedCardGroupId: CardGroupId,
     dragTopPx: Float,
     dragBottomPx: Float,
     orderedBounds: List<CardVerticalBounds>,
@@ -160,12 +164,19 @@ internal fun computeDragAutoScrollDeltaPx(
     }
 }
 
-data class DragState(
-    val draggedCardGroupId: String? = null,
-    val hoverMergeTargetId: String? = null,
-    val isHoverMergeBlockedByDur: Boolean = false,
-    val reorderInsertIndex: Int? = null,
-)
+sealed interface DragHoverState {
+    data object None : DragHoverState
+    data class MergeTarget(val targetCardGroupId: CardGroupId, val isBlocked: Boolean) : DragHoverState
+    data class ReorderAt(val insertIndex: Int) : DragHoverState
+}
+
+sealed interface CardDragState {
+    data object Idle : CardDragState
+    data class Dragging(
+        val draggedCardGroupId: CardGroupId,
+        val hover: DragHoverState = DragHoverState.None,
+    ) : CardDragState
+}
 
 data class MyBagsUiState(
     val selectedFilter: BagFilterTab = BagFilterTab.AllActive,
@@ -173,10 +184,8 @@ data class MyBagsUiState(
     val activeCards: List<MyBagCardUi> = emptyList(),
     val completedCards: List<MyBagCardUi> = emptyList(),
     val dragHintDismissed: Boolean = false,
-    val createFolderSheet: CreateFolderSheetState = CreateFolderSheetState(),
-    val cardActionSheet: CardActionSheetState = CardActionSheetState(),
-    val folderManageSheet: FolderManageSheetState = FolderManageSheetState(),
-    val dragState: DragState = DragState(),
+    val sheetState: MyBagsSheetState = MyBagsSheetState.Hidden,
+    val dragState: CardDragState = CardDragState.Idle,
     val feedbackBanner: String? = null,
 ) : UiState {
     val activeCardCount: Int get() = activeCards.size
@@ -193,6 +202,7 @@ data class MyBagsUiState(
     val isCompletedTab: Boolean get() = selectedFilter is BagFilterTab.Completed
     val showEmptyState: Boolean get() = visibleCards.isEmpty()
     val showDragHint: Boolean get() = !isCompletedTab && visibleCards.size >= 2 && !dragHintDismissed
+    val isAnySheetOpen: Boolean get() = sheetState !is MyBagsSheetState.Hidden
 }
 
 sealed interface MyBagsIntent : UiIntent {
@@ -206,7 +216,7 @@ sealed interface MyBagsIntent : UiIntent {
     data class UpdateFolderName(val name: String) : MyBagsIntent
     data class SelectRecommendedFolderName(val name: String) : MyBagsIntent
     data object ClearFolderName : MyBagsIntent
-    data class ToggleFolderCardSelection(val cardGroupId: String) : MyBagsIntent
+    data class ToggleFolderCardSelection(val cardGroupId: CardGroupId) : MyBagsIntent
     data object SubmitCreateFolder : MyBagsIntent
 
     // Long-press existing folder chip
@@ -214,21 +224,21 @@ sealed interface MyBagsIntent : UiIntent {
     data object CloseFolderManageSheet : MyBagsIntent
     data class UpdateManageFolderRename(val name: String) : MyBagsIntent
     data object SubmitRenameFolder : MyBagsIntent
-    data class DeleteFolder(val folderId: String) : MyBagsIntent
+    data class DeleteFolder(val folderId: FolderId) : MyBagsIntent
 
     // Drag-and-drop reorder & >= 1/3 merge
-    data class StartDrag(val cardGroupId: String) : MyBagsIntent
+    data class StartDrag(val cardGroupId: CardGroupId) : MyBagsIntent
     data class UpdateDragTarget(val target: DragDropTarget) : MyBagsIntent
     data object EndDragAndCommit : MyBagsIntent
     data object CancelDrag : MyBagsIntent
 
     // Card tap actions & PRN 1회 먹음
-    data class OpenCardActionSheet(val cardGroupId: String) : MyBagsIntent
+    data class OpenCardActionSheet(val cardGroupId: CardGroupId) : MyBagsIntent
     data object CloseCardActionSheet : MyBagsIntent
-    data class UnmergeCardGroup(val cardGroupId: String) : MyBagsIntent
-    data class AssignCardToFolder(val cardGroupId: String, val folderId: String?) : MyBagsIntent
-    data class CompleteCardGroup(val cardGroupId: String) : MyBagsIntent
-    data class TakePrnDose(val prescriptionId: String) : MyBagsIntent
+    data class UnmergeCardGroup(val cardGroupId: CardGroupId) : MyBagsIntent
+    data class AssignCardToFolder(val cardGroupId: CardGroupId, val folderId: FolderId?) : MyBagsIntent
+    data class CompleteCardGroup(val cardGroupId: CardGroupId) : MyBagsIntent
+    data class TakePrnDose(val prescriptionId: PrescriptionId) : MyBagsIntent
 
     // Navigation
     data object NavigateHome : MyBagsIntent
@@ -240,7 +250,7 @@ sealed interface MyBagsIntent : UiIntent {
 sealed interface MyBagsEffect : UiEffect {
     data object NavigateToHome : MyBagsEffect
     data object NavigateToCamera : MyBagsEffect
-    data class NavigateToQuickAdd(val targetFolderId: String? = null) : MyBagsEffect
+    data class NavigateToQuickAdd(val targetFolderId: FolderId? = null) : MyBagsEffect
     data object NavigateToSettings : MyBagsEffect
     data class ShowToast(val message: String) : MyBagsEffect
 }

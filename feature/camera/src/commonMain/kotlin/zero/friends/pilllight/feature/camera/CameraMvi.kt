@@ -79,14 +79,38 @@ private val CameraScrimBrush = Brush.verticalGradient(
     ),
 )
 
+sealed interface CameraPermissionState {
+    data object Granted : CameraPermissionState
+    data class Denied(val requiresSettingsRedirect: Boolean = false) : CameraPermissionState
+}
+
+sealed interface CameraCaptureState {
+    data object Idle : CameraCaptureState
+    data object Capturing : CameraCaptureState
+    data class Error(val message: String) : CameraCaptureState
+}
+
+@kotlin.jvm.JvmInline
+value class CaptureTriggerToken(val sequence: Int = 0) {
+    fun next(): CaptureTriggerToken = CaptureTriggerToken(sequence + 1)
+
+    companion object {
+        val NONE = CaptureTriggerToken(0)
+    }
+}
+
 data class CameraUiState(
-    val cameraPermissionGranted: Boolean = false,
-    val requiresSettingsRedirect: Boolean = false,
+    val permissionState: CameraPermissionState = CameraPermissionState.Denied(),
+    val captureState: CameraCaptureState = CameraCaptureState.Idle,
     val flashEnabled: Boolean = false,
-    val isCapturing: Boolean = false,
-    val captureTrigger: Int = 0,
-    val errorMessage: String? = null,
-) : UiState
+    val captureTrigger: CaptureTriggerToken = CaptureTriggerToken.NONE,
+) : UiState {
+    val cameraPermissionGranted: Boolean get() = permissionState is CameraPermissionState.Granted
+    val requiresSettingsRedirect: Boolean
+        get() = (permissionState as? CameraPermissionState.Denied)?.requiresSettingsRedirect == true
+    val isCapturing: Boolean get() = captureState is CameraCaptureState.Capturing
+    val errorMessage: String? get() = (captureState as? CameraCaptureState.Error)?.message
+}
 
 sealed interface CameraIntent : UiIntent {
     data class SyncCameraPermission(
@@ -139,13 +163,18 @@ class CameraViewModel : MviViewModel<CameraUiState, CameraIntent, CameraEffect>(
         when (intent) {
             is CameraIntent.SyncCameraPermission -> {
                 updateState {
-                    copy(
-                        cameraPermissionGranted = intent.granted,
-                        requiresSettingsRedirect = if (intent.granted) false else intent.requiresSettingsRedirect,
-                        flashEnabled = if (intent.granted) flashEnabled else false,
-                        isCapturing = if (intent.granted) isCapturing else false,
-                        captureTrigger = if (intent.granted) captureTrigger else 0,
-                    )
+                    if (intent.granted) {
+                        copy(permissionState = CameraPermissionState.Granted)
+                    } else {
+                        copy(
+                            permissionState = CameraPermissionState.Denied(
+                                requiresSettingsRedirect = intent.requiresSettingsRedirect,
+                            ),
+                            flashEnabled = false,
+                            captureState = CameraCaptureState.Idle,
+                            captureTrigger = CaptureTriggerToken.NONE,
+                        )
+                    }
                 }
             }
 
@@ -157,9 +186,8 @@ class CameraViewModel : MviViewModel<CameraUiState, CameraIntent, CameraEffect>(
                 if (currentState.isCapturing) return
                 updateState {
                     copy(
-                        isCapturing = true,
-                        captureTrigger = captureTrigger + 1,
-                        errorMessage = null,
+                        captureState = CameraCaptureState.Capturing,
+                        captureTrigger = captureTrigger.next(),
                     )
                 }
             }
@@ -168,12 +196,11 @@ class CameraViewModel : MviViewModel<CameraUiState, CameraIntent, CameraEffect>(
                 if (intent.imageBytes.isEmpty()) {
                     updateState {
                         copy(
-                            isCapturing = false,
-                            errorMessage = "사진을 읽지 못했어요. 다시 촬영해 주세요.",
+                            captureState = CameraCaptureState.Error("사진을 읽지 못했어요. 다시 촬영해 주세요."),
                         )
                     }
                 } else {
-                    updateState { copy(isCapturing = false, errorMessage = null) }
+                    updateState { copy(captureState = CameraCaptureState.Idle) }
                     sendEffect(CameraEffect.NavigateToDurResult(intent.imageBytes))
                 }
             }
@@ -182,22 +209,23 @@ class CameraViewModel : MviViewModel<CameraUiState, CameraIntent, CameraEffect>(
                 if (intent.imageBytes.isEmpty()) {
                     updateState {
                         copy(
-                            isCapturing = false,
-                            errorMessage = "선택한 사진을 불러오지 못했어요.",
+                            captureState = CameraCaptureState.Error("선택한 사진을 불러오지 못했어요."),
                         )
                     }
                 } else {
-                    updateState { copy(isCapturing = false, errorMessage = null) }
+                    updateState { copy(captureState = CameraCaptureState.Idle) }
                     sendEffect(CameraEffect.NavigateToDurResult(intent.imageBytes))
                 }
             }
 
             is CameraIntent.OnCaptureError -> {
-                updateState { copy(isCapturing = false, errorMessage = intent.message) }
+                updateState { copy(captureState = CameraCaptureState.Error(intent.message)) }
             }
 
             CameraIntent.DismissError -> {
-                updateState { copy(errorMessage = null) }
+                if (currentState.captureState is CameraCaptureState.Error) {
+                    updateState { copy(captureState = CameraCaptureState.Idle) }
+                }
             }
 
             CameraIntent.ToggleFlash -> {
@@ -207,7 +235,9 @@ class CameraViewModel : MviViewModel<CameraUiState, CameraIntent, CameraEffect>(
 
             CameraIntent.OpenGallery -> {
                 if (currentState.isCapturing) return
-                updateState { copy(errorMessage = null) }
+                if (currentState.captureState is CameraCaptureState.Error) {
+                    updateState { copy(captureState = CameraCaptureState.Idle) }
+                }
                 sendEffect(CameraEffect.LaunchGalleryPicker)
             }
 
@@ -218,10 +248,9 @@ class CameraViewModel : MviViewModel<CameraUiState, CameraIntent, CameraEffect>(
             CameraIntent.Close -> {
                 updateState {
                     copy(
-                        isCapturing = false,
+                        captureState = CameraCaptureState.Idle,
                         flashEnabled = false,
-                        captureTrigger = 0,
-                        errorMessage = null,
+                        captureTrigger = CaptureTriggerToken.NONE,
                     )
                 }
                 sendEffect(CameraEffect.NavigateBack)
@@ -262,7 +291,7 @@ fun CameraScreen(
         if (state.cameraPermissionGranted) {
             previewSlot(
                 state.flashEnabled,
-                state.captureTrigger,
+                state.captureTrigger.sequence,
                 { bytes -> onIntent(CameraIntent.OnImageCaptured(bytes)) },
                 { message -> onIntent(CameraIntent.OnCaptureError(message)) },
                 Modifier.fillMaxSize(),

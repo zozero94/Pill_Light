@@ -18,6 +18,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -29,6 +30,9 @@ import kotlin.time.TimeSource
 import zero.friends.pilllight.core.designsystem.YakColors
 import zero.friends.pilllight.core.designsystem.YakSplashScreen
 import zero.friends.pilllight.core.designsystem.YakTheme
+import zero.friends.pilllight.core.model.DrugSummary
+import zero.friends.pilllight.core.model.FolderId
+import zero.friends.pilllight.core.model.ItemSeq
 import zero.friends.pilllight.feature.camera.CameraEffect
 import zero.friends.pilllight.feature.camera.CameraIntent
 import zero.friends.pilllight.feature.camera.CameraScreen
@@ -41,12 +45,13 @@ import zero.friends.pilllight.feature.home.HomeEffect
 import zero.friends.pilllight.feature.home.HomeScreen
 import zero.friends.pilllight.feature.home.HomeViewModel
 import zero.friends.pilllight.feature.medicinesearch.MedicineSearchEffect
-import zero.friends.pilllight.feature.medicinesearch.MedicineSearchIntent
 import zero.friends.pilllight.feature.medicinesearch.MedicineSearchScreen
 import zero.friends.pilllight.feature.medicinesearch.MedicineSearchViewModel
+import zero.friends.pilllight.feature.medicinesearch.SearchPurpose
 import zero.friends.pilllight.feature.mybags.MyBagsEffect
 import zero.friends.pilllight.feature.mybags.MyBagsIntent
 import zero.friends.pilllight.feature.mybags.MyBagsScreen
+import zero.friends.pilllight.feature.mybags.MyBagsSheetState
 import zero.friends.pilllight.feature.mybags.MyBagsViewModel
 import zero.friends.pilllight.feature.onboarding.AppSettingsTarget
 import zero.friends.pilllight.feature.onboarding.OnboardingEffect
@@ -74,6 +79,59 @@ private enum class MainSubRoute {
     DUR_RESULT,
 }
 
+private sealed interface QuickSearchModalState {
+    data object Hidden : QuickSearchModalState
+    data class AddMedication(val sessionId: Int, val targetFolderId: FolderId?) : QuickSearchModalState
+    data class ReplaceDurDrug(val sessionId: Int, val targetItemSeq: ItemSeq) : QuickSearchModalState
+}
+
+private val QuickSearchModalStateSaver: Saver<QuickSearchModalState, List<Any?>> = Saver(
+    save = { state ->
+        when (state) {
+            QuickSearchModalState.Hidden -> listOf("hidden")
+            is QuickSearchModalState.AddMedication -> listOf("add", state.sessionId, state.targetFolderId?.value)
+            is QuickSearchModalState.ReplaceDurDrug -> listOf("replace", state.sessionId, state.targetItemSeq.value)
+        }
+    },
+    restore = { saved ->
+        when (saved.firstOrNull()) {
+            "add" -> QuickSearchModalState.AddMedication(
+                sessionId = saved.getOrNull(1) as? Int ?: 0,
+                targetFolderId = (saved.getOrNull(2) as? String)?.let(::FolderId),
+            )
+            "replace" -> {
+                val seq = saved.getOrNull(2) as? String
+                if (seq != null) {
+                    QuickSearchModalState.ReplaceDurDrug(
+                        sessionId = saved.getOrNull(1) as? Int ?: 0,
+                        targetItemSeq = ItemSeq(seq),
+                    )
+                } else {
+                    QuickSearchModalState.Hidden
+                }
+            }
+            else -> QuickSearchModalState.Hidden
+        }
+    },
+)
+
+private sealed interface PendingDurReplacement {
+    data object None : PendingDurReplacement
+    data class Ready(val targetItemSeq: ItemSeq, val replacement: DrugSummary) : PendingDurReplacement
+}
+
+private enum class InAppCameraPermissionFlow {
+    IDLE,
+    AWAITING_SYSTEM_RESULT,
+    DENIED_REQUIRES_SETTINGS,
+}
+
+private enum class DurResultLogStage {
+    WAITING_FOR_SPIN,
+    SPINNING_SEEN,
+    LOGGED,
+}
+
 @Composable
 fun PillLightApp(
     appComponent: AppComponent,
@@ -99,20 +157,24 @@ fun PillLightApp(
 
     var mainSubRouteName by rememberSaveable { mutableStateOf(MainSubRoute.HOME.name) }
     var scanSessionId by rememberSaveable { mutableIntStateOf(0) }
-    var showQuickAddModal by rememberSaveable { mutableStateOf(false) }
-    var quickAddSessionId by rememberSaveable { mutableIntStateOf(0) }
-    var quickAddTargetFolderId by rememberSaveable { mutableStateOf<String?>(null) }
-    var replaceTargetItemSeq by rememberSaveable { mutableStateOf<String?>(null) }
-    var pendingDurReplacement by remember { mutableStateOf<Pair<String, zero.friends.pilllight.core.model.DrugSummary>?>(null) }
-    var awaitingCameraPermissionFromCamera by rememberSaveable { mutableStateOf(false) }
-    var cameraPermissionDeniedInCamera by rememberSaveable { mutableStateOf(false) }
+    var quickSearchSessionSeq by rememberSaveable { mutableIntStateOf(0) }
+    var quickSearchModal by rememberSaveable(stateSaver = QuickSearchModalStateSaver) {
+        mutableStateOf<QuickSearchModalState>(QuickSearchModalState.Hidden)
+    }
+    var pendingDurReplacement by remember {
+        mutableStateOf<PendingDurReplacement>(PendingDurReplacement.None)
+    }
+    var cameraPermissionFlowName by rememberSaveable { mutableStateOf(InAppCameraPermissionFlow.IDLE.name) }
 
     val mainSubRoute = MainSubRoute.entries.firstOrNull { it.name == mainSubRouteName } ?: MainSubRoute.HOME
+    val cameraPermissionFlow = InAppCameraPermissionFlow.entries
+        .firstOrNull { it.name == cameraPermissionFlowName }
+        ?: InAppCameraPermissionFlow.IDLE
+    val isQuickSearchOpen = quickSearchModal !is QuickSearchModalState.Hidden
 
     LaunchedEffect(initialCameraGranted, initialNotificationGranted) {
         if (initialCameraGranted) {
-            awaitingCameraPermissionFromCamera = false
-            cameraPermissionDeniedInCamera = false
+            cameraPermissionFlowName = InAppCameraPermissionFlow.IDLE.name
         }
         onboardingVm.onIntent(
             OnboardingIntent.SyncInitialPermissions(
@@ -131,15 +193,16 @@ fun PillLightApp(
                     "notification_granted" to initialNotificationGranted,
                 ),
             )
-            if (awaitingCameraPermissionFromCamera) {
-                awaitingCameraPermissionFromCamera = false
-                if (!initialCameraGranted) {
-                    cameraPermissionDeniedInCamera = true
+            if (cameraPermissionFlow == InAppCameraPermissionFlow.AWAITING_SYSTEM_RESULT) {
+                cameraPermissionFlowName = if (!initialCameraGranted) {
                     AnalyticsRegistry.current().logEvent(
                         name = "permission_settings_opened",
                         params = mapOf("target" to "camera_settings"),
                     )
                     currentOnOpenAppSettings?.invoke(false)
+                    InAppCameraPermissionFlow.DENIED_REQUIRES_SETTINGS.name
+                } else {
+                    InAppCameraPermissionFlow.IDLE.name
                 }
             }
             onboardingVm.onIntent(
@@ -188,7 +251,7 @@ fun PillLightApp(
     // Single source of truth: live OS permission state or explicit Skip intent
     val currentRoute = when {
         !onboardingState.splashCompleted -> AppRootRoute.SPLASH
-        !(onboardingState.allRequiredGranted || onboardingState.skippedPermissions) -> AppRootRoute.ONBOARDING
+        !onboardingState.canEnterMainApp -> AppRootRoute.ONBOARDING
         else -> when (mainSubRoute) {
             MainSubRoute.HOME -> AppRootRoute.HOME
             MainSubRoute.MY_BAGS -> AppRootRoute.MY_BAGS
@@ -270,10 +333,11 @@ fun PillLightApp(
 
                                 HomeEffect.NavigateToQuickAdd -> {
                                     AnalyticsRegistry.current().logEvent("home_quick_add_tapped")
-                                    quickAddTargetFolderId = null
-                                    replaceTargetItemSeq = null
-                                    quickAddSessionId += 1
-                                    showQuickAddModal = true
+                                    quickSearchSessionSeq += 1
+                                    quickSearchModal = QuickSearchModalState.AddMedication(
+                                        sessionId = quickSearchSessionSeq,
+                                        targetFolderId = null,
+                                    )
                                 }
 
                                 HomeEffect.NavigateToSettings -> {
@@ -295,23 +359,12 @@ fun PillLightApp(
                     val myBagsVm: MyBagsViewModel = viewModel { appComponent.myBagsViewModelFactory() }
                     val myBagsState by myBagsVm.state.collectAsState()
 
-                    backHandler(route == currentRoute && !showQuickAddModal) {
-                        when {
-                            myBagsState.createFolderSheet.isVisible -> {
-                                myBagsVm.onIntent(MyBagsIntent.CloseCreateFolderSheet)
-                            }
-
-                            myBagsState.cardActionSheet.card != null -> {
-                                myBagsVm.onIntent(MyBagsIntent.CloseCardActionSheet)
-                            }
-
-                            myBagsState.folderManageSheet.folder != null -> {
-                                myBagsVm.onIntent(MyBagsIntent.CloseFolderManageSheet)
-                            }
-
-                            else -> {
-                                mainSubRouteName = MainSubRoute.HOME.name
-                            }
+                    backHandler(route == currentRoute && !isQuickSearchOpen) {
+                        when (myBagsState.sheetState) {
+                            is MyBagsSheetState.CreateFolder -> myBagsVm.onIntent(MyBagsIntent.CloseCreateFolderSheet)
+                            is MyBagsSheetState.CardQuickAction -> myBagsVm.onIntent(MyBagsIntent.CloseCardActionSheet)
+                            is MyBagsSheetState.FolderManage -> myBagsVm.onIntent(MyBagsIntent.CloseFolderManageSheet)
+                            MyBagsSheetState.Hidden -> mainSubRouteName = MainSubRoute.HOME.name
                         }
                     }
 
@@ -330,10 +383,11 @@ fun PillLightApp(
 
                                 is MyBagsEffect.NavigateToQuickAdd -> {
                                     AnalyticsRegistry.current().logEvent("my_bags_quick_add_tapped")
-                                    quickAddTargetFolderId = eff.targetFolderId
-                                    replaceTargetItemSeq = null
-                                    quickAddSessionId += 1
-                                    showQuickAddModal = true
+                                    quickSearchSessionSeq += 1
+                                    quickSearchModal = QuickSearchModalState.AddMedication(
+                                        sessionId = quickSearchSessionSeq,
+                                        targetFolderId = eff.targetFolderId,
+                                    )
                                 }
 
                                 MyBagsEffect.NavigateToSettings -> {
@@ -372,11 +426,12 @@ fun PillLightApp(
                         cameraVm.onIntent(CameraIntent.Close)
                     }
 
-                    LaunchedEffect(initialCameraGranted, cameraPermissionDeniedInCamera) {
+                    LaunchedEffect(initialCameraGranted, cameraPermissionFlow) {
                         cameraVm.onIntent(
                             CameraIntent.SyncCameraPermission(
                                 granted = initialCameraGranted,
-                                requiresSettingsRedirect = cameraPermissionDeniedInCamera,
+                                requiresSettingsRedirect = cameraPermissionFlow ==
+                                    InAppCameraPermissionFlow.DENIED_REQUIRES_SETTINGS,
                             ),
                         )
                     }
@@ -405,14 +460,14 @@ fun PillLightApp(
                                 CameraEffect.RequestCameraPermission -> {
                                     AnalyticsRegistry.current().logEvent("camera_permission_requested")
                                     val requester = currentOnRequestPermissions
-                                    if (cameraPermissionDeniedInCamera || requester == null) {
+                                    if (cameraPermissionFlow == InAppCameraPermissionFlow.DENIED_REQUIRES_SETTINGS || requester == null) {
                                         AnalyticsRegistry.current().logEvent(
                                             name = "permission_settings_opened",
                                             params = mapOf("target" to "camera_settings"),
                                         )
                                         currentOnOpenAppSettings?.invoke(false)
                                     } else {
-                                        awaitingCameraPermissionFromCamera = true
+                                        cameraPermissionFlowName = InAppCameraPermissionFlow.AWAITING_SYSTEM_RESULT.name
                                         requester()
                                     }
                                 }
@@ -451,28 +506,28 @@ fun PillLightApp(
                         appComponent.durResultViewModelFactory()
                     }
                     val durState by durVm.state.collectAsState()
-                    var seenSpinningInCurrentEntry by remember(durVm) { mutableStateOf(false) }
-                    var loggedResultShown by remember(durVm) { mutableStateOf(false) }
+                    var logStage by remember(durVm) { mutableStateOf(DurResultLogStage.WAITING_FOR_SPIN) }
 
-                    backHandler(route == currentRoute && !showQuickAddModal) {
+                    backHandler(route == currentRoute && !isQuickSearchOpen) {
                         mainSubRouteName = MainSubRoute.HOME.name
                     }
 
                     LaunchedEffect(durVm) {
-                        seenSpinningInCurrentEntry = false
-                        loggedResultShown = false
+                        logStage = DurResultLogStage.WAITING_FOR_SPIN
                         AnalyticsRegistry.current().setCustomKey("scan_stage", "analyzing")
                         durVm.onIntent(DurResultIntent.StartAnalysis)
                     }
 
                     LaunchedEffect(durState.isRouletteSpinning, durState.prescription) {
                         if (durState.isRouletteSpinning) {
-                            seenSpinningInCurrentEntry = true
+                            if (logStage == DurResultLogStage.WAITING_FOR_SPIN) {
+                                logStage = DurResultLogStage.SPINNING_SEEN
+                            }
                             return@LaunchedEffect
                         }
                         val prescription = durState.prescription
-                        if (seenSpinningInCurrentEntry && !loggedResultShown && prescription != null) {
-                            loggedResultShown = true
+                        if (logStage == DurResultLogStage.SPINNING_SEEN && prescription != null) {
+                            logStage = DurResultLogStage.LOGGED
                             val tracker = AnalyticsRegistry.current()
                             tracker.setCustomKey("scan_stage", "result_shown")
                             tracker.logEvent(
@@ -553,10 +608,11 @@ fun PillLightApp(
 
                                 is DurResultEffect.OpenReplaceDrugSearch -> {
                                     AnalyticsRegistry.current().logEvent("dur_unverified_edit_tapped")
-                                    quickAddTargetFolderId = null
-                                    replaceTargetItemSeq = eff.targetDrug.itemSeq
-                                    quickAddSessionId += 1
-                                    showQuickAddModal = true
+                                    quickSearchSessionSeq += 1
+                                    quickSearchModal = QuickSearchModalState.ReplaceDurDrug(
+                                        sessionId = quickSearchSessionSeq,
+                                        targetItemSeq = eff.targetDrug.itemSeq,
+                                    )
                                 }
 
                                 is DurResultEffect.ScanFailed -> {
@@ -591,14 +647,14 @@ fun PillLightApp(
                     }
 
                     LaunchedEffect(durVm, pendingDurReplacement) {
-                        val pending = pendingDurReplacement ?: return@LaunchedEffect
+                        val pending = pendingDurReplacement as? PendingDurReplacement.Ready ?: return@LaunchedEffect
                         durVm.onIntent(
                             DurResultIntent.ReplaceRecognizedDrug(
-                                oldItemSeq = pending.first,
-                                replacement = pending.second,
+                                oldItemSeq = pending.targetItemSeq,
+                                replacement = pending.replacement,
                             ),
                         )
-                        pendingDurReplacement = null
+                        pendingDurReplacement = PendingDurReplacement.None
                     }
 
                     DurResultScreen(
@@ -617,65 +673,69 @@ fun PillLightApp(
             }
         }
 
-        if (showQuickAddModal) {
-            val searchVm: MedicineSearchViewModel = viewModel(key = "quick_add_$quickAddSessionId") {
-                appComponent.medicineSearchViewModelFactory()
-            }
-            val searchState by searchVm.state.collectAsState()
-            LaunchedEffect(searchVm, quickAddTargetFolderId, replaceTargetItemSeq) {
-                searchVm.onIntent(MedicineSearchIntent.SetTargetFolder(quickAddTargetFolderId))
-                searchVm.onIntent(MedicineSearchIntent.SetReplaceMode(enabled = replaceTargetItemSeq != null))
-            }
-            backHandler(true) {
-                quickAddTargetFolderId = null
-                replaceTargetItemSeq = null
-                showQuickAddModal = false
-            }
-            LaunchedEffect(searchVm) {
-                searchVm.effect.collect { eff ->
-                    when (eff) {
-                        is MedicineSearchEffect.DrugAdded -> {
-                            AnalyticsRegistry.current().logEvent("quick_add_drug_saved")
-                            quickAddTargetFolderId = null
-                            replaceTargetItemSeq = null
-                            showQuickAddModal = false
-                        }
+        when (val modal = quickSearchModal) {
+            QuickSearchModalState.Hidden -> Unit
 
-                        is MedicineSearchEffect.DrugSelectedForReplace -> {
-                            val targetSeq = replaceTargetItemSeq
-                            if (targetSeq != null) {
-                                AnalyticsRegistry.current().logEvent("dur_unverified_drug_replaced")
-                                pendingDurReplacement = targetSeq to eff.drug
+            is QuickSearchModalState.AddMedication,
+            is QuickSearchModalState.ReplaceDurDrug,
+            -> {
+                val (sessionId, purpose) = when (modal) {
+                    is QuickSearchModalState.AddMedication -> modal.sessionId to SearchPurpose.AddMedication(
+                        targetFolderId = modal.targetFolderId,
+                    )
+                    is QuickSearchModalState.ReplaceDurDrug -> modal.sessionId to SearchPurpose.ReplaceScannedDrug(
+                        targetItemSeq = modal.targetItemSeq,
+                    )
+                }
+                val searchVm: MedicineSearchViewModel = viewModel(key = "quick_add_$sessionId") {
+                    appComponent.medicineSearchViewModelFactory(purpose)
+                }
+                val searchState by searchVm.state.collectAsState()
+                backHandler(true) {
+                    quickSearchModal = QuickSearchModalState.Hidden
+                }
+                LaunchedEffect(searchVm) {
+                    searchVm.effect.collect { eff ->
+                        when (eff) {
+                            is MedicineSearchEffect.DrugAdded -> {
+                                AnalyticsRegistry.current().logEvent("quick_add_drug_saved")
+                                quickSearchModal = QuickSearchModalState.Hidden
                             }
-                            quickAddTargetFolderId = null
-                            replaceTargetItemSeq = null
-                            showQuickAddModal = false
-                        }
 
-                        MedicineSearchEffect.Dismiss -> {
-                            quickAddTargetFolderId = null
-                            replaceTargetItemSeq = null
-                            showQuickAddModal = false
+                            is MedicineSearchEffect.DrugSelectedForReplace -> {
+                                if (modal is QuickSearchModalState.ReplaceDurDrug) {
+                                    AnalyticsRegistry.current().logEvent("dur_unverified_drug_replaced")
+                                    pendingDurReplacement = PendingDurReplacement.Ready(
+                                        targetItemSeq = modal.targetItemSeq,
+                                        replacement = eff.drug,
+                                    )
+                                }
+                                quickSearchModal = QuickSearchModalState.Hidden
+                            }
+
+                            MedicineSearchEffect.Dismiss -> {
+                                quickSearchModal = QuickSearchModalState.Hidden
+                            }
                         }
                     }
                 }
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(YakColors.CardWhite)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {},
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(YakColors.CardWhite)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {},
+                        )
+                        .statusBarsPadding()
+                        .navigationBarsPadding(),
+                ) {
+                    MedicineSearchScreen(
+                        state = searchState,
+                        onIntent = searchVm::onIntent,
                     )
-                    .statusBarsPadding()
-                    .navigationBarsPadding(),
-            ) {
-                MedicineSearchScreen(
-                    state = searchState,
-                    onIntent = searchVm::onIntent,
-                )
+                }
             }
         }
     }

@@ -15,6 +15,7 @@ import zero.friends.pilllight.feature.camera.CameraViewModel
 import zero.friends.pilllight.feature.durresult.DurResultViewModel
 import zero.friends.pilllight.feature.home.HomeViewModel
 import zero.friends.pilllight.feature.medicinesearch.MedicineSearchViewModel
+import zero.friends.pilllight.feature.medicinesearch.SearchPurpose
 import zero.friends.pilllight.feature.mybags.MyBagsViewModel
 import zero.friends.pilllight.feature.onboarding.OnboardingViewModel
 import zero.friends.pilllight.shared.bridge.AlarmSchedulerRegistry
@@ -84,19 +85,22 @@ abstract class AppComponent(
     )
 
     @Provides
-    fun provideMedicineSearchViewModel(
+    fun provideMedicineSearchViewModelFactory(
         searchDrugsByChoseongUseCase: SearchDrugsByChoseongUseCase,
         medicationRepository: MedicationRepository,
         clockProvider: ClockProvider,
         alarmScheduler: AlarmScheduler,
         drugCatalogRepository: DrugCatalogRepository,
-    ): MedicineSearchViewModel = MedicineSearchViewModel(
-        searchDrugsUseCase = searchDrugsByChoseongUseCase,
-        medicationRepository = medicationRepository,
-        clockProvider = clockProvider,
-        alarmScheduler = alarmScheduler,
-        drugCatalogRepository = drugCatalogRepository,
-    )
+    ): (SearchPurpose) -> MedicineSearchViewModel = { purpose ->
+        MedicineSearchViewModel(
+            searchDrugsUseCase = searchDrugsByChoseongUseCase,
+            medicationRepository = medicationRepository,
+            clockProvider = clockProvider,
+            alarmScheduler = alarmScheduler,
+            drugCatalogRepository = drugCatalogRepository,
+            purpose = purpose,
+        )
+    }
 
     @Provides
     fun provideMyBagsViewModel(
@@ -116,7 +120,7 @@ abstract class AppComponent(
     abstract val myBagsViewModelFactory: () -> MyBagsViewModel
     abstract val cameraViewModelFactory: () -> CameraViewModel
     abstract val durResultViewModelFactory: () -> DurResultViewModel
-    abstract val medicineSearchViewModelFactory: () -> MedicineSearchViewModel
+    abstract val medicineSearchViewModelFactory: (SearchPurpose) -> MedicineSearchViewModel
 }
 
 expect fun createAppComponent(
