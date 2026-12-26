@@ -236,8 +236,24 @@ test("isVerifiedProductNameMatch enforces dosage form, release modifier, and mod
 test("isSingleCharOcrTypoCandidate accepts visually close 1-char typos and rejects ambiguous matches", () => {
   assert.equal(isSingleCharOcrTypoCandidate("페니리민정 2mg", "페니라민정 2mg"), true);
   assert.equal(isSingleCharOcrTypoCandidate("레보코나진정", "레보코니진정"), true);
+  assert.equal(
+    isSingleCharOcrTypoCandidate("피타스타틴정2밀리그램", "피타스틴정2밀리그램(피타바스타틴칼슘)"),
+    true,
+  );
   // Short names or unrelated modifications rejected
   assert.equal(isSingleCharOcrTypoCandidate("코푸정", "코민정"), false);
   assert.equal(isSingleCharOcrTypoCandidate("페니리민정 2mg", "페니라민정 4mg"), false);
   assert.equal(isSingleCharOcrTypoCandidate("페니리민정 2mg", "페니라민시럽 2mg"), false);
+});
+
+test("triple-combination and trailing bare dosage numbers match cleanly", () => {
+  assert.equal(stripDosageSuffix("아몰비카에이치씨티정10"), "아몰비카에이치씨티정");
+  assert.equal(stripDosageSuffix("아몰비카에이치씨티정10/40/12.5mg"), "아몰비카에이치씨티정");
+  assert.equal(extractDosageFormCategory("아몰비카에이치씨티정10"), "TABLET");
+  assert.equal(
+    isVerifiedProductNameMatch("아몰비카에이치씨티정10", "아몰비카에이치씨티정10/40/12.5mg"),
+    true,
+  );
+  assert.equal(stripDosageSuffix("오메가3"), "오메가3");
+  assert.equal(stripDosageSuffix("비타민C 1000"), "비타민C 1000");
 });

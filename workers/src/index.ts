@@ -1086,7 +1086,7 @@ async function resolveAndEnrichDrug(
 
   if (!itemSeq) {
     if (allowTypoRecovery && !hadMfdsFailure && extractCoreProductStem(rawName).length >= 3) {
-      const recoveredName = await tryRecoverSingleCharOcrTypo(rawName, svcKey);
+      const recoveredName = await tryRecoverSingleCharOcrTypo(rawName, env, svcKey);
       if (recoveredName) {
         console.log(
           JSON.stringify({
@@ -1196,25 +1196,61 @@ async function resolveAndEnrichDrug(
 
 async function tryRecoverSingleCharOcrTypo(
   rawName: string,
+  env: WorkerEnv,
   svcKey: string,
 ): Promise<string | null> {
   const scannedStem = extractCoreProductStem(rawName);
   if (scannedStem.length < 3) return null;
-  const prefix = scannedStem.slice(0, 2);
+  const prefix2 = scannedStem.slice(0, 2);
+  const prefix3 = scannedStem.length >= 4 ? scannedStem.slice(0, 3) : "";
   const parenIngrMatch = /\(([^()]{3,})\)/.exec(rawName);
   const parenIngr = parenIngrMatch ? parenIngrMatch[1].trim() : "";
 
+  const candidatesByStem = new Map<string, string>();
+  const registerCandidate = (candName: string): void => {
+    if (!candName || !isSingleCharOcrTypoCandidate(rawName, candName)) return;
+    const stem = extractCoreProductStem(candName);
+    if (!candidatesByStem.has(stem)) {
+      candidatesByStem.set(stem, candName);
+    }
+  };
+
+  // 1) Fast local D1 lookup by 2-char prefix first
+  try {
+    const escapedPrefix = escapeLikePattern(prefix2);
+    const d1Res = await env.PILL_LIGHT_DB.prepare(
+      `SELECT item_name FROM drugs WHERE item_name LIKE ?1 ESCAPE '\\' LIMIT 30`,
+    )
+      .bind(`${escapedPrefix}%`)
+      .all<{ item_name: string }>();
+    for (const row of d1Res.results ?? []) {
+      registerCandidate(row.item_name);
+    }
+  } catch {
+    // Best-effort D1 pre-check
+  }
+
+  // 2) Parallel MFDS permit lookup with expanded numOfRows=50 (3-char + 2-char + optional ingredient)
   const requests: Array<Promise<MfdsFetchResult>> = [
     fetchMfdsItems(
-      `https://apis.data.go.kr/1471000/DrugPrdtPrmsnInfoService08/getDrugPrdtPrmsnInq08?serviceKey=${svcKey}&pageNo=1&numOfRows=15&item_name=${encodeURIComponent(prefix)}&type=json`,
+      `https://apis.data.go.kr/1471000/DrugPrdtPrmsnInfoService08/getDrugPrdtPrmsnInq08?serviceKey=${svcKey}&pageNo=1&numOfRows=50&item_name=${encodeURIComponent(prefix2)}&type=json`,
       4500,
-      "permit_typo_prefix",
+      "permit_typo_prefix2",
     ),
   ];
+  if (prefix3) {
+    requests.push(
+      fetchMfdsItems(
+        `https://apis.data.go.kr/1471000/DrugPrdtPrmsnInfoService08/getDrugPrdtPrmsnInq08?serviceKey=${svcKey}&pageNo=1&numOfRows=50&item_name=${encodeURIComponent(prefix3)}&type=json`,
+        4500,
+        "permit_typo_prefix3",
+      ),
+    );
+  }
   if (parenIngr.length >= 3) {
     requests.push(
       fetchMfdsItems(
-        `https://apis.data.go.kr/1471000/DrugPrdtPrmsnInfoService08/getDrugPrdtPrmsnInq08?serviceKey=${svcKey}&pageNo=1&numOfRows=15&item_ingr_name=${encodeURIComponent(parenIngr)}&type=json`,
+        `https://apis.data.go.kr/1471000/DrugPrdtPrmsnInfoService08/getDrugPrdtPrmsnInq08?serviceKey=${svcKey}&pageNo=1&numOfRows=30&item_ingr_name=${encodeURIComponent(parenIngr)}&type=json`,
         4500,
         "permit_typo_ingr",
       ),
@@ -1222,18 +1258,12 @@ async function tryRecoverSingleCharOcrTypo(
   }
 
   const results = await Promise.allSettled(requests);
-  const candidatesByStem = new Map<string, string>();
   for (const res of results) {
     for (const item of allOf(res)) {
       const cancelDate = str(item.CANCEL_DATE);
       const cancelName = str(item.CANCEL_NAME);
       if (cancelDate || (cancelName && cancelName !== "정상")) continue;
-      const candName = str(item.ITEM_NAME);
-      if (!candName || !isSingleCharOcrTypoCandidate(rawName, candName)) continue;
-      const stem = extractCoreProductStem(candName);
-      if (!candidatesByStem.has(stem)) {
-        candidatesByStem.set(stem, candName);
-      }
+      registerCandidate(str(item.ITEM_NAME));
     }
   }
 

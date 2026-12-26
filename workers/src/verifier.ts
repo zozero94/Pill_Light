@@ -31,7 +31,9 @@ export const CAUTION_LINE_REGEX =
   /(중복\s*복용|병용\s*금지|함께\s*(복용하지|드시지)|복용하지\s*마|드시지\s*마|타\s*(진통제|해열제|감기약)|다른\s*(진통제|해열제|감기약)|등과\s*함께|등의?\s*(해열|진통|감기)|예\s*[:：]|성분이?\s*포함되어)/;
 
 const DOSAGE_UNIT_REGEX =
-  /(?:\d+(?:\.\d+)?(?:\s*\/\s*\d+(?:\.\d+)?)?\s*(?:mg|mcg|g|ml|iu|밀리그램|밀리그람|밀리그|밀리|그램|그람|밀리리터|정|캡슐|포|회)(?:\s*\/\s*\d*(?:\.\d+)?\s*(?:mg|mcg|g|ml|iu|밀리그램|밀리그람|밀리그|밀리|그램|그람|밀리리터|정|캡슐|포)?)?|\d+(?:\.\d+)?\s*\/\s*\d+(?:\.\d+)?)/gi;
+  /(?:\d+(?:\.\d+)?(?:\s*\/\s*\d+(?:\.\d+)?)*\s*(?:mg|mcg|g|ml|iu|밀리그램|밀리그람|밀리그|밀리|그램|그람|밀리리터|정|캡슐|포|회)(?:\s*\/\s*\d*(?:\.\d+)?\s*(?:mg|mcg|g|ml|iu|밀리그램|밀리그람|밀리그|밀리|그램|그람|밀리리터|정|캡슐|포)?)?|\d+(?:\.\d+)?(?:\s*\/\s*\d+(?:\.\d+)?)+)/gi;
+const TRAILING_BARE_FORM_DOSAGE_REGEX =
+  /(정|캡슐|캅셀|시럽|현탁액|내복액|과립|세립|연고|크림|액|겔)\s*\d+(?:\.\d+)?(?:\s*\/\s*\d*(?:\.\d+)?)*\s*$/g;
 const FORM_SUFFIX_REGEX =
   /(내복액|현탁액|점안액|점이액|비강분무액|외용액|주사액|건조시럽|시럽|연질캡슐|경질캡슐|서방캡슐|장용캡슐|캡슐|캅셀|구강붕해정|이알서방정|서방정|장용정|츄어블정|발포정|설하정|츄정|세립|과립|산제|연고|크림|로션|패치|정|액|산|겔)$/;
 const SALT_HYDRATE_SUFFIX_REGEX =
@@ -158,9 +160,16 @@ export function compactHangulAlnum(text: string): string {
   return text.replace(/[^가-힣a-zA-Z0-9]/g, "").toUpperCase();
 }
 
+function removeDosageTokens(beforeParen: string): string {
+  return beforeParen
+    .replace(DOSAGE_UNIT_REGEX, "")
+    .replace(TRAILING_BARE_FORM_DOSAGE_REGEX, "$1")
+    .trim();
+}
+
 export function extractCoreProductStem(name: string): string {
   const beforeParen = name.split("(")[0] ?? name;
-  const withoutDosage = beforeParen.replace(DOSAGE_UNIT_REGEX, "").trim();
+  const withoutDosage = removeDosageTokens(beforeParen);
   const withoutForm = withoutDosage.replace(FORM_SUFFIX_REGEX, "");
   const candidate = withoutForm.trim().length >= 2 ? withoutForm : withoutDosage;
   return compactHangulAlnum(candidate);
@@ -168,7 +177,7 @@ export function extractCoreProductStem(name: string): string {
 
 export function extractDosageFormCategory(name: string): DosageFormCategory {
   const beforeParen = name.split(/[(\[]/)[0] ?? name;
-  const withoutDosage = beforeParen.replace(DOSAGE_UNIT_REGEX, "").trim();
+  const withoutDosage = removeDosageTokens(beforeParen);
   const compact = compactHangulAlnum(withoutDosage);
   const match = FORM_SUFFIX_REGEX.exec(compact);
   if (!match) return null;
@@ -288,8 +297,7 @@ export function sanitizeDrugName(raw: string): string {
 
 export function stripDosageSuffix(name: string): string {
   const beforeParen = name.split(/[(\[]/)[0] ?? name;
-  const cleaned = beforeParen
-    .replace(DOSAGE_UNIT_REGEX, "")
+  const cleaned = removeDosageTokens(beforeParen)
     .replace(/[^가-힣a-zA-Z0-9\s]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
