@@ -41,6 +41,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -114,6 +115,7 @@ private const val LOTTIE_ASPECT_RATIO = 480f / 220f
 
 data class DurResultUiState(
     val isRouletteSpinning: Boolean = true,
+    val isReevaluating: Boolean = false,
     val durCheckGeneration: Int = 0,
     val prescription: ScannedPrescription? = null,
     val durResult: DurCheckResult = DurCheckResult(DurSignal.SAFE, emptyList()),
@@ -218,7 +220,7 @@ class DurResultViewModel(
         when (intent) {
             DurResultIntent.StartAnalysis -> analyzeCapturedBag()
             DurResultIntent.OnRouletteAnimationFinished -> {
-                if (currentState.prescription != null || currentState.errorMessage != null) {
+                if (!currentState.isReevaluating && (currentState.prescription != null || currentState.errorMessage != null)) {
                     updateState { copy(isRouletteSpinning = false) }
                 }
             }
@@ -326,25 +328,33 @@ class DurResultViewModel(
         updateState {
             copy(
                 isRouletteSpinning = true,
+                isReevaluating = true,
                 durCheckGeneration = durCheckGeneration + 1,
                 prescription = prescription.copy(drugs = replaced),
                 isTooltipVisible = false,
             )
         }
         reevaluateJob = viewModelScope.launch {
-            val existing = medicationRepository.getActiveMedications()
-                .filter { !it.isCompleted }
-                .map { it.drug }
-            val latestDrugs = currentState.prescription?.drugs ?: return@launch
-            val updatedDur = evaluateDurSignalUseCase(latestDrugs, existing)
-            val rec = currentState.recommendation
-            updateState {
-                copy(
-                    durResult = updatedDur,
-                    isTooltipVisible = updatedDur.alerts.isEmpty() &&
-                        rec?.showProximityTooltip == true &&
-                        !rec.tooltipMessage.isNullOrBlank(),
-                )
+            try {
+                val existing = medicationRepository.getActiveMedications()
+                    .filter { !it.isCompleted }
+                    .map { it.drug }
+                val latestDrugs = currentState.prescription?.drugs ?: return@launch
+                val updatedDur = evaluateDurSignalUseCase(latestDrugs, existing)
+                val rec = currentState.recommendation
+                updateState {
+                    copy(
+                        durResult = updatedDur,
+                        isReevaluating = false,
+                        isTooltipVisible = updatedDur.alerts.isEmpty() &&
+                            rec?.showProximityTooltip == true &&
+                            !rec.tooltipMessage.isNullOrBlank(),
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                updateState { copy(isReevaluating = false) }
             }
         }
     }
@@ -483,7 +493,7 @@ fun DurResultScreen(
     modifier: Modifier = Modifier,
 ) {
     val roulettePhase = when {
-        state.prescription == null -> DurRoulettePhase.LOOP
+        state.prescription == null || state.isReevaluating -> DurRoulettePhase.LOOP
         state.durResult.overallSignal == DurSignal.DANGER -> DurRoulettePhase.DANGER
         state.durResult.overallSignal == DurSignal.WARN -> DurRoulettePhase.WARN
         else -> DurRoulettePhase.SAFE
@@ -746,6 +756,8 @@ private fun DualConflictTrafficHousing(modifier: Modifier = Modifier) {
     Row(
         modifier = modifier
             .background(YakColors.TrafficHousing, RoundedCornerShape(999.dp))
+            .border(1.dp, YakColors.TrafficHousingBorder, RoundedCornerShape(999.dp))
+            .semantics { contentDescription = "병용금기 및 주의 신호등" }
             .padding(horizontal = 18.dp, vertical = 14.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
@@ -1308,7 +1320,9 @@ private fun FirstDoseSelectionCard(
             }
 
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .selectableGroup(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 options.forEach { opt ->
@@ -1659,46 +1673,36 @@ private fun ScannedDrugCard(
                         maxLines = 1,
                     )
                 }
-                Box(
-                    modifier = Modifier
-                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(YakColors.CardInnerRowBg)
-                        .clickable(role = Role.Button) { onRemoveClick() }
-                        .semantics { contentDescription = "${drug.name} 목록에서 제외" }
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
-                        .testTag("${YakTestTags.DUR_REMOVE_DRUG_BTN_PREFIX}${drug.itemSeq}"),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "제외",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = YakColors.TextSecondary,
-                        maxLines = 1,
-                    )
-                }
+                RemoveRecognizedDrugButton(drug = drug, onRemoveClick = onRemoveClick)
             }
         } else {
-            Box(
-                modifier = Modifier
-                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(YakColors.CardInnerRowBg)
-                    .clickable(role = Role.Button) { onRemoveClick() }
-                    .semantics { contentDescription = "${drug.name} 목록에서 제외" }
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
-                    .testTag("${YakTestTags.DUR_REMOVE_DRUG_BTN_PREFIX}${drug.itemSeq}"),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = "제외",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = YakColors.TextSecondary,
-                    maxLines = 1,
-                )
-            }
+            RemoveRecognizedDrugButton(drug = drug, onRemoveClick = onRemoveClick)
         }
+    }
+}
+
+@Composable
+private fun RemoveRecognizedDrugButton(
+    drug: DrugSummary,
+    onRemoveClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(YakColors.CardInnerRowBg)
+            .clickable(role = Role.Button) { onRemoveClick() }
+            .semantics { contentDescription = "${drug.name} 목록에서 제외" }
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .testTag("${YakTestTags.DUR_REMOVE_DRUG_BTN_PREFIX}${drug.itemSeq}"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = "제외",
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = YakColors.TextSecondary,
+            maxLines = 1,
+        )
     }
 }

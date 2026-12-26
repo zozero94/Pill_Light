@@ -3,17 +3,23 @@ package zero.friends.pilllight.feature.medicinesearch
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -89,7 +95,6 @@ sealed interface MedicineSearchIntent : UiIntent {
     data class SetReplaceMode(val enabled: Boolean, val initialQuery: String = "") : MedicineSearchIntent
     data class QueryChanged(val query: String) : MedicineSearchIntent
     data class SelectFilter(val filter: MedicineSearchFilter) : MedicineSearchIntent
-    data class SelectAlarmMode(val enabled: Boolean) : MedicineSearchIntent
     data class AddDrug(val drug: DrugSummary) : MedicineSearchIntent
     data object Close : MedicineSearchIntent
 }
@@ -109,6 +114,7 @@ class MedicineSearchViewModel(
 ) : MviViewModel<MedicineSearchUiState, MedicineSearchIntent, MedicineSearchEffect>(MedicineSearchUiState()) {
 
     private var searchJob: Job? = null
+    private var addJob: Job? = null
 
     init {
         onIntent(MedicineSearchIntent.QueryChanged(""))
@@ -144,17 +150,13 @@ class MedicineSearchViewModel(
                 updateState { copy(filter = intent.filter) }
             }
 
-            is MedicineSearchIntent.SelectAlarmMode -> {
-                updateState { copy(alarmEnabled = intent.enabled) }
-            }
-
             is MedicineSearchIntent.AddDrug -> {
                 if (currentState.addingItemSeq != null) return
                 val useAlarm = currentState.alarmEnabled
                 val folderId = currentState.targetFolderId
                 val originalDrug = intent.drug
                 updateState { copy(addingItemSeq = originalDrug.itemSeq) }
-                viewModelScope.launch {
+                addJob = viewModelScope.launch {
                     try {
                         val resolvedDrug = try {
                             drugCatalogRepository?.enrichDrugForRegistration(originalDrug) ?: originalDrug
@@ -227,7 +229,12 @@ class MedicineSearchViewModel(
                 }
             }
 
-            MedicineSearchIntent.Close -> sendEffect(MedicineSearchEffect.Dismiss)
+            MedicineSearchIntent.Close -> {
+                addJob?.cancel()
+                addJob = null
+                updateState { copy(addingItemSeq = null) }
+                sendEffect(MedicineSearchEffect.Dismiss)
+            }
         }
     }
 
@@ -249,6 +256,7 @@ fun MedicineSearchScreen(
         modifier = modifier
             .fillMaxSize()
             .background(YakColors.CardWhite)
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
             .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(20.dp),
@@ -276,7 +284,14 @@ fun MedicineSearchScreen(
         OutlinedTextField(
             value = state.query,
             onValueChange = { onIntent(MedicineSearchIntent.QueryChanged(it)) },
-            placeholder = { Text("제품명·성분명·초성 검색 (예: 타이레놀, 비타민C, ㅌㅇㄹㄴ)", color = YakColors.TextMuted) },
+            placeholder = {
+                Text(
+                    text = "제품명·성분명·초성 검색 (예: 타이레놀, ㅌㅇㄹㄴ)",
+                    color = YakColors.TextMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
             singleLine = true,
             colors = TextFieldDefaults.outlinedTextFieldColors(
                 textColor = YakColors.TextPrimary,
@@ -293,6 +308,7 @@ fun MedicineSearchScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
                 .selectableGroup(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -306,7 +322,8 @@ fun MedicineSearchScreen(
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(999.dp))
-                        .clickable(
+                        .selectable(
+                            selected = selected,
                             role = Role.RadioButton,
                             onClick = { onIntent(MedicineSearchIntent.SelectFilter(filter)) },
                         )
@@ -428,7 +445,7 @@ fun MedicineSearchScreen(
                             .clickable(
                                 enabled = state.addingItemSeq == null,
                                 role = Role.Button,
-                                onClickLabel = "${drug.name} 추가",
+                                onClickLabel = if (state.isReplaceMode) "${drug.name} 선택" else "${drug.name} 추가",
                             ) { onIntent(MedicineSearchIntent.AddDrug(drug)) }
                             .padding(vertical = 6.dp)
                             .testTag("${YakTestTags.SEARCH_RESULT_ADD_PREFIX}${drug.itemSeq}"),

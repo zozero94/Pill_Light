@@ -3,6 +3,7 @@ package zero.friends.pilllight.data
 import kotlin.random.Random
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withTimeoutOrNull
 import zero.friends.pilllight.core.model.ActiveMedication
 import zero.friends.pilllight.core.model.BagFolder
 import zero.friends.pilllight.core.model.DoseAlarmPlan
@@ -91,7 +92,13 @@ class HybridDrugCatalogRepository(
             return drug
         }
 
-        val enriched = edgeApi.enrichDrug(itemSeq = drug.itemSeq, name = drug.name) ?: return drug
+        val enriched = withTimeoutOrNull(4_000L) {
+            edgeApi.enrichDrug(itemSeq = drug.itemSeq, name = drug.name)
+        } ?: return drug
+        val nextDrug = enriched.drug
+        if (nextDrug.itemSeq.startsWith("ocr_")) {
+            return drug
+        }
         if (enriched.contraindicationPairs.isNotEmpty()) {
             recordContraindicationPairs(
                 enriched.contraindicationPairs
@@ -100,12 +107,9 @@ class HybridDrugCatalogRepository(
                     .toSet(),
             )
         }
-        val nextDrug = enriched.drug
-        if (!nextDrug.itemSeq.startsWith("ocr_")) {
-            val updated = LinkedHashMap(dynamicDrugs)
-            updated[nextDrug.itemSeq] = nextDrug
-            dynamicDrugs = updated
-        }
+        val updated = LinkedHashMap(dynamicDrugs)
+        updated[nextDrug.itemSeq] = nextDrug
+        dynamicDrugs = updated
         return nextDrug
     }
 

@@ -57,6 +57,7 @@ class EvaluateDurSignalUseCase(
                     }
 
                     newDrug.efficacyGroup.isNotBlank() &&
+                        newDrug.efficacyGroup != "영양제" &&
                         newDrug.efficacyGroup == existing.efficacyGroup &&
                         !shouldSkipMucolyticEfficacyDuplicate(newDrug, existing) -> {
                         alerts += DurAlert(
@@ -117,6 +118,8 @@ class EvaluateDurSignalUseCase(
 
     private fun hasOverlappingIngredient(a: DrugSummary, b: DrugSummary): Boolean {
         if (a.ingredientCode == b.ingredientCode) return true
+        // Health functional foods (HTFS_*) store manufacturer name in ingredientName; skip token comparison
+        if (a.itemSeq.startsWith("HTFS_") || b.itemSeq.startsWith("HTFS_")) return false
         val tokensA = extractIngredientTokens(a)
         if (tokensA.isEmpty()) return false
         val tokensB = extractIngredientTokens(b)
@@ -125,6 +128,7 @@ class EvaluateDurSignalUseCase(
 
     private fun findOverlappingIngredientName(a: DrugSummary, b: DrugSummary): String? {
         if (a.ingredientCode == b.ingredientCode) return a.ingredientName
+        if (a.itemSeq.startsWith("HTFS_") || b.itemSeq.startsWith("HTFS_")) return null
         val tokensB = extractIngredientTokens(b)
         return a.ingredientName
             .split(INGREDIENT_SPLIT_REGEX)
@@ -143,23 +147,29 @@ class EvaluateDurSignalUseCase(
             .toSet()
 
     private fun normalizeIngredientToken(raw: String): String =
-        raw.replace(INGREDIENT_NORMALIZE_REGEX, "").lowercase()
-
-    private fun isMucolyticDrug(drug: DrugSummary): Boolean {
-        val haystack = "${drug.ingredientName} ${drug.name}"
-            .replace(INGREDIENT_NORMALIZE_REGEX, "")
+        raw.replace(INGREDIENT_NORMALIZE_REGEX, "")
+            .replace(INGREDIENT_SALT_SUFFIX_REGEX, "")
             .lowercase()
-        return MUCOLYTIC_INGREDIENTS.any { token -> haystack.contains(token) }
+
+    private fun isSingleMucolyticDrug(drug: DrugSummary): Boolean {
+        val tokens = extractIngredientTokens(drug)
+        if (tokens.size != 1) return false
+        val token = tokens.first()
+        return MUCOLYTIC_INGREDIENTS.any { mucolytic -> token == mucolytic || token.startsWith(mucolytic) }
     }
 
     private fun shouldSkipMucolyticEfficacyDuplicate(a: DrugSummary, b: DrugSummary): Boolean {
         if (a.efficacyGroup !in MUCOLYTIC_BROAD_GROUPS) return false
-        return isMucolyticDrug(a) || isMucolyticDrug(b)
+        // Only exempt when exactly one side is a single-ingredient mucolytic (keep mucolytic+mucolytic & combo warnings)
+        return isSingleMucolyticDrug(a) xor isSingleMucolyticDrug(b)
     }
 
     private companion object {
         val INGREDIENT_SPLIT_REGEX = Regex("[,·/+;]")
         val INGREDIENT_NORMALIZE_REGEX = Regex("[\\s()_-]")
+        val INGREDIENT_SALT_SUFFIX_REGEX = Regex(
+            "(브롬화수소산염|말레산염|염산염|황산염|인산염|시트르산염|푸마르산염|베실산염|메실산염|타르타르산염|일수화물|이수화물|삼수화물|반수화물|수화물|무수물|나트륨|칼륨|칼슘|마그네슘)+$",
+        )
         val MUCOLYTIC_BROAD_GROUPS = setOf("진해거담제", "호흡기관용약")
         val MUCOLYTIC_INGREDIENTS = setOf(
             "아세틸시스테인",

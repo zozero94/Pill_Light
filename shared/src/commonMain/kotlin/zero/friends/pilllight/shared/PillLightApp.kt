@@ -271,6 +271,7 @@ fun PillLightApp(
                                 HomeEffect.NavigateToQuickAdd -> {
                                     AnalyticsRegistry.current().logEvent("home_quick_add_tapped")
                                     quickAddTargetFolderId = null
+                                    replaceTargetItemSeq = null
                                     quickAddSessionId += 1
                                     showQuickAddModal = true
                                 }
@@ -330,6 +331,7 @@ fun PillLightApp(
                                 is MyBagsEffect.NavigateToQuickAdd -> {
                                     AnalyticsRegistry.current().logEvent("my_bags_quick_add_tapped")
                                     quickAddTargetFolderId = eff.targetFolderId
+                                    replaceTargetItemSeq = null
                                     quickAddSessionId += 1
                                     showQuickAddModal = true
                                 }
@@ -452,7 +454,7 @@ fun PillLightApp(
                     var seenSpinningInCurrentEntry by remember(durVm) { mutableStateOf(false) }
                     var loggedResultShown by remember(durVm) { mutableStateOf(false) }
 
-                    backHandler(route == currentRoute) {
+                    backHandler(route == currentRoute && !showQuickAddModal) {
                         mainSubRouteName = MainSubRoute.HOME.name
                     }
 

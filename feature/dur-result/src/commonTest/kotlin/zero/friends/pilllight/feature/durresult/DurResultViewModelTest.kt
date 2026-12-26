@@ -398,6 +398,7 @@ class DurResultViewModelTest {
         advanceUntilIdle()
 
         assertTrue(vm.state.value.isRouletteSpinning)
+        assertFalse(vm.state.value.isReevaluating)
         assertEquals(1, vm.state.value.durCheckGeneration)
         assertEquals(0, vm.state.value.unverifiedDrugCount)
         assertEquals(listOf("200704314"), vm.state.value.prescription!!.drugs.map { it.itemSeq })

@@ -114,5 +114,26 @@ class EvaluateDurSignalUseCaseTest {
         assertEquals(DurSignal.WARN, comboOverlap.overallSignal)
         assertEquals(DurAlertType.INGREDIENT_DUPLICATE, comboOverlap.alerts.single().type)
         assertTrue(comboOverlap.alerts.single().reason.contains("아세틸시스테인"))
+
+        // Two mucolytics together must still warn (only single mucolytic + antitussive is exempted)
+        val mucolyticPair = useCase(newDrugs = listOf(muteran), existingDrugs = listOf(eldoshine))
+        assertEquals(DurSignal.WARN, mucolyticPair.overallSignal)
+        assertEquals(DurAlertType.EFFICACY_DUPLICATE, mucolyticPair.alerts.single().type)
+
+        // Salt-suffixed ingredient matches base ingredient
+        val ambroxol = DrugSummary("24", "뮤코펙트정", "MFDS_24", "암브록솔염산염", "진해거담제", "진해거담제")
+        val ambroxolBase = DrugSummary("25", "암브록솔정", "MFDS_25", "암브록솔", "진해거담제", "진해거담제")
+        val saltOverlap = useCase(newDrugs = listOf(ambroxol), existingDrugs = listOf(ambroxolBase))
+        assertEquals(DurSignal.WARN, saltOverlap.overallSignal)
+        assertEquals(DurAlertType.INGREDIENT_DUPLICATE, saltOverlap.alerts.single().type)
+    }
+
+    @Test
+    fun healthFunctionalFoodsWithSameManufacturerDoNotTriggerIngredientDuplicate() = runTest {
+        val lactofit = DrugSummary("HTFS_1001", "종근당건강 락토핏", "HTFS_1001", "(주)종근당건강", "영양제", "장 건강")
+        val omega3 = DrugSummary("HTFS_1002", "종근당건강 오메가3", "HTFS_1002", "(주)종근당건강", "영양제", "혈행 개선")
+        val result = useCase(newDrugs = listOf(lactofit), existingDrugs = listOf(omega3))
+        assertEquals(DurSignal.SAFE, result.overallSignal)
+        assertTrue(result.alerts.isEmpty())
     }
 }
