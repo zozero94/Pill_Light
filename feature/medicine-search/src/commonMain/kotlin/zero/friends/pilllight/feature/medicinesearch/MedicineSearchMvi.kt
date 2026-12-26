@@ -3,7 +3,6 @@ package zero.friends.pilllight.feature.medicinesearch
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,7 +11,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -21,8 +19,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.OutlinedTextField
@@ -32,7 +28,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -80,36 +75,21 @@ sealed interface SearchPurpose {
     ) : SearchPurpose
 }
 
-enum class MedicineSearchFilter {
-    ALL,
-    MEDICINE,
-    SUPPLEMENT,
-}
-
 data class MedicineSearchUiState(
     val sessionId: Int = 0,
     val purpose: SearchPurpose = SearchPurpose.AddMedication(),
     val query: String = "",
     val results: List<DrugSummary> = emptyList(),
     val isSearching: Boolean = false,
-    val filter: MedicineSearchFilter = MedicineSearchFilter.ALL,
     val addingItemSeq: ItemSeq? = null,
 ) : UiState {
     val isReplaceMode: Boolean
         get() = purpose is SearchPurpose.ReplaceScannedDrug
-
-    val filteredResults: List<DrugSummary>
-        get() = when (filter) {
-            MedicineSearchFilter.ALL -> results
-            MedicineSearchFilter.SUPPLEMENT -> results.filter { it.isSupplementCategory }
-            MedicineSearchFilter.MEDICINE -> results.filterNot { it.isSupplementCategory }
-        }
 }
 
 sealed interface MedicineSearchIntent : UiIntent {
     data class ResetSession(val sessionId: Int, val purpose: SearchPurpose) : MedicineSearchIntent
     data class QueryChanged(val query: String) : MedicineSearchIntent
-    data class SelectFilter(val filter: MedicineSearchFilter) : MedicineSearchIntent
     data class AddDrug(val drug: DrugSummary) : MedicineSearchIntent
     data object Close : MedicineSearchIntent
 }
@@ -179,10 +159,6 @@ class MedicineSearchViewModel(
                     val matched = searchDrugsUseCase(query)
                     updateState { copy(results = matched, isSearching = false) }
                 }
-            }
-
-            is MedicineSearchIntent.SelectFilter -> {
-                updateState { copy(filter = intent.filter) }
             }
 
             is MedicineSearchIntent.AddDrug -> {
@@ -307,7 +283,6 @@ fun MedicineSearchScreen(
             .background(YakColors.CardWhite)
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
             .imePadding()
-            .verticalScroll(rememberScrollState())
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -317,7 +292,7 @@ fun MedicineSearchScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = if (state.isReplaceMode) "약 이름 찾아 바꾸기" else "집에서 드시는 상비약·영양제 추가",
+                text = if (state.isReplaceMode) "약 이름 찾아 바꾸기" else "약·영양제 추가",
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold,
                 color = YakColors.TextPrimary,
@@ -354,55 +329,6 @@ fun MedicineSearchScreen(
                 .testTag(YakTestTags.SEARCH_INPUT),
         )
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .selectableGroup(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            listOf(
-                Triple(MedicineSearchFilter.ALL, "전체", YakTestTags.SEARCH_FILTER_ALL),
-                Triple(MedicineSearchFilter.MEDICINE, "상비약·처방약", YakTestTags.SEARCH_FILTER_MEDICINE),
-                Triple(MedicineSearchFilter.SUPPLEMENT, "영양제", YakTestTags.SEARCH_FILTER_SUPPLEMENT),
-            ).forEach { (filter, label, tag) ->
-                val selected = state.filter == filter
-                Box(
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .selectable(
-                            selected = selected,
-                            role = Role.RadioButton,
-                            onClick = { onIntent(MedicineSearchIntent.SelectFilter(filter)) },
-                        )
-                        .padding(vertical = 6.dp)
-                        .testTag(tag),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(if (selected) YakColors.SafeGreen else YakColors.CanvasBg)
-                            .border(
-                                width = 1.dp,
-                                color = if (selected) YakColors.SafeGreen else YakColors.BorderSubtle,
-                                shape = RoundedCornerShape(999.dp),
-                            )
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = label,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (selected) Color.White else YakColors.TextSecondary,
-                        )
-                    }
-                }
-            }
-        }
-
         if (state.isSearching) {
             Text(
                 text = "식약처 의약품·건강기능식품 검색 중...",
@@ -412,25 +338,28 @@ fun MedicineSearchScreen(
             )
         }
 
-        val displayResults = state.filteredResults
+        val displayResults = state.results
         val trimmedQuery = state.query.trim()
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            val emptyMessage: Pair<String, String>? = when {
-                trimmedQuery.isEmpty() && state.isReplaceMode ->
-                    "바꿀 약 이름을 입력해 보세요" to "약봉투에 적힌 제품명 2글자 이상을 입력해 주세요"
-                trimmedQuery.isEmpty() ->
-                    "약 이름이나 성분을 입력해 보세요" to "식약처 의약품·영양제를 2글자 이상으로 찾을 수 있어요"
-                trimmedQuery.length == 1 ->
-                    "한 글자만 더 입력해 주세요" to "2글자 이상 입력하면 식약처 사전에서 바로 찾아요"
-                !state.isSearching && displayResults.isEmpty() ->
-                    "일치하는 의약품·영양제를 찾지 못했어요." to "제품명 2글자 이상으로 다시 검색해 보세요."
-                else -> null
-            }
-            if (emptyMessage != null) {
+        val emptyMessage: Pair<String, String>? = when {
+            trimmedQuery.isEmpty() && state.isReplaceMode ->
+                "바꿀 약 이름을 입력해 보세요" to "약봉투에 적힌 제품명 2글자 이상을 입력해 주세요"
+            trimmedQuery.isEmpty() ->
+                "약 이름이나 성분을 입력해 보세요" to "식약처 의약품·영양제를 2글자 이상으로 찾을 수 있어요"
+            trimmedQuery.length == 1 ->
+                "한 글자만 더 입력해 주세요" to "2글자 이상 입력하면 식약처 사전에서 바로 찾아요"
+            !state.isSearching && displayResults.isEmpty() ->
+                "일치하는 의약품·영양제를 찾지 못했어요." to "제품명 2글자 이상으로 다시 검색해 보세요."
+            else -> null
+        }
+        if (emptyMessage != null) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
                 Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 48.dp, horizontal = 12.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -449,6 +378,14 @@ fun MedicineSearchScreen(
                     )
                 }
             }
+        } else {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
             displayResults.take(20).forEach { drug ->
                 val isAddingThis = state.addingItemSeq == drug.itemSeq
                 Row(
@@ -551,5 +488,7 @@ fun MedicineSearchScreen(
                 }
             }
         }
+        }
     }
 }
+

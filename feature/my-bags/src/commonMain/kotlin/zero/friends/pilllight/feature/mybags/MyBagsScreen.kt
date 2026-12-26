@@ -11,6 +11,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -76,6 +77,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -221,23 +223,33 @@ fun MyBagsScreen(
                         onOpenSettings = { onIntent(MyBagsIntent.OpenSettings) },
                         settingsTestTag = YakTestTags.MY_BAGS_SETTINGS_BTN,
                     ) {
+                        val plusColor = YakColors.TextPrimary
                         Box(
                             modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(10.dp))
+                                .size(48.dp)
+                                .clip(CircleShape)
                                 .clickable(role = Role.Button) { onIntent(MyBagsIntent.OpenQuickAdd) }
-                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                .semantics { contentDescription = "약 추가" }
                                 .testTag(YakTestTags.MY_BAGS_ADD_SUPPLEMENT_TOP_BTN),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text(
-                                text = "+ 상비약 추가",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = YakColors.OnSafeGreenTint,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            Canvas(modifier = Modifier.size(16.dp)) {
+                                val stroke = 2.dp.toPx()
+                                drawLine(
+                                    color = plusColor,
+                                    start = Offset(size.width / 2f, 0f),
+                                    end = Offset(size.width / 2f, size.height),
+                                    strokeWidth = stroke,
+                                    cap = StrokeCap.Round,
+                                )
+                                drawLine(
+                                    color = plusColor,
+                                    start = Offset(0f, size.height / 2f),
+                                    end = Offset(size.width, size.height / 2f),
+                                    strokeWidth = stroke,
+                                    cap = StrokeCap.Round,
+                                )
+                            }
                         }
                     }
                 },
@@ -833,7 +845,7 @@ private fun MyBagsEmptyCard(
         },
         secondaryAction = if (showActions) {
             YakEmptyCardAction(
-                label = "+ 상비약·영양제 초성으로 추가",
+                label = "+ 약 추가하기",
                 onClick = onOpenQuickAdd,
                 testTag = YakTestTags.MY_BAGS_EMPTY_QUICK_ADD_BTN,
             )

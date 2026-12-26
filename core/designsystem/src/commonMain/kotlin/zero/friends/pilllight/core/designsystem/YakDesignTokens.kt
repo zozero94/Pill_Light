@@ -254,9 +254,6 @@ object YakTestTags {
     const val SEARCH_INPUT = "search_input"
     const val SEARCH_RESULT_ADD_PREFIX = "search_result_add_"
     const val SEARCH_CLOSE_BTN = "search_close_btn"
-    const val SEARCH_FILTER_ALL = "search_filter_all"
-    const val SEARCH_FILTER_MEDICINE = "search_filter_medicine"
-    const val SEARCH_FILTER_SUPPLEMENT = "search_filter_supplement"
 
     const val PILL_THUMBNAIL_ZOOM_BTN = "pill_thumbnail_zoom_btn"
     const val PILL_ZOOM_DIALOG = "pill_zoom_dialog"

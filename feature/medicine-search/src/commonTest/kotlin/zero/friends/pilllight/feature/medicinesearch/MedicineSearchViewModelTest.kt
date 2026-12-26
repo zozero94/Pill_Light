@@ -154,7 +154,7 @@ class MedicineSearchViewModelTest {
     }
 
     @Test
-    fun filterChipsSeparateMedicineAndSupplementResults() = runTest(dispatcher) {
+    fun twoCharQueryReturnsMixedMedicineAndSupplementResults() = runTest(dispatcher) {
         val mixed = listOf(
             DrugSummary(ItemSeq("202100001"), "비타펜정 500mg", IngredientCode("MFDS_202100001"), "아세트아미노펜", "", "해열진통제"),
             DrugSummary(ItemSeq("HTFS_100"), "고려은단 비타민C", IngredientCode("HTFS_100"), "고려은단", "영양제", "항산화"),
@@ -167,18 +167,12 @@ class MedicineSearchViewModelTest {
         )
         advanceUntilIdle()
 
-        assertTrue(vm.state.value.filteredResults.isEmpty())
+        assertTrue(vm.state.value.results.isEmpty())
 
         vm.onIntent(MedicineSearchIntent.QueryChanged("비타"))
         advanceUntilIdle()
 
-        assertEquals(3, vm.state.value.filteredResults.size)
-
-        vm.onIntent(MedicineSearchIntent.SelectFilter(MedicineSearchFilter.MEDICINE))
-        assertEquals(listOf(ItemSeq("202100001")), vm.state.value.filteredResults.map { it.itemSeq })
-
-        vm.onIntent(MedicineSearchIntent.SelectFilter(MedicineSearchFilter.SUPPLEMENT))
-        assertEquals(listOf(ItemSeq("v1"), ItemSeq("HTFS_100")), vm.state.value.filteredResults.map { it.itemSeq })
+        assertEquals(listOf(ItemSeq("v1"), ItemSeq("202100001"), ItemSeq("HTFS_100")), vm.state.value.results.map { it.itemSeq })
     }
 
     @Test
@@ -286,15 +280,12 @@ class MedicineSearchViewModelTest {
         vm.onIntent(MedicineSearchIntent.QueryChanged("타이레놀"))
         advanceUntilIdle()
         assertEquals(listOf(tylenol.itemSeq), vm.state.value.results.map { it.itemSeq })
-        vm.onIntent(MedicineSearchIntent.SelectFilter(MedicineSearchFilter.MEDICINE))
-        assertEquals(MedicineSearchFilter.MEDICINE, vm.state.value.filter)
-        // Same sessionId preserves query, results, and filter (configuration change safety)
+        // Same sessionId preserves query and results (configuration change safety)
         vm.onIntent(MedicineSearchIntent.ResetSession(sessionId = 0, purpose = SearchPurpose.AddMedication()))
         assertEquals("타이레놀", vm.state.value.query)
         assertEquals(listOf(tylenol.itemSeq), vm.state.value.results.map { it.itemSeq })
-        assertEquals(MedicineSearchFilter.MEDICINE, vm.state.value.filter)
 
-        // New sessionId resets query, results, filter and switches purpose
+        // New sessionId resets query and results and switches purpose
         vm.onIntent(
             MedicineSearchIntent.ResetSession(
                 sessionId = 2,
@@ -306,7 +297,6 @@ class MedicineSearchViewModelTest {
         )
         assertEquals("", vm.state.value.query)
         assertTrue(vm.state.value.results.isEmpty())
-        assertEquals(MedicineSearchFilter.ALL, vm.state.value.filter)
         assertEquals(2, vm.state.value.sessionId)
 
         vm.onIntent(MedicineSearchIntent.AddDrug(tylenol))

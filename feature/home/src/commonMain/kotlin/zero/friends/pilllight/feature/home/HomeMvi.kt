@@ -688,7 +688,7 @@ fun HomeScreen(
                             showCameraIcon = true,
                         ),
                         secondaryAction = YakEmptyCardAction(
-                            label = "+ 상비약·영양제 초성으로 추가",
+                            label = "+ 약 추가하기",
                             onClick = { onIntent(HomeIntent.OpenQuickAdd) },
                             testTag = YakTestTags.HOME_ADD_SUPPLEMENT_BTN,
                         ),

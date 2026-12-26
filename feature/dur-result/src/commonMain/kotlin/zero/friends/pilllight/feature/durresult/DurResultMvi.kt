@@ -14,6 +14,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -60,6 +61,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -942,21 +944,33 @@ private fun DurResultTopHeader(
         YakTrafficLightEmblem()
 
         if (showQuickAdd) {
+            val plusColor = YakColors.TextPrimary
             Box(
                 modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(999.dp))
+                    .size(48.dp)
+                    .clip(CircleShape)
                     .clickable(role = Role.Button) { onQuickAddClick() }
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .semantics { contentDescription = "약 추가" }
                     .testTag(YakTestTags.DUR_QUICK_ADD_BTN),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = "+ 상비약 추가",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = YakColors.OnSafeGreenTint,
-                )
+                Canvas(modifier = Modifier.size(16.dp)) {
+                    val stroke = 2.dp.toPx()
+                    drawLine(
+                        color = plusColor,
+                        start = Offset(size.width / 2f, 0f),
+                        end = Offset(size.width / 2f, size.height),
+                        strokeWidth = stroke,
+                        cap = StrokeCap.Round,
+                    )
+                    drawLine(
+                        color = plusColor,
+                        start = Offset(0f, size.height / 2f),
+                        end = Offset(size.width, size.height / 2f),
+                        strokeWidth = stroke,
+                        cap = StrokeCap.Round,
+                    )
+                }
             }
         }
     }
