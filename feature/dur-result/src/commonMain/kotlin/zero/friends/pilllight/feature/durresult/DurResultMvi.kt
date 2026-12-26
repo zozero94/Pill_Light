@@ -180,6 +180,8 @@ sealed interface DurResultIntent : UiIntent {
     data class SelectFirstDoseSlot(val slot: FirstDoseSlot) : DurResultIntent
     data object DismissTooltip : DurResultIntent
     data class RemoveRecognizedDrug(val itemSeq: String) : DurResultIntent
+    data class RequestReplaceDrug(val drug: DrugSummary) : DurResultIntent
+    data class ReplaceRecognizedDrug(val oldItemSeq: String, val replacement: DrugSummary) : DurResultIntent
     data object RetryCapture : DurResultIntent
     data object DismissWithoutAlarms : DurResultIntent
     data object OpenQuickAdd : DurResultIntent
@@ -191,6 +193,7 @@ sealed interface DurResultEffect : UiEffect {
     data object NavigateBackToCamera : DurResultEffect
     data object Dismissed : DurResultEffect
     data object NavigateToQuickAdd : DurResultEffect
+    data class OpenReplaceDrugSearch(val targetDrug: DrugSummary) : DurResultEffect
     data class ScanFailed(val errorCode: String, val isSystemFailure: Boolean) : DurResultEffect
     data class WrongDrugRemoved(
         val remainingCount: Int,
@@ -226,6 +229,8 @@ class DurResultViewModel(
             }
 
             is DurResultIntent.RemoveRecognizedDrug -> removeRecognizedDrug(intent.itemSeq)
+            is DurResultIntent.RequestReplaceDrug -> sendEffect(DurResultEffect.OpenReplaceDrugSearch(intent.drug))
+            is DurResultIntent.ReplaceRecognizedDrug -> replaceRecognizedDrug(intent.oldItemSeq, intent.replacement)
 
             DurResultIntent.RetryCapture -> {
                 hasStartedAnalysis = false
@@ -302,6 +307,35 @@ class DurResultViewModel(
                         isSystemFailure = isSystemFailure,
                     ),
                 )
+            }
+        }
+    }
+
+    private fun replaceRecognizedDrug(oldItemSeq: String, replacement: DrugSummary) {
+        val prescription = currentState.prescription ?: return
+        if (prescription.drugs.none { it.itemSeq == oldItemSeq }) return
+        val seen = HashSet<String>()
+        val replaced = buildList {
+            for (drug in prescription.drugs) {
+                val next = if (drug.itemSeq == oldItemSeq) replacement else drug
+                if (seen.add(next.itemSeq)) add(next)
+            }
+        }
+        reevaluateJob?.cancel()
+        updateState {
+            copy(
+                prescription = prescription.copy(drugs = replaced),
+                isTooltipVisible = false,
+            )
+        }
+        reevaluateJob = viewModelScope.launch {
+            val existing = medicationRepository.getActiveMedications()
+                .filter { !it.isCompleted }
+                .map { it.drug }
+            val latestDrugs = currentState.prescription?.drugs ?: return@launch
+            val updatedDur = evaluateDurSignalUseCase(latestDrugs, existing)
+            updateState {
+                copy(durResult = updatedDur)
             }
         }
     }
@@ -624,6 +658,9 @@ fun DurResultScreen(
                                 drugs.forEach { drug ->
                                     ScannedDrugCard(
                                         drug = drug,
+                                        onEditClick = {
+                                            onIntent(DurResultIntent.RequestReplaceDrug(drug))
+                                        },
                                         onRemoveClick = {
                                             onIntent(DurResultIntent.RemoveRecognizedDrug(drug.itemSeq))
                                         },
@@ -1462,6 +1499,7 @@ private fun TooltipDownArrow(color: Color) {
 @Composable
 private fun ScannedDrugCard(
     drug: DrugSummary,
+    onEditClick: () -> Unit,
     onRemoveClick: () -> Unit,
 ) {
     val isUnverified = !drug.isMfdsVerified
@@ -1568,24 +1606,70 @@ private fun ScannedDrugCard(
                 }
             }
         }
-        Box(
-            modifier = Modifier
-                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(YakColors.CardInnerRowBg)
-                .clickable(role = Role.Button) { onRemoveClick() }
-                .semantics { contentDescription = "${drug.name} 목록에서 제외" }
-                .padding(horizontal = 12.dp, vertical = 10.dp)
-                .testTag("${YakTestTags.DUR_REMOVE_DRUG_BTN_PREFIX}${drug.itemSeq}"),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = "제외",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = YakColors.TextSecondary,
-                maxLines = 1,
-            )
+        if (isUnverified) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalAlignment = Alignment.End,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(YakColors.SafeGreenTint)
+                        .clickable(role = Role.Button) { onEditClick() }
+                        .semantics { contentDescription = "${drug.name} 검색해서 수정" }
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .testTag("${YakTestTags.DUR_EDIT_DRUG_BTN_PREFIX}${drug.itemSeq}"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "수정",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = YakColors.OnSafeGreenTint,
+                        maxLines = 1,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(YakColors.CardInnerRowBg)
+                        .clickable(role = Role.Button) { onRemoveClick() }
+                        .semantics { contentDescription = "${drug.name} 목록에서 제외" }
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .testTag("${YakTestTags.DUR_REMOVE_DRUG_BTN_PREFIX}${drug.itemSeq}"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "제외",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = YakColors.TextSecondary,
+                        maxLines = 1,
+                    )
+                }
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(YakColors.CardInnerRowBg)
+                    .clickable(role = Role.Button) { onRemoveClick() }
+                    .semantics { contentDescription = "${drug.name} 목록에서 제외" }
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .testTag("${YakTestTags.DUR_REMOVE_DRUG_BTN_PREFIX}${drug.itemSeq}"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "제외",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = YakColors.TextSecondary,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }

@@ -70,6 +70,7 @@ data class MedicineSearchUiState(
     val isSearching: Boolean = false,
     val filter: MedicineSearchFilter = MedicineSearchFilter.ALL,
     val addingItemSeq: String? = null,
+    val isReplaceMode: Boolean = false,
 ) : UiState {
     val filteredResults: List<DrugSummary>
         get() = when (filter) {
@@ -85,6 +86,7 @@ data class MedicineSearchUiState(
 
 sealed interface MedicineSearchIntent : UiIntent {
     data class SetTargetFolder(val folderId: String?) : MedicineSearchIntent
+    data class SetReplaceMode(val enabled: Boolean, val initialQuery: String = "") : MedicineSearchIntent
     data class QueryChanged(val query: String) : MedicineSearchIntent
     data class SelectFilter(val filter: MedicineSearchFilter) : MedicineSearchIntent
     data class SelectAlarmMode(val enabled: Boolean) : MedicineSearchIntent
@@ -94,6 +96,7 @@ sealed interface MedicineSearchIntent : UiIntent {
 
 sealed interface MedicineSearchEffect : UiEffect {
     data class DrugAdded(val drugName: String) : MedicineSearchEffect
+    data class DrugSelectedForReplace(val drug: DrugSummary) : MedicineSearchEffect
     data object Dismiss : MedicineSearchEffect
 }
 
@@ -115,6 +118,13 @@ class MedicineSearchViewModel(
         when (intent) {
             is MedicineSearchIntent.SetTargetFolder -> {
                 updateState { copy(targetFolderId = intent.folderId) }
+            }
+
+            is MedicineSearchIntent.SetReplaceMode -> {
+                updateState { copy(isReplaceMode = intent.enabled) }
+                if (intent.initialQuery.isNotBlank()) {
+                    onIntent(MedicineSearchIntent.QueryChanged(intent.initialQuery))
+                }
             }
 
             is MedicineSearchIntent.QueryChanged -> {
@@ -152,6 +162,10 @@ class MedicineSearchViewModel(
                             throw ce
                         } catch (_: Throwable) {
                             originalDrug
+                        }
+                        if (currentState.isReplaceMode) {
+                            sendEffect(MedicineSearchEffect.DrugSelectedForReplace(resolvedDrug))
+                            return@launch
                         }
                         val seq = ++processAddSeq
                         val suffix = Random.nextInt(1000, 10000)
@@ -246,7 +260,7 @@ fun MedicineSearchScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "집에서 드시는 상비약·영양제 추가",
+                text = if (state.isReplaceMode) "약 이름 찾아 바꾸기" else "집에서 드시는 상비약·영양제 추가",
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold,
                 color = YakColors.TextPrimary,
@@ -259,6 +273,7 @@ fun MedicineSearchScreen(
             )
         }
 
+        if (!state.isReplaceMode) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -326,6 +341,7 @@ fun MedicineSearchScreen(
                     color = if (!state.alarmEnabled) YakColors.OnSafeGreenTint else YakColors.TextSecondary,
                 )
             }
+        }
         }
 
         OutlinedTextField(
@@ -467,7 +483,12 @@ fun MedicineSearchScreen(
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = if (isAddingThis) "추가 중..." else "+ 추가",
+                                text = when {
+                                    state.isReplaceMode && isAddingThis -> "선택 중..."
+                                    state.isReplaceMode -> "선택"
+                                    isAddingThis -> "추가 중..."
+                                    else -> "+ 추가"
+                                },
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = YakColors.OnSafeGreenTint,

@@ -212,4 +212,37 @@ class MedicineSearchViewModelTest {
         assertEquals("https://example.com/tylenol.png", saved.drug.pillImageUrl)
         assertEquals(null, vm.state.value.addingItemSeq)
     }
+
+    @Test
+    fun replaceModeEmitsSelectedDrugWithoutSavingToRepository() = runTest(dispatcher) {
+        val medRepo = FakeMedicationRepository()
+        val enrichedDrug = DrugSummary(
+            itemSeq = "200704314",
+            name = "펠루비정(펠루비프로펜)",
+            ingredientCode = "D000999",
+            ingredientName = "펠루비프로펜",
+            efficacyGroup = "소염진통제",
+            oneLineEfficacy = "소염·진통",
+        )
+        val catalog = object : DrugCatalogRepository {
+            override suspend fun getAllDrugs(): List<DrugSummary> = emptyList()
+            override suspend fun getContraindicationPairs(): Set<Pair<String, String>> = emptySet()
+            override suspend fun enrichDrugForRegistration(drug: DrugSummary): DrugSummary = enrichedDrug
+        }
+        val vm = MedicineSearchViewModel(
+            searchDrugsUseCase = SearchDrugsByChoseongUseCase(catalog),
+            medicationRepository = medRepo,
+            clockProvider = FakeClockProvider(),
+            drugCatalogRepository = catalog,
+        )
+        advanceUntilIdle()
+
+        vm.onIntent(MedicineSearchIntent.SetReplaceMode(enabled = true))
+        val stub = DrugSummary("200704314", "펠루비정", "MFDS_200704314", "펠루비정", "", "소염제")
+        vm.onIntent(MedicineSearchIntent.AddDrug(stub))
+        advanceUntilIdle()
+
+        assertTrue(medRepo.getActiveMedications().isEmpty())
+        assertEquals(MedicineSearchEffect.DrugSelectedForReplace(enrichedDrug), vm.effect.first())
+    }
 }

@@ -367,4 +367,34 @@ class DurResultViewModelTest {
         assertTrue(verified.isNonPillDosageForm)
         assertTrue(syrup.isNonPillDosageForm)
     }
+
+    @Test
+    fun replaceRecognizedDrugSwapsUnverifiedDrugAndReevaluatesDur() = runTest(dispatcher) {
+        val unverified = DrugSummary("ocr_keltu", "켈투비정", "OCR_keltu", "켈투비정", "", "처방약")
+        val existing = DrugSummary("202100007", "아스피린프로텍트정", "INGR_ASPI", "아스피린", "항혈전", "혈전 예방")
+        val replacement = DrugSummary("200704314", "펠루비정(펠루비프로펜)", "INGR_PELU", "펠루비프로펜", "소염진통", "소염 완화")
+        val medRepo = FakeMedicationRepository(
+            initial = listOf(ActiveMedication("ex-1", existing, 10, 10, 1, 1000L)),
+        )
+        val catalog = FakeDrugCatalogRepository(
+            contraindications = setOf("INGR_PELU" to "INGR_ASPI"),
+        )
+        val vm = DurResultViewModel(
+            bagScannerRepository = FakeBagScannerRepository(ScannedPrescription(listOf(unverified), dailyCount = 3, totalDays = 3)),
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(catalog),
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(),
+        )
+
+        vm.onIntent(DurResultIntent.StartAnalysis)
+        advanceUntilIdle()
+        assertEquals(DurSignal.SAFE, vm.state.value.durResult.overallSignal)
+
+        vm.onIntent(DurResultIntent.ReplaceRecognizedDrug("ocr_keltu", replacement))
+        advanceUntilIdle()
+
+        assertEquals(listOf("200704314"), vm.state.value.prescription!!.drugs.map { it.itemSeq })
+        assertEquals(DurSignal.DANGER, vm.state.value.durResult.overallSignal)
+    }
 }

@@ -102,6 +102,8 @@ fun PillLightApp(
     var showQuickAddModal by rememberSaveable { mutableStateOf(false) }
     var quickAddSessionId by rememberSaveable { mutableIntStateOf(0) }
     var quickAddTargetFolderId by rememberSaveable { mutableStateOf<String?>(null) }
+    var replaceTargetItemSeq by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingDurReplacement by remember { mutableStateOf<Pair<String, zero.friends.pilllight.core.model.DrugSummary>?>(null) }
     var awaitingCameraPermissionFromCamera by rememberSaveable { mutableStateOf(false) }
     var cameraPermissionDeniedInCamera by rememberSaveable { mutableStateOf(false) }
 
@@ -547,6 +549,14 @@ fun PillLightApp(
                                     AnalyticsRegistry.current().logEvent("dur_quick_add_tapped")
                                 }
 
+                                is DurResultEffect.OpenReplaceDrugSearch -> {
+                                    AnalyticsRegistry.current().logEvent("dur_unverified_edit_tapped")
+                                    quickAddTargetFolderId = null
+                                    replaceTargetItemSeq = eff.targetDrug.itemSeq
+                                    quickAddSessionId += 1
+                                    showQuickAddModal = true
+                                }
+
                                 is DurResultEffect.ScanFailed -> {
                                     val tracker = AnalyticsRegistry.current()
                                     tracker.setCustomKey("scan_stage", "failed")
@@ -578,6 +588,17 @@ fun PillLightApp(
                         }
                     }
 
+                    LaunchedEffect(durVm, pendingDurReplacement) {
+                        val pending = pendingDurReplacement ?: return@LaunchedEffect
+                        durVm.onIntent(
+                            DurResultIntent.ReplaceRecognizedDrug(
+                                oldItemSeq = pending.first,
+                                replacement = pending.second,
+                            ),
+                        )
+                        pendingDurReplacement = null
+                    }
+
                     DurResultScreen(
                         state = durState,
                         onIntent = { intent ->
@@ -599,11 +620,13 @@ fun PillLightApp(
                 appComponent.medicineSearchViewModelFactory()
             }
             val searchState by searchVm.state.collectAsState()
-            LaunchedEffect(searchVm, quickAddTargetFolderId) {
+            LaunchedEffect(searchVm, quickAddTargetFolderId, replaceTargetItemSeq) {
                 searchVm.onIntent(MedicineSearchIntent.SetTargetFolder(quickAddTargetFolderId))
+                searchVm.onIntent(MedicineSearchIntent.SetReplaceMode(enabled = replaceTargetItemSeq != null))
             }
             backHandler(true) {
                 quickAddTargetFolderId = null
+                replaceTargetItemSeq = null
                 showQuickAddModal = false
             }
             LaunchedEffect(searchVm) {
@@ -612,11 +635,24 @@ fun PillLightApp(
                         is MedicineSearchEffect.DrugAdded -> {
                             AnalyticsRegistry.current().logEvent("quick_add_drug_saved")
                             quickAddTargetFolderId = null
+                            replaceTargetItemSeq = null
+                            showQuickAddModal = false
+                        }
+
+                        is MedicineSearchEffect.DrugSelectedForReplace -> {
+                            val targetSeq = replaceTargetItemSeq
+                            if (targetSeq != null) {
+                                AnalyticsRegistry.current().logEvent("dur_unverified_drug_replaced")
+                                pendingDurReplacement = targetSeq to eff.drug
+                            }
+                            quickAddTargetFolderId = null
+                            replaceTargetItemSeq = null
                             showQuickAddModal = false
                         }
 
                         MedicineSearchEffect.Dismiss -> {
                             quickAddTargetFolderId = null
+                            replaceTargetItemSeq = null
                             showQuickAddModal = false
                         }
                     }
