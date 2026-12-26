@@ -841,8 +841,8 @@ class EdgeBagScannerRepository(
 
         return ScannedPrescription(
             drugs = parsed.drugs,
-            dailyCount = parsed.dailyCount.coerceIn(1, 4),
-            totalDays = parsed.totalDays.coerceIn(1, 90),
+            dailyCount = parsed.dailyCount.coerceIn(1, zero.friends.pilllight.core.model.CustomScheduleSpec.MAX_DAILY_COUNT),
+            totalDays = parsed.totalDays.coerceIn(1, zero.friends.pilllight.core.model.CustomScheduleSpec.MAX_TOTAL_DAYS),
             mealRelation = parsed.mealRelation.ifBlank { "식후 30분" },
             diagnostics = diagnostics,
         )

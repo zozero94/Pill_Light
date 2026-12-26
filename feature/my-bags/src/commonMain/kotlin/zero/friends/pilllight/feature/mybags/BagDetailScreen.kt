@@ -454,30 +454,25 @@ fun BagDetailScreen(
             }
 
             BagDetailSheetState.EditSchedule -> {
-                val defaultDaily = state.dailyCount.coerceIn(1, 3)
-                val defaultInitialTimes = when (defaultDaily) {
+                val defaultDaily = state.dailyCount.coerceIn(1, CustomScheduleSpec.MAX_DAILY_COUNT)
+                val fallbackTimes = when (defaultDaily) {
                     1 -> listOf(8 * 60)
                     2 -> listOf(8 * 60, 18 * 60 + 30)
-                    else -> listOf(8 * 60, 12 * 60 + 30, 18 * 60 + 30)
+                    3 -> listOf(8 * 60, 12 * 60 + 30, 18 * 60 + 30)
+                    4 -> listOf(8 * 60, 12 * 60 + 30, 17 * 60 + 30, 22 * 60)
+                    5 -> listOf(7 * 60, 11 * 60, 15 * 60, 19 * 60, 23 * 60)
+                    else -> listOf(7 * 60, 10 * 60, 13 * 60, 16 * 60, 19 * 60, 22 * 60)
                 }
-                val initialTimes = state.customDailyTimesMinuteOfDay.ifEmpty { defaultInitialTimes }
-                val initialDays = (state.totalDoses / defaultDaily).coerceIn(1, 90)
+                val initialSpec = state.savedScheduleSpec ?: CustomScheduleSpec(
+                    startDayOffset = state.startDayOffset,
+                    dailyTimesMinuteOfDay = state.customDailyTimesMinuteOfDay.ifEmpty { fallbackTimes },
+                    totalDays = (state.totalDoses / defaultDaily)
+                        .coerceIn(1, CustomScheduleSpec.MAX_TOTAL_DAYS),
+                )
                 YakCustomScheduleScreen(
                     todayEpochDay = state.todayEpochDay,
-                    initialStartDayOffset = state.startDayOffset,
-                    initialDailyTimesMinuteOfDay = initialTimes,
-                    initialTotalDays = initialDays,
-                    onApply = { startOffset, times, days ->
-                        onIntent(
-                            BagDetailIntent.ApplySchedule(
-                                CustomScheduleSpec(
-                                    startDayOffset = startOffset,
-                                    dailyTimesMinuteOfDay = times,
-                                    totalDays = days,
-                                ),
-                            ),
-                        )
-                    },
+                    initialSpec = initialSpec,
+                    onApply = { spec -> onIntent(BagDetailIntent.ApplySchedule(spec)) },
                     onBack = { onIntent(BagDetailIntent.DismissSheet) },
                 )
             }

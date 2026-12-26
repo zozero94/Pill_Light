@@ -221,13 +221,53 @@ data class FirstDoseRecommendation(
 )
 
 @Serializable
+sealed interface DoseRecurrence {
+    @Serializable
+    data object Daily : DoseRecurrence
+
+    /** Sunday = 0 .. Saturday = 6 */
+    @Serializable
+    data class Weekly(val weekdays: Set<Int>) : DoseRecurrence
+
+    /** Every [intervalDays] days starting from start date (2..30). */
+    @Serializable
+    data class IntervalDays(val intervalDays: Int) : DoseRecurrence
+}
+
+@Serializable
 data class CustomScheduleSpec(
     val startDayOffset: Int = 0,
     val dailyTimesMinuteOfDay: List<Int> = listOf(8 * 60, 12 * 60 + 30, 18 * 60 + 30),
     val totalDays: Int = 3,
+    val recurrence: DoseRecurrence = DoseRecurrence.Daily,
 ) {
-    val dailyCount: Int get() = dailyTimesMinuteOfDay.size.coerceIn(1, 3)
-    val totalDoses: Int get() = (dailyCount * totalDays.coerceIn(1, 90)).coerceAtLeast(1)
+    val dailyCount: Int get() = dailyTimesMinuteOfDay.size.coerceIn(1, MAX_DAILY_COUNT)
+    val totalDoses: Int
+        get() {
+            val safeDays = totalDays.coerceIn(1, MAX_TOTAL_DAYS)
+            val activeDays = when (val r = recurrence) {
+                DoseRecurrence.Daily -> safeDays
+                is DoseRecurrence.IntervalDays -> {
+                    val step = r.intervalDays.coerceIn(MIN_INTERVAL_DAYS, MAX_INTERVAL_DAYS)
+                    ((safeDays - 1) / step) + 1
+                }
+                is DoseRecurrence.Weekly -> {
+                    val daysPerWeek = r.weekdays.count { it in 0..6 }.coerceIn(1, 7)
+                    val fullWeeks = safeDays / 7
+                    val rem = safeDays % 7
+                    (fullWeeks * daysPerWeek + minOf(rem, daysPerWeek)).coerceAtLeast(1)
+                }
+            }
+            return (dailyCount * activeDays).coerceAtLeast(1)
+        }
+
+    companion object {
+        const val MAX_DAILY_COUNT = 6
+        const val MAX_TOTAL_DAYS = 365
+        const val MAX_START_DAY_OFFSET = 60
+        const val MIN_INTERVAL_DAYS = 2
+        const val MAX_INTERVAL_DAYS = 30
+    }
 }
 
 @Serializable

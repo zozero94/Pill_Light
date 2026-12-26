@@ -110,7 +110,27 @@ class BagDetailViewModelTest {
         assertEquals(4, vm.state.value.totalDoses)
         assertEquals(listOf(9 * 60, 21 * 60), vm.state.value.customDailyTimesMinuteOfDay)
         assertEquals(1, vm.state.value.startDayOffset)
-        assertEquals("하루 2번 (오전 9:00 · 오후 9:00)", vm.state.value.alarmTimesSummary)
+        assertEquals("매일 2번 (오전 9:00 · 오후 9:00)", vm.state.value.alarmTimesSummary)
+
+        // Weekly once-a-week schedule (28 days = 4 Thursdays starting day 0 -> day 0 09:00 is >= now 09:00)
+        vm.onIntent(
+            BagDetailIntent.ApplySchedule(
+                CustomScheduleSpec(
+                    startDayOffset = 0,
+                    dailyTimesMinuteOfDay = listOf(9 * 60),
+                    totalDays = 28,
+                    recurrence = zero.friends.pilllight.core.model.DoseRecurrence.Weekly(setOf(4)),
+                ),
+            ),
+        )
+        advanceUntilIdle()
+        assertEquals(1, vm.state.value.dailyCount)
+        assertEquals(4, vm.state.value.totalDoses)
+        assertEquals("매주 목요일 (오전 9:00)", vm.state.value.alarmTimesSummary)
+        assertEquals(
+            zero.friends.pilllight.core.model.DoseRecurrence.Weekly(setOf(4)),
+            vm.state.value.savedScheduleSpec?.recurrence,
+        )
     }
 
     @Test

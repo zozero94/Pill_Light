@@ -36,6 +36,7 @@ data class BagDetailUiState(
     val alarmTimesSummary: String = "",
     val customDailyTimesMinuteOfDay: List<Int> = emptyList(),
     val startDayOffset: Int = 0,
+    val savedScheduleSpec: CustomScheduleSpec? = null,
     val todayEpochDay: Long = 0L,
     val lastTakenLabel: String? = null,
     val primaryPrescriptionId: PrescriptionId = PrescriptionId(""),

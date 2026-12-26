@@ -166,9 +166,10 @@ class BagDetailViewModel(
                 syncUpcomingAlarms(nowMin)
                 updateState { copy(feedbackBanner = "알람을 끄고 필요시 복용으로 바꿨어요") }
             } else {
-                val safeDaily = currentState.dailyCount.coerceIn(1, 3)
-                val defaultTimes = defaultTimesForDaily(safeDaily)
-                val totalDays = (currentState.totalDoses / safeDaily).coerceIn(1, 90)
+                val safeDaily = currentState.dailyCount.coerceIn(1, CustomScheduleSpec.MAX_DAILY_COUNT)
+                val defaultTimes = DoseScheduleCalculator.defaultTimesForDailyCount(safeDaily)
+                val totalDays = (currentState.totalDoses / safeDaily)
+                    .coerceIn(1, CustomScheduleSpec.MAX_TOTAL_DAYS)
                 val plan = DoseScheduleCalculator.buildCustomAlarmPlan(
                     spec = CustomScheduleSpec(
                         startDayOffset = 0,
@@ -248,7 +249,6 @@ class BagDetailViewModel(
         val mealRelation = scheduledMed?.mealRelation?.ifBlank { "식후 30분" } ?: first.mealRelation
         val nowMin = clockProvider.nowEpochMinutes()
         val localHm = clockProvider.currentHourMinute()
-        val localOffset = DoseScheduleCalculator.computeLocalUtcOffsetMinutes(nowMin, localHm)
         val todayEpochDay = DoseScheduleCalculator.todayLocalEpochDay(nowMin, localHm)
 
         val pendingAlarms = if (alarmEnabled) {
@@ -256,29 +256,30 @@ class BagDetailViewModel(
         } else {
             emptyList()
         }
-        val customTimes = if (alarmEnabled && pendingAlarms.isNotEmpty()) {
-            pendingAlarms
-                .map { epochMin ->
-                    val localEpoch = (epochMin + localOffset).value
-                    (((localEpoch % 1440L) + 1440L) % 1440L).toInt()
-                }
-                .distinct()
-                .sorted()
-                .take(dailyCount.coerceIn(1, 3))
+        val inferredSpec = if (alarmEnabled) {
+            DoseScheduleCalculator.inferSpecFromPendingAlarms(
+                pendingAlarms = pendingAlarms,
+                fallbackDailyCount = dailyCount,
+                fallbackTotalDoses = totalDoses,
+                now = nowMin,
+                localHourMinute = localHm,
+            )
+        } else {
+            null
+        }
+        val customTimes = if (alarmEnabled && pendingAlarms.isNotEmpty() && inferredSpec != null) {
+            inferredSpec.dailyTimesMinuteOfDay
         } else {
             emptyList()
         }
-        val startDayOffset = if (alarmEnabled && pendingAlarms.isNotEmpty()) {
-            val firstLocalDay = (pendingAlarms.first() + localOffset).value.floorDiv(1440L)
-            (firstLocalDay - todayEpochDay).toInt().coerceIn(0, 60)
-        } else {
-            0
-        }
-        val displayTimes = customTimes.ifEmpty { defaultTimesForDaily(dailyCount) }
-        val timesSummary = if (alarmEnabled) {
+        val startDayOffset = inferredSpec?.startDayOffset ?: 0
+        val displayTimes = inferredSpec?.dailyTimesMinuteOfDay
+            ?: DoseScheduleCalculator.defaultTimesForDailyCount(dailyCount)
+        val timesSummary = if (alarmEnabled && inferredSpec != null) {
+            val recurrenceLabel = DoseScheduleCalculator.formatRecurrenceSummary(inferredSpec)
             val timesText = displayTimes
                 .joinToString(" · ") { DoseScheduleCalculator.formatMinuteOfDayKorean(it) }
-            "하루 ${dailyCount}번 ($timesText)"
+            "$recurrenceLabel ($timesText)"
         } else {
             ""
         }
@@ -325,18 +326,13 @@ class BagDetailViewModel(
                 alarmTimesSummary = timesSummary,
                 customDailyTimesMinuteOfDay = customTimes,
                 startDayOffset = startDayOffset,
+                savedScheduleSpec = inferredSpec,
                 todayEpochDay = todayEpochDay,
                 lastTakenLabel = lastTakenLabel,
                 primaryPrescriptionId = first.effectivePrescriptionId,
                 isLoaded = true,
             )
         }
-    }
-
-    private fun defaultTimesForDaily(dailyCount: Int): List<Int> = when (dailyCount.coerceIn(1, 3)) {
-        1 -> listOf(8 * 60)
-        2 -> listOf(8 * 60, 18 * 60 + 30)
-        else -> listOf(8 * 60, 12 * 60 + 30, 18 * 60 + 30)
     }
 
     private companion object {

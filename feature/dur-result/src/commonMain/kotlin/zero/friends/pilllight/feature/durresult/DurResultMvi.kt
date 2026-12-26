@@ -991,32 +991,17 @@ fun DurResultScreen(
         if (state.sheetState is DurSheetState.CustomSchedule) {
             val rx = state.prescription
             val existingCustom = (state.scheduleSelection as? DurScheduleSelection.Custom)?.spec
-            val defaultDaily = (rx?.dailyCount ?: 3).coerceIn(1, 3)
-            val defaultTimes = when (defaultDaily) {
-                1 -> listOf(8 * 60)
-                2 -> listOf(8 * 60, 18 * 60 + 30)
-                else -> listOf(8 * 60, 12 * 60 + 30, 18 * 60 + 30)
-            }
-            val initialTimes = existingCustom?.dailyTimesMinuteOfDay ?: defaultTimes
-            val initialDays = existingCustom?.totalDays ?: (rx?.totalDays ?: 3).coerceIn(1, 90)
-            val initialStartOffset = existingCustom?.startDayOffset ?: 0
+            val defaultDaily = (rx?.dailyCount ?: 3).coerceIn(1, CustomScheduleSpec.MAX_DAILY_COUNT)
+            val initialSpec = existingCustom ?: CustomScheduleSpec(
+                startDayOffset = 0,
+                dailyTimesMinuteOfDay = DoseScheduleCalculator.defaultTimesForDailyCount(defaultDaily),
+                totalDays = (rx?.totalDays ?: 3).coerceIn(1, CustomScheduleSpec.MAX_TOTAL_DAYS),
+            )
 
             YakCustomScheduleScreen(
                 todayEpochDay = state.todayEpochDay,
-                initialStartDayOffset = initialStartOffset,
-                initialDailyTimesMinuteOfDay = initialTimes,
-                initialTotalDays = initialDays,
-                onApply = { startOffset, times, days ->
-                    onIntent(
-                        DurResultIntent.ApplyCustomSchedule(
-                            CustomScheduleSpec(
-                                startDayOffset = startOffset,
-                                dailyTimesMinuteOfDay = times,
-                                totalDays = days,
-                            ),
-                        ),
-                    )
-                },
+                initialSpec = initialSpec,
+                onApply = { spec -> onIntent(DurResultIntent.ApplyCustomSchedule(spec)) },
                 onBack = { onIntent(DurResultIntent.DismissCustomScheduleSheet) },
             )
         }
@@ -1629,13 +1614,14 @@ private fun FirstDoseSelectionCard(
         }
 
         if (customSelection != null) {
-            val timesText = customSelection.spec.dailyTimesMinuteOfDay
+            val spec = customSelection.spec
+            val recurrenceText = DoseScheduleCalculator.formatRecurrenceSummary(spec)
+            val timesText = spec.dailyTimesMinuteOfDay
                 .joinToString(" · ") { DoseScheduleCalculator.formatMinuteOfDayKorean(it) }
-            val startLabel = when (customSelection.spec.startDayOffset) {
+            val startLabel = when (spec.startDayOffset) {
                 0 -> "오늘"
                 1 -> "내일"
-                2 -> "모레"
-                else -> "${customSelection.spec.startDayOffset}일 뒤"
+                else -> "${spec.startDayOffset}일 뒤"
             }
             Box(
                 modifier = Modifier
@@ -1649,7 +1635,7 @@ private fun FirstDoseSelectionCard(
                     .padding(horizontal = 12.dp, vertical = 10.dp),
             ) {
                 Text(
-                    text = "$startLabel 시작 · 하루 ${customSelection.spec.dailyCount}번 ($timesText) · ${customSelection.spec.totalDays}일",
+                    text = "$startLabel 시작 · $recurrenceText ($timesText) · ${spec.totalDays}일",
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.Bold,
                     color = YakColors.OnSafeGreenTint,
@@ -1843,7 +1829,8 @@ private fun DurBottomActionBar(
         val actionsEnabled = !state.isRegisteringAlarms
         when {
             !state.hasConflicts -> {
-                val totalDays = state.prescription?.totalDays
+                val customSpec = (state.scheduleSelection as? DurScheduleSelection.Custom)?.spec
+                val totalDays = customSpec?.totalDays ?: state.prescription?.totalDays
                 val ctaLabel = when {
                     state.isRegisteringAlarms -> "알람 저장 중..."
                     totalDays != null && totalDays > 0 -> "이대로 ${totalDays}일치 알람 한 번에 켜기"

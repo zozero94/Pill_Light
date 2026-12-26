@@ -238,4 +238,57 @@ class DoseScheduleCalculatorTest {
         val now = EpochMinute(utcDayStart + 15 * 60L + 30L)
         assertEquals(20_814L, DoseScheduleCalculator.todayLocalEpochDay(now, 0 to 30))
     }
+
+    @Test
+    fun buildCustomAlarmPlanSupportsWeeklyInterval6xDailyAnd180DayLongTerm() {
+        // Epoch day 0 (1970-01-01) is Thursday (weekday index 4)
+        val now = EpochMinute(7 * 60L) // Day 0, 07:00
+
+        // 1) Weekly once-a-week (Mounjaro 28 days = 4 Thursdays)
+        val weeklySpec = zero.friends.pilllight.core.model.CustomScheduleSpec(
+            startDayOffset = 0,
+            dailyTimesMinuteOfDay = listOf(9 * 60),
+            totalDays = 28,
+            recurrence = zero.friends.pilllight.core.model.DoseRecurrence.Weekly(setOf(4)),
+        )
+        val weeklyPlan = DoseScheduleCalculator.buildCustomAlarmPlan(weeklySpec, now, 7 to 0)
+        assertEquals(4, weeklyPlan.totalDoses)
+        assertEquals(
+            listOf(9 * 60L, 7 * 1440L + 9 * 60L, 14 * 1440L + 9 * 60L, 21 * 1440L + 9 * 60L).map(::EpochMinute),
+            weeklyPlan.alarmEpochMinutes,
+        )
+        assertEquals("매주 목요일", DoseScheduleCalculator.formatRecurrenceSummary(weeklySpec))
+
+        // 2) Interval every 2 days across 10 days = 5 doses (days 0, 2, 4, 6, 8)
+        val intervalSpec = zero.friends.pilllight.core.model.CustomScheduleSpec(
+            startDayOffset = 0,
+            dailyTimesMinuteOfDay = listOf(8 * 60),
+            totalDays = 10,
+            recurrence = zero.friends.pilllight.core.model.DoseRecurrence.IntervalDays(2),
+        )
+        val intervalPlan = DoseScheduleCalculator.buildCustomAlarmPlan(intervalSpec, now, 7 to 0)
+        assertEquals(5, intervalPlan.totalDoses)
+        assertEquals("2일마다", DoseScheduleCalculator.formatRecurrenceSummary(intervalSpec))
+
+        // 3) Long-term 180-day internal medicine prescription + 5x/day acyclovir support
+        val longTermSpec = zero.friends.pilllight.core.model.CustomScheduleSpec(
+            startDayOffset = 0,
+            dailyTimesMinuteOfDay = listOf(8 * 60, 20 * 60),
+            totalDays = 180,
+            recurrence = zero.friends.pilllight.core.model.DoseRecurrence.Daily,
+        )
+        val longTermPlan = DoseScheduleCalculator.buildCustomAlarmPlan(longTermSpec, now, 7 to 0)
+        assertEquals(360, longTermPlan.totalDoses)
+        assertEquals(360, longTermPlan.alarmEpochMinutes.size)
+
+        val fiveTimesSpec = zero.friends.pilllight.core.model.CustomScheduleSpec(
+            startDayOffset = 1,
+            dailyTimesMinuteOfDay = DoseScheduleCalculator.defaultTimesForDailyCount(5),
+            totalDays = 5,
+            recurrence = zero.friends.pilllight.core.model.DoseRecurrence.Daily,
+        )
+        val fiveTimesPlan = DoseScheduleCalculator.buildCustomAlarmPlan(fiveTimesSpec, now, 7 to 0)
+        assertEquals(5, fiveTimesPlan.dailyCount)
+        assertEquals(25, fiveTimesPlan.totalDoses)
+    }
 }
