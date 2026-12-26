@@ -96,7 +96,7 @@ data class ActiveMedicationEntity(
  * naturally sort after scheduled prescriptions under `ORDER BY nextAlarmEpochMinute ASC`.
  * Note: `alarmEnabled == false` maps strictly to [DosageSchedule.AsNeeded] (PRN).
  */
-private const val UNSCHEDULED_SORT_KEY = Long.MAX_VALUE
+internal const val UNSCHEDULED_SORT_KEY = Long.MAX_VALUE
 
 fun ActiveMedication.toEntity(): ActiveMedicationEntity {
     val scheduled = scheduledOrNull

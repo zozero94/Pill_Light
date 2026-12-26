@@ -221,6 +221,16 @@ data class FirstDoseRecommendation(
 )
 
 @Serializable
+data class CustomScheduleSpec(
+    val startDayOffset: Int = 0,
+    val dailyTimesMinuteOfDay: List<Int> = listOf(8 * 60, 12 * 60 + 30, 18 * 60 + 30),
+    val totalDays: Int = 3,
+) {
+    val dailyCount: Int get() = dailyTimesMinuteOfDay.size.coerceIn(1, 3)
+    val totalDoses: Int get() = (dailyCount * totalDays.coerceIn(1, 90)).coerceAtLeast(1)
+}
+
+@Serializable
 data class DoseAlarmPlan(
     val firstSlot: FirstDoseSlot,
     val totalDoses: Int,

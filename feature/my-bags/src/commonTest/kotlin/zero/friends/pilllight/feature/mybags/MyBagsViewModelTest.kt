@@ -106,9 +106,9 @@ class MyBagsViewModelTest {
         assertEquals("복용 중인 약 2개 · 알람 켜짐 1개", vm.state.value.summaryText)
 
         vm.onIntent(MyBagsIntent.OpenCreateFolderSheet)
-        // Mutually exclusive sheetState: opening card action sheet replaces create folder sheet
+        // Tapping a card now navigates to the independent Bag Detail screen
         vm.onIntent(MyBagsIntent.OpenCardActionSheet(CardGroupId("rx-1")))
-        assertTrue(vm.state.value.sheetState is MyBagsSheetState.CardQuickAction)
+        assertEquals(MyBagsEffect.OpenBagDetail(CardGroupId("rx-1")), vm.effect.first())
 
         vm.onIntent(MyBagsIntent.OpenCreateFolderSheet)
         vm.onIntent(MyBagsIntent.SelectRecommendedFolderName("영양제"))

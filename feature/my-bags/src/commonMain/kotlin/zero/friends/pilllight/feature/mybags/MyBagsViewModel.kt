@@ -206,7 +206,7 @@ class MyBagsViewModel(
             is MyBagsIntent.OpenCardActionSheet -> {
                 val card = (currentState.activeCards + currentState.completedCards)
                     .firstOrNull { it.cardGroupId == intent.cardGroupId } ?: return
-                updateState { copy(sheetState = MyBagsSheetState.CardQuickAction(card = card)) }
+                sendEffect(MyBagsEffect.OpenBagDetail(card.cardGroupId))
             }
 
             MyBagsIntent.CloseCardActionSheet -> {

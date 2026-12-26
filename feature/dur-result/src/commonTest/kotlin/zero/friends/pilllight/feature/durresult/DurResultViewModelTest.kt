@@ -670,4 +670,43 @@ class DurResultViewModelTest {
         assertEquals(listOf(ItemSeq("202301694")), vm.state.value.prescription?.drugs?.map { it.itemSeq })
         assertTrue(vm.state.value.phase is DurAnalysisPhase.SpinningToResult)
     }
+
+    @Test
+    fun applyCustomScheduleUpdatesPlanAndPresetRevertsSelection() = runTest(dispatcher) {
+        val scanner = FakeBagScannerRepository(
+            ScannedPrescription(listOf(DrugSummary(ItemSeq("1"), "타이레놀")), dailyCount = 3, totalDays = 3),
+        )
+        val vm = DurResultViewModel(
+            bagScannerRepository = scanner,
+            medicationRepository = FakeMedicationRepository(),
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(10 * 60L), hour = 10, minute = 0),
+        )
+
+        vm.onIntent(DurResultIntent.StartAnalysis)
+        advanceUntilIdle()
+        vm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+        advanceUntilIdle()
+
+        vm.onIntent(DurResultIntent.OpenCustomScheduleSheet)
+        assertTrue(vm.state.value.sheetState is DurSheetState.CustomSchedule)
+
+        val spec = zero.friends.pilllight.core.model.CustomScheduleSpec(
+            startDayOffset = 1,
+            dailyTimesMinuteOfDay = listOf(9 * 60, 21 * 60),
+            totalDays = 2,
+        )
+        vm.onIntent(DurResultIntent.ApplyCustomSchedule(spec))
+        assertTrue(vm.state.value.sheetState is DurSheetState.Hidden)
+        assertEquals(DurScheduleSelection.Custom(spec), vm.state.value.scheduleSelection)
+        assertEquals(2, vm.state.value.alarmPlan?.dailyCount)
+        assertEquals(4, vm.state.value.alarmPlan?.totalDoses)
+
+        vm.onIntent(DurResultIntent.SelectFirstDoseSlot(FirstDoseSlot.TOMORROW_MORNING))
+        assertEquals(
+            DurScheduleSelection.Preset(FirstDoseSlot.TOMORROW_MORNING),
+            vm.state.value.scheduleSelection,
+        )
+    }
 }

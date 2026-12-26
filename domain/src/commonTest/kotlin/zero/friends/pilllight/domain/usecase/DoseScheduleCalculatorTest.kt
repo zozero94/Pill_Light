@@ -208,4 +208,26 @@ class DoseScheduleCalculatorTest {
             DoseScheduleCalculator.formatTakenTimeLabel(todayStart + 12 * 60L + 30L, nowMin, localHm),
         )
     }
+
+    @Test
+    fun buildCustomAlarmPlanSkipsPastTimesTodayAndGeneratesExactCount() {
+        val now = EpochMinute(10 * 60L) // 10:00 today
+        val spec = zero.friends.pilllight.core.model.CustomScheduleSpec(
+            startDayOffset = 0,
+            dailyTimesMinuteOfDay = listOf(8 * 60, 12 * 60 + 30, 18 * 60 + 30),
+            totalDays = 2,
+        )
+        val plan = DoseScheduleCalculator.buildCustomAlarmPlan(
+            spec = spec,
+            now = now,
+            localHourMinute = 10 to 0,
+        )
+        assertEquals(3, plan.dailyCount)
+        assertEquals(6, plan.totalDoses)
+        assertEquals(6, plan.alarmEpochMinutes.size)
+        // 08:00 today already passed, so first alarm is 12:30 today
+        assertEquals(EpochMinute(12 * 60L + 30L), plan.alarmEpochMinutes.first())
+        assertEquals("오전 8:00", DoseScheduleCalculator.formatMinuteOfDayKorean(8 * 60))
+        assertEquals("오후 12:30", DoseScheduleCalculator.formatMinuteOfDayKorean(12 * 60 + 30))
+    }
 }

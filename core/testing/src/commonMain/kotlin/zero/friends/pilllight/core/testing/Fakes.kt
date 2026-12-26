@@ -330,6 +330,92 @@ class FakeMedicationRepository(
         timelineVersionFlow.update { it + 1 }
     }
 
+    override suspend fun renameCardGroup(cardGroupId: CardGroupId, newTitle: String) {
+        val trimmed = newTitle.trim().take(30)
+        if (trimmed.isEmpty()) return
+        flow.update { list ->
+            list.map { med ->
+                if (med.effectiveCardGroupId == cardGroupId) med.copy(bagTitle = trimmed) else med
+            }
+        }
+    }
+
+    override suspend fun updateCardGroupAlarmSchedule(
+        cardGroupId: CardGroupId,
+        alarmEnabled: Boolean,
+        alarmEpochMinutes: List<EpochMinute>,
+        dailyCount: Int,
+        totalDoses: Int,
+        mealRelation: String,
+    ) {
+        val targetMeds = flow.value.filter { !it.isCompleted && it.effectiveCardGroupId == cardGroupId }
+        if (targetMeds.isEmpty()) return
+        val rxIds = targetMeds.map { it.effectivePrescriptionId }.toSet()
+        schedulesFlow.update { existing ->
+            val kept = existing.filterNot { it.prescriptionId in rxIds && it.status == DoseScheduleStatus.PENDING }
+            if (!alarmEnabled) {
+                kept
+            } else {
+                val safeDaily = dailyCount.coerceIn(1, 3)
+                val safeAlarms = alarmEpochMinutes.sorted()
+                val safeTotal = totalDoses.coerceAtLeast(safeAlarms.size).coerceAtLeast(1)
+                val added = rxIds.flatMap { rxId ->
+                    safeAlarms.mapIndexed { idx, min ->
+                        DoseScheduleRecord(
+                            id = ScheduleId("$rxId-custom-${min.value}-${idx + 1}"),
+                            prescriptionId = rxId,
+                            doseNumber = idx + 1,
+                            totalDoses = safeTotal,
+                            dailyCount = safeDaily,
+                            mealRelation = mealRelation.ifBlank { "식후 30분" },
+                            scheduledAt = min,
+                            status = DoseScheduleStatus.PENDING,
+                        )
+                    }
+                }
+                kept + added
+            }
+        }
+        flow.update { list ->
+            list.map { med ->
+                if (!med.isCompleted && med.effectiveCardGroupId == cardGroupId) {
+                    if (!alarmEnabled) {
+                        med.copy(
+                            schedule = DosageSchedule.AsNeeded,
+                            mealRelation = mealRelation.ifBlank { "필요시 복용" },
+                        )
+                    } else {
+                        val safeDaily = dailyCount.coerceIn(1, 3)
+                        val safeAlarms = alarmEpochMinutes.sorted()
+                        val safeTotal = totalDoses.coerceAtLeast(safeAlarms.size).coerceAtLeast(1)
+                        med.copy(
+                            schedule = DosageSchedule.Scheduled(
+                                dailyCount = safeDaily,
+                                remainingDoses = safeAlarms.size,
+                                totalDoses = safeTotal,
+                                nextAlarmAt = safeAlarms.firstOrNull() ?: EpochMinute(0L),
+                            ),
+                            mealRelation = mealRelation.ifBlank { "식후 30분" },
+                        )
+                    }
+                } else {
+                    med
+                }
+            }
+        }
+        timelineVersionFlow.update { it + 1 }
+    }
+
+    override suspend fun deleteCardGroupPermanently(cardGroupId: CardGroupId) {
+        val targetMeds = flow.value.filter { it.effectiveCardGroupId == cardGroupId }
+        if (targetMeds.isEmpty()) return
+        val rxIds = targetMeds.map { it.effectivePrescriptionId }.toSet()
+        val medIds = targetMeds.map { it.id }.toSet()
+        schedulesFlow.update { list -> list.filterNot { it.prescriptionId in rxIds } }
+        flow.update { list -> list.filterNot { it.id in medIds } }
+        timelineVersionFlow.update { it + 1 }
+    }
+
     override suspend fun addMedications(medications: List<ActiveMedication>) {
         if (medications.isEmpty()) return
         flow.update { existing ->

@@ -31,6 +31,7 @@ import kotlin.time.TimeSource
 import zero.friends.pilllight.core.designsystem.YakColors
 import zero.friends.pilllight.core.designsystem.YakSplashScreen
 import zero.friends.pilllight.core.designsystem.YakTheme
+import zero.friends.pilllight.core.model.CardGroupId
 import zero.friends.pilllight.core.model.DrugSummary
 import zero.friends.pilllight.core.model.FolderId
 import zero.friends.pilllight.core.model.ItemSeq
@@ -50,6 +51,11 @@ import zero.friends.pilllight.feature.medicinesearch.MedicineSearchIntent
 import zero.friends.pilllight.feature.medicinesearch.MedicineSearchScreen
 import zero.friends.pilllight.feature.medicinesearch.MedicineSearchViewModel
 import zero.friends.pilllight.feature.medicinesearch.SearchPurpose
+import zero.friends.pilllight.feature.mybags.BagDetailEffect
+import zero.friends.pilllight.feature.mybags.BagDetailIntent
+import zero.friends.pilllight.feature.mybags.BagDetailScreen
+import zero.friends.pilllight.feature.mybags.BagDetailSheetState
+import zero.friends.pilllight.feature.mybags.BagDetailViewModel
 import zero.friends.pilllight.feature.mybags.MyBagsEffect
 import zero.friends.pilllight.feature.mybags.MyBagsIntent
 import zero.friends.pilllight.feature.mybags.MyBagsScreen
@@ -70,6 +76,7 @@ private enum class AppRootRoute(val analyticsName: String) {
     ONBOARDING("onboarding"),
     HOME("home"),
     MY_BAGS("my_bags"),
+    BAG_DETAIL("bag_detail"),
     CAMERA("camera"),
     DUR_RESULT("dur_result"),
 }
@@ -77,6 +84,7 @@ private enum class AppRootRoute(val analyticsName: String) {
 private enum class MainSubRoute {
     HOME,
     MY_BAGS,
+    BAG_DETAIL,
     CAMERA,
     DUR_RESULT,
 }
@@ -158,6 +166,8 @@ fun PillLightApp(
     val currentOnDarkSystemBarsChanged by rememberUpdatedState(onDarkSystemBarsChanged)
 
     var mainSubRouteName by rememberSaveable { mutableStateOf(MainSubRoute.HOME.name) }
+    var selectedBagDetailGroupId by rememberSaveable { mutableStateOf("") }
+    var bagDetailReturnRouteName by rememberSaveable { mutableStateOf(MainSubRoute.MY_BAGS.name) }
     var scanSessionId by rememberSaveable { mutableIntStateOf(0) }
     var quickSearchSessionSeq by rememberSaveable { mutableIntStateOf(0) }
     var quickSearchModal by rememberSaveable(stateSaver = QuickSearchModalStateSaver) {
@@ -257,6 +267,7 @@ fun PillLightApp(
         else -> when (mainSubRoute) {
             MainSubRoute.HOME -> AppRootRoute.HOME
             MainSubRoute.MY_BAGS -> AppRootRoute.MY_BAGS
+            MainSubRoute.BAG_DETAIL -> AppRootRoute.BAG_DETAIL
             MainSubRoute.CAMERA -> AppRootRoute.CAMERA
             MainSubRoute.DUR_RESULT -> AppRootRoute.DUR_RESULT
         }
@@ -348,6 +359,12 @@ fun PillLightApp(
                                 HomeEffect.NavigateToSettings -> {
                                     AnalyticsRegistry.current().logEvent("home_settings_tapped")
                                 }
+
+                                is HomeEffect.OpenBagDetail -> {
+                                    selectedBagDetailGroupId = eff.cardGroupId.value
+                                    bagDetailReturnRouteName = MainSubRoute.HOME.name
+                                    mainSubRouteName = MainSubRoute.BAG_DETAIL.name
+                                }
                             }
                         }
                     }
@@ -399,6 +416,12 @@ fun PillLightApp(
                                     AnalyticsRegistry.current().logEvent("my_bags_settings_tapped")
                                 }
 
+                                is MyBagsEffect.OpenBagDetail -> {
+                                    selectedBagDetailGroupId = eff.cardGroupId.value
+                                    bagDetailReturnRouteName = MainSubRoute.MY_BAGS.name
+                                    mainSubRouteName = MainSubRoute.BAG_DETAIL.name
+                                }
+
                                 is MyBagsEffect.ShowToast -> Unit
                             }
                         }
@@ -407,6 +430,38 @@ fun PillLightApp(
                     MyBagsScreen(
                         state = myBagsState,
                         onIntent = myBagsVm::onIntent,
+                    )
+                }
+
+                AppRootRoute.BAG_DETAIL -> {
+                    val groupId = CardGroupId(selectedBagDetailGroupId)
+                    val detailVm: BagDetailViewModel = viewModel(key = "bag_detail_${groupId.value}") {
+                        appComponent.bagDetailViewModelFactory(groupId)
+                    }
+                    val detailState by detailVm.state.collectAsState()
+
+                    backHandler(route == currentRoute) {
+                        if (detailState.sheetState !is BagDetailSheetState.Hidden) {
+                            detailVm.onIntent(BagDetailIntent.DismissSheet)
+                        } else {
+                            mainSubRouteName = bagDetailReturnRouteName
+                        }
+                    }
+
+                    LaunchedEffect(detailVm) {
+                        detailVm.effect.collect { eff ->
+                            when (eff) {
+                                BagDetailEffect.NavigateBack -> {
+                                    mainSubRouteName = bagDetailReturnRouteName
+                                }
+                                is BagDetailEffect.ShowToast -> Unit
+                            }
+                        }
+                    }
+
+                    BagDetailScreen(
+                        state = detailState,
+                        onIntent = detailVm::onIntent,
                     )
                 }
 

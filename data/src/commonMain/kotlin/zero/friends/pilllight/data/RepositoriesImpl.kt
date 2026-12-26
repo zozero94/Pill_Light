@@ -32,6 +32,7 @@ import zero.friends.pilllight.data.remote.PillLightEdgeApi
 import zero.friends.pilllight.data.source.dao.MedicationDao
 import zero.friends.pilllight.data.source.entity.ActiveMedicationEntity
 import zero.friends.pilllight.data.source.entity.DoseScheduleEntity
+import zero.friends.pilllight.data.source.entity.UNSCHEDULED_SORT_KEY
 import zero.friends.pilllight.data.source.entity.toEntity
 import zero.friends.pilllight.domain.repository.AlarmScheduler
 import zero.friends.pilllight.domain.repository.BagScannerRepository
@@ -375,6 +376,97 @@ class RoomMedicationRepository(
                     completedAtEpochMinute = completedAt.value,
                 )
             },
+        )
+    }
+
+    override suspend fun renameCardGroup(cardGroupId: CardGroupId, newTitle: String) {
+        val trimmed = newTitle.trim().take(30)
+        if (trimmed.isEmpty()) return
+        val groupMeds = dao.getAll()
+            .map { it to it.toDomain() }
+            .filter { it.second.effectiveCardGroupId == cardGroupId }
+            .map { it.first }
+        if (groupMeds.isEmpty()) return
+        dao.updateMedications(groupMeds.map { it.copy(bagTitle = trimmed) })
+    }
+
+    override suspend fun updateCardGroupAlarmSchedule(
+        cardGroupId: CardGroupId,
+        alarmEnabled: Boolean,
+        alarmEpochMinutes: List<EpochMinute>,
+        dailyCount: Int,
+        totalDoses: Int,
+        mealRelation: String,
+    ) {
+        val groupMeds = dao.getAll()
+            .map { it to it.toDomain() }
+            .filter { !it.second.isCompleted && it.second.effectiveCardGroupId == cardGroupId }
+            .map { it.first }
+        if (groupMeds.isEmpty()) return
+        val rxIds = groupMeds.map { it.prescriptionId.ifBlank { it.id } }.distinct()
+        if (!alarmEnabled) {
+            dao.updateCardGroupAlarmScheduleAtomic(
+                prescriptionIds = rxIds,
+                newPendingSchedules = emptyList(),
+                medications = groupMeds.map { med ->
+                    med.copy(
+                        alarmEnabled = false,
+                        remainingDoses = 0,
+                        nextAlarmEpochMinute = UNSCHEDULED_SORT_KEY,
+                        mealRelation = mealRelation.ifBlank { "필요시 복용" },
+                    )
+                },
+            )
+            return
+        }
+        val safeDaily = dailyCount.coerceIn(1, 3)
+        val safeAlarms = alarmEpochMinutes.sorted()
+        val safeTotal = totalDoses.coerceAtLeast(safeAlarms.size).coerceAtLeast(1)
+        val nextAlarm = safeAlarms.firstOrNull()?.value ?: UNSCHEDULED_SORT_KEY
+        val resolvedMeal = mealRelation.ifBlank { "식후 30분" }
+        val newSchedules = mutableListOf<DoseScheduleEntity>()
+        for (rxId in rxIds) {
+            safeAlarms.forEachIndexed { idx, epochMin ->
+                newSchedules += DoseScheduleEntity(
+                    id = "$rxId-custom-${epochMin.value}-${idx + 1}",
+                    prescriptionId = rxId,
+                    doseNumber = idx + 1,
+                    totalDoses = safeTotal,
+                    dailyCount = safeDaily,
+                    mealRelation = resolvedMeal,
+                    scheduledEpochMinute = epochMin.value,
+                    status = DoseScheduleStatus.PENDING.name,
+                    takenAtEpochMinute = null,
+                )
+            }
+        }
+        dao.updateCardGroupAlarmScheduleAtomic(
+            prescriptionIds = rxIds,
+            newPendingSchedules = newSchedules,
+            medications = groupMeds.map { med ->
+                med.copy(
+                    alarmEnabled = true,
+                    dailyCount = safeDaily,
+                    remainingDoses = safeAlarms.size,
+                    totalDoses = safeTotal,
+                    nextAlarmEpochMinute = nextAlarm,
+                    mealRelation = resolvedMeal,
+                )
+            },
+        )
+    }
+
+    override suspend fun deleteCardGroupPermanently(cardGroupId: CardGroupId) {
+        val groupMeds = dao.getAll()
+            .map { it to it.toDomain() }
+            .filter { it.second.effectiveCardGroupId == cardGroupId }
+            .map { it.first }
+        if (groupMeds.isEmpty()) return
+        val rxIds = groupMeds.map { it.prescriptionId.ifBlank { it.id } }.distinct()
+        val medIds = groupMeds.map { it.id }
+        dao.deleteCardGroupPermanentlyAtomic(
+            prescriptionIds = rxIds,
+            medicationIds = medIds,
         )
     }
 

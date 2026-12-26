@@ -1,0 +1,161 @@
+package zero.friends.pilllight.feature.mybags
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import zero.friends.pilllight.core.model.ActiveMedication
+import zero.friends.pilllight.core.model.CardGroupId
+import zero.friends.pilllight.core.model.CustomScheduleSpec
+import zero.friends.pilllight.core.model.DosageSchedule
+import zero.friends.pilllight.core.model.DrugSummary
+import zero.friends.pilllight.core.model.EpochMinute
+import zero.friends.pilllight.core.model.IngredientCode
+import zero.friends.pilllight.core.model.ItemSeq
+import zero.friends.pilllight.core.model.MedicationId
+import zero.friends.pilllight.core.model.PrescriptionId
+import zero.friends.pilllight.core.testing.FakeAlarmScheduler
+import zero.friends.pilllight.core.testing.FakeClockProvider
+import zero.friends.pilllight.core.testing.FakeDrugCatalogRepository
+import zero.friends.pilllight.core.testing.FakeMedicationRepository
+import zero.friends.pilllight.domain.usecase.EvaluateDurSignalUseCase
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class BagDetailViewModelTest {
+    private val dispatcher = StandardTestDispatcher()
+
+    @BeforeTest
+    fun setUp() {
+        Dispatchers.setMain(dispatcher)
+    }
+
+    @AfterTest
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
+    @Test
+    fun loadsGroupWithLiveDurConflictRenameAndAlarmToggle() = runTest(dispatcher) {
+        val ibuprofen = DrugSummary(ItemSeq("1"), "이부프로펜정", IngredientCode("INGR_IBUP"), "이부프로펜", "소염진통", "진통")
+        val aspirin = DrugSummary(ItemSeq("2"), "아스피린정", IngredientCode("INGR_ASPI"), "아스피린", "항혈전", "혈전예방")
+        val catalog = FakeDrugCatalogRepository(
+            drugs = listOf(ibuprofen, aspirin),
+            contraindications = setOf(IngredientCode("INGR_IBUP") to IngredientCode("INGR_ASPI")),
+        )
+        val medRepo = FakeMedicationRepository(
+            initial = listOf(
+                ActiveMedication(
+                    id = MedicationId("m1"),
+                    prescriptionId = PrescriptionId("rx-1"),
+                    drug = ibuprofen,
+                    schedule = DosageSchedule.Scheduled(dailyCount = 3, remainingDoses = 6, totalDoses = 9, nextAlarmAt = EpochMinute(1000L)),
+                    bagTitle = "감기약",
+                    cardGroupId = CardGroupId("g-1"),
+                ),
+                ActiveMedication(
+                    id = MedicationId("m2"),
+                    prescriptionId = PrescriptionId("rx-2"),
+                    drug = aspirin,
+                    schedule = DosageSchedule.Scheduled(dailyCount = 1, remainingDoses = 10, totalDoses = 10, nextAlarmAt = EpochMinute(1100L)),
+                    bagTitle = "아침약",
+                    cardGroupId = CardGroupId("g-2"),
+                ),
+            ),
+        )
+        val vm = BagDetailViewModel(
+            cardGroupId = CardGroupId("g-1"),
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(catalog),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(9 * 60L), hour = 9, minute = 0),
+            alarmScheduler = FakeAlarmScheduler(),
+            durDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+
+        assertTrue(vm.state.value.isLoaded)
+        assertEquals("감기약", vm.state.value.title)
+        assertEquals(1, vm.state.value.durAlerts.size)
+        assertTrue(vm.state.value.alarmEnabled)
+
+        vm.onIntent(BagDetailIntent.OpenRenameSheet)
+        vm.onIntent(BagDetailIntent.UpdateRenameInput("저녁 감기약"))
+        vm.onIntent(BagDetailIntent.SubmitRename)
+        advanceUntilIdle()
+        assertEquals("저녁 감기약", vm.state.value.title)
+
+        vm.onIntent(BagDetailIntent.ToggleAlarm(false))
+        advanceUntilIdle()
+        assertFalse(vm.state.value.alarmEnabled)
+
+        vm.onIntent(
+            BagDetailIntent.ApplySchedule(
+                CustomScheduleSpec(startDayOffset = 1, dailyTimesMinuteOfDay = listOf(9 * 60, 21 * 60), totalDays = 2),
+            ),
+        )
+        advanceUntilIdle()
+        assertTrue(vm.state.value.alarmEnabled)
+        assertEquals(2, vm.state.value.dailyCount)
+        assertEquals(4, vm.state.value.totalDoses)
+    }
+
+    @Test
+    fun completeAndDeletePermanentlyEmitNavigateBack() = runTest(dispatcher) {
+        val drug = DrugSummary(ItemSeq("1"), "타이레놀", IngredientCode("INGR_ACET"), "아세트아미노펜", "해열진통", "해열")
+        val medRepo = FakeMedicationRepository(
+            initial = listOf(
+                ActiveMedication(
+                    id = MedicationId("m1"),
+                    prescriptionId = PrescriptionId("rx-1"),
+                    drug = drug,
+                    schedule = DosageSchedule.Scheduled(dailyCount = 1, remainingDoses = 3, totalDoses = 3, nextAlarmAt = EpochMinute(1000L)),
+                    bagTitle = "두통약",
+                    cardGroupId = CardGroupId("g-1"),
+                ),
+            ),
+        )
+        val vm = BagDetailViewModel(
+            cardGroupId = CardGroupId("g-1"),
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            clockProvider = FakeClockProvider(),
+            durDispatcher = dispatcher,
+        )
+        val effects = mutableListOf<BagDetailEffect>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.effect.collect { effects += it }
+        }
+        advanceUntilIdle()
+
+        vm.onIntent(BagDetailIntent.CompleteGroup)
+        advanceUntilIdle()
+        assertTrue(medRepo.getActiveMedications().single().isCompleted)
+        assertTrue(BagDetailEffect.NavigateBack in effects)
+
+        // Completed cards use their prescriptionId as effectiveCardGroupId when reopened from Completed tab
+        val completedVm = BagDetailViewModel(
+            cardGroupId = CardGroupId("rx-1"),
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            clockProvider = FakeClockProvider(),
+            durDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+        assertTrue(completedVm.state.value.isCompleted)
+        completedVm.onIntent(BagDetailIntent.OpenDeleteConfirm)
+        completedVm.onIntent(BagDetailIntent.ConfirmDeletePermanently)
+        advanceUntilIdle()
+        assertTrue(medRepo.getActiveMedications().isEmpty())
+    }
+}

@@ -252,5 +252,6 @@ sealed interface MyBagsEffect : UiEffect {
     data object NavigateToCamera : MyBagsEffect
     data class NavigateToQuickAdd(val targetFolderId: FolderId? = null) : MyBagsEffect
     data object NavigateToSettings : MyBagsEffect
+    data class OpenBagDetail(val cardGroupId: CardGroupId) : MyBagsEffect
     data class ShowToast(val message: String) : MyBagsEffect
 }

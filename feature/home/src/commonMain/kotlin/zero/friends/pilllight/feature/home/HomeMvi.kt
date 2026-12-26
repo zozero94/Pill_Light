@@ -77,6 +77,7 @@ import zero.friends.pilllight.core.designsystem.YakMainTab
 import zero.friends.pilllight.core.designsystem.YakMainTopBar
 import zero.friends.pilllight.core.designsystem.YakTestTags
 import zero.friends.pilllight.core.model.ActiveMedication
+import zero.friends.pilllight.core.model.CardGroupId
 import zero.friends.pilllight.core.model.DoseScheduleStatus
 import zero.friends.pilllight.core.model.DoseTimelineSlot
 import zero.friends.pilllight.core.model.EpochMinute
@@ -125,6 +126,7 @@ sealed interface DoseSubmissionState {
 data class HomeDrugItem(
     val name: String,
     val pillImageUrl: String? = null,
+    val cardGroupId: CardGroupId? = null,
 )
 
 data class HomeDoseCard(
@@ -168,6 +170,7 @@ sealed interface HomeIntent : UiIntent {
     data object OpenMyBags : HomeIntent
     data object OpenQuickAdd : HomeIntent
     data object OpenSettings : HomeIntent
+    data class OpenBagDetail(val cardGroupId: CardGroupId) : HomeIntent
 }
 
 sealed interface HomeEffect : UiEffect {
@@ -175,6 +178,7 @@ sealed interface HomeEffect : UiEffect {
     data object NavigateToMyBags : HomeEffect
     data object NavigateToQuickAdd : HomeEffect
     data object NavigateToSettings : HomeEffect
+    data class OpenBagDetail(val cardGroupId: CardGroupId) : HomeEffect
     data class ShowDoseTakenFeedback(val shiftedAlarm: Boolean) : HomeEffect
 }
 
@@ -227,6 +231,7 @@ class HomeViewModel(
             HomeIntent.OpenMyBags -> sendEffect(HomeEffect.NavigateToMyBags)
             HomeIntent.OpenQuickAdd -> sendEffect(HomeEffect.NavigateToQuickAdd)
             HomeIntent.OpenSettings -> sendEffect(HomeEffect.NavigateToSettings)
+            is HomeIntent.OpenBagDetail -> sendEffect(HomeEffect.OpenBagDetail(intent.cardGroupId))
         }
     }
 
@@ -549,7 +554,14 @@ internal fun orderSlotDrugsAcrossPrescriptions(
     prescriptionOrder: List<PrescriptionId>,
     activeMedications: List<ActiveMedication>,
 ): List<HomeDrugItem> {
-    val defaultItems = slot.drugs.map { HomeDrugItem(name = it.name, pillImageUrl = it.pillImageUrl) }
+    val groupIdByItemSeq = activeMedications.associate { it.drug.itemSeq to it.effectiveCardGroupId }
+    val defaultItems = slot.drugs.map {
+        HomeDrugItem(
+            name = it.name,
+            pillImageUrl = it.pillImageUrl,
+            cardGroupId = groupIdByItemSeq[it.itemSeq],
+        )
+    }
     if (prescriptionOrder.size <= 1 || slot.drugs.size <= HOME_COLLAPSED_DRUG_LIMIT) {
         return defaultItems
     }
@@ -560,7 +572,11 @@ internal fun orderSlotDrugsAcrossPrescriptions(
         val rxItems = medsByRx[rxId].orEmpty().mapNotNull { med ->
             val drug = slotByItemSeq[med.drug.itemSeq] ?: return@mapNotNull null
             if (!usedItemSeqs.add(drug.itemSeq)) return@mapNotNull null
-            HomeDrugItem(name = drug.name, pillImageUrl = drug.pillImageUrl)
+            HomeDrugItem(
+                name = drug.name,
+                pillImageUrl = drug.pillImageUrl,
+                cardGroupId = med.effectiveCardGroupId,
+            )
         }
         if (rxItems.isNotEmpty()) ArrayDeque(rxItems) else null
     }
@@ -579,7 +595,11 @@ internal fun orderSlotDrugsAcrossPrescriptions(
     }
     for (drug in slot.drugs) {
         if (usedItemSeqs.add(drug.itemSeq)) {
-            ordered += HomeDrugItem(name = drug.name, pillImageUrl = drug.pillImageUrl)
+            ordered += HomeDrugItem(
+                name = drug.name,
+                pillImageUrl = drug.pillImageUrl,
+                cardGroupId = groupIdByItemSeq[drug.itemSeq],
+            )
         }
     }
     return ordered
@@ -708,6 +728,7 @@ fun HomeScreen(
                         isSubmittingDose = state.submissionState is DoseSubmissionState.Submitting,
                         shiftNotice = state.lastShiftNotice,
                         onTakeCard = { cardId -> onIntent(HomeIntent.TakeDoseCard(cardId)) },
+                        onOpenBagDetail = { groupId -> onIntent(HomeIntent.OpenBagDetail(groupId)) },
                         onLoadOlder = { onIntent(HomeIntent.LoadOlderPage) },
                         onLoadNewer = { onIntent(HomeIntent.LoadNewerPage) },
                     )
@@ -752,6 +773,7 @@ private fun DoseCardsPager(
     isSubmittingDose: Boolean,
     shiftNotice: String?,
     onTakeCard: (DoseCardId) -> Unit,
+    onOpenBagDetail: (CardGroupId) -> Unit,
     onLoadOlder: () -> Unit,
     onLoadNewer: () -> Unit,
 ) {
@@ -809,6 +831,7 @@ private fun DoseCardsPager(
                 isSubmittingDose = isSubmittingDose,
                 shiftNotice = if (card.status == DoseCardStatus.ACTIVE) shiftNotice else null,
                 onTakeClick = { onTakeCard(card.id) },
+                onOpenBagDetail = onOpenBagDetail,
                 modifier = Modifier.fillMaxWidth(),
             )
         }
@@ -835,6 +858,7 @@ private fun DoseSchedulePagerCard(
     isSubmittingDose: Boolean,
     shiftNotice: String?,
     onTakeClick: () -> Unit,
+    onOpenBagDetail: (CardGroupId) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val isPast = card.status == DoseCardStatus.PAST
@@ -1015,6 +1039,9 @@ private fun DoseSchedulePagerCard(
                             .clip(RoundedCornerShape(12.dp))
                             .background(rowBg)
                             .border(1.dp, YakColors.DividerSubtle, RoundedCornerShape(12.dp))
+                            .clickable(enabled = drug.cardGroupId != null, role = Role.Button) {
+                                drug.cardGroupId?.let(onOpenBagDetail)
+                            }
                             .padding(horizontal = 12.dp, vertical = 9.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically,

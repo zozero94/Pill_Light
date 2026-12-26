@@ -2,6 +2,7 @@ package zero.friends.pilllight.shared.di
 
 import me.tatarka.inject.annotations.Component
 import me.tatarka.inject.annotations.Provides
+import zero.friends.pilllight.core.model.CardGroupId
 import zero.friends.pilllight.core.mvi.ClockProvider
 import zero.friends.pilllight.data.di.DataComponent
 import zero.friends.pilllight.data.di.createDataComponent
@@ -16,6 +17,7 @@ import zero.friends.pilllight.feature.durresult.DurResultViewModel
 import zero.friends.pilllight.feature.home.HomeViewModel
 import zero.friends.pilllight.feature.medicinesearch.MedicineSearchViewModel
 import zero.friends.pilllight.feature.medicinesearch.SearchPurpose
+import zero.friends.pilllight.feature.mybags.BagDetailViewModel
 import zero.friends.pilllight.feature.mybags.MyBagsViewModel
 import zero.friends.pilllight.feature.onboarding.OnboardingViewModel
 import zero.friends.pilllight.shared.bridge.AlarmSchedulerRegistry
@@ -116,9 +118,26 @@ abstract class AppComponent(
         alarmScheduler = alarmScheduler,
     )
 
+    @Provides
+    fun provideBagDetailViewModelFactory(
+        medicationRepository: MedicationRepository,
+        evaluateDurSignalUseCase: EvaluateDurSignalUseCase,
+        clockProvider: ClockProvider,
+        alarmScheduler: AlarmScheduler,
+    ): (CardGroupId) -> BagDetailViewModel = { cardGroupId ->
+        BagDetailViewModel(
+            cardGroupId = cardGroupId,
+            medicationRepository = medicationRepository,
+            evaluateDurSignalUseCase = evaluateDurSignalUseCase,
+            clockProvider = clockProvider,
+            alarmScheduler = alarmScheduler,
+        )
+    }
+
     abstract val onboardingViewModelFactory: () -> OnboardingViewModel
     abstract val homeViewModelFactory: () -> HomeViewModel
     abstract val myBagsViewModelFactory: () -> MyBagsViewModel
+    abstract val bagDetailViewModelFactory: (CardGroupId) -> BagDetailViewModel
     abstract val cameraViewModelFactory: () -> CameraViewModel
     abstract val durResultViewModelFactory: () -> DurResultViewModel
     abstract val medicineSearchViewModelFactory: (Int, SearchPurpose) -> MedicineSearchViewModel

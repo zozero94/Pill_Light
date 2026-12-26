@@ -91,11 +91,13 @@ import zero.friends.pilllight.core.designsystem.DurRoulettePhase
 import zero.friends.pilllight.core.designsystem.PillThumbnail
 import zero.friends.pilllight.core.designsystem.YakCollapsingTopBarContainer
 import zero.friends.pilllight.core.designsystem.YakColors
+import zero.friends.pilllight.core.designsystem.YakCustomScheduleBottomSheet
 import zero.friends.pilllight.core.designsystem.YakTestTags
 import zero.friends.pilllight.core.designsystem.YakTrafficLightEmblem
 import zero.friends.pilllight.core.model.ActiveMedication
 import zero.friends.pilllight.core.model.BagScanError
 import zero.friends.pilllight.core.model.BagScanStage
+import zero.friends.pilllight.core.model.CustomScheduleSpec
 import zero.friends.pilllight.core.model.DosageSchedule
 import zero.friends.pilllight.core.model.DoseAlarmPlan
 import zero.friends.pilllight.core.model.DrugSummary
@@ -126,6 +128,16 @@ private const val LOTTIE_ASPECT_RATIO = 480f / 220f
 
 private val EMPTY_DUR_RESULT = DurCheckResult(DurSignal.SAFE, emptyList())
 
+sealed interface DurScheduleSelection {
+    data class Preset(val slot: FirstDoseSlot) : DurScheduleSelection
+    data class Custom(val spec: CustomScheduleSpec) : DurScheduleSelection
+}
+
+sealed interface DurSheetState {
+    data object Hidden : DurSheetState
+    data object CustomSchedule : DurSheetState
+}
+
 data class DurEvaluatedContent(
     val prescription: ScannedPrescription,
     val durResult: DurCheckResult,
@@ -133,6 +145,7 @@ data class DurEvaluatedContent(
     val selectedSlot: FirstDoseSlot,
     val alarmPlan: DoseAlarmPlan,
     val isTooltipVisible: Boolean,
+    val scheduleSelection: DurScheduleSelection = DurScheduleSelection.Preset(selectedSlot),
 ) {
     val hasConflicts: Boolean = durResult.alerts.isNotEmpty()
     val hasDanger: Boolean = durResult.alerts.any { it.severity == DurSignal.DANGER }
@@ -200,6 +213,7 @@ sealed interface DurAnalysisPhase {
 
 data class DurResultUiState(
     val phase: DurAnalysisPhase = DurAnalysisPhase.Idle,
+    val sheetState: DurSheetState = DurSheetState.Hidden,
 ) : UiState {
     val evaluatedContent: DurEvaluatedContent?
         get() = when (val p = phase) {
@@ -245,6 +259,8 @@ data class DurResultUiState(
     val selectedSlot: FirstDoseSlot
         get() = evaluatedContent?.selectedSlot ?: FirstDoseSlot.IMMEDIATE_CURRENT_MEAL
     val alarmPlan: DoseAlarmPlan? get() = evaluatedContent?.alarmPlan
+    val scheduleSelection: DurScheduleSelection
+        get() = evaluatedContent?.scheduleSelection ?: DurScheduleSelection.Preset(selectedSlot)
     val isTooltipVisible: Boolean get() = evaluatedContent?.isTooltipVisible == true
     val errorMessage: String? get() = (phase as? DurAnalysisPhase.Failed)?.userMessage
     val registrationError: String? get() = (phase as? DurAnalysisPhase.Settled)?.registrationError
@@ -263,6 +279,9 @@ sealed interface DurResultIntent : UiIntent {
     data object StartAnalysis : DurResultIntent
     data object OnRouletteAnimationFinished : DurResultIntent
     data class SelectFirstDoseSlot(val slot: FirstDoseSlot) : DurResultIntent
+    data object OpenCustomScheduleSheet : DurResultIntent
+    data object DismissCustomScheduleSheet : DurResultIntent
+    data class ApplyCustomSchedule(val spec: CustomScheduleSpec) : DurResultIntent
     data object DismissTooltip : DurResultIntent
     data class RemoveRecognizedDrug(val itemSeq: ItemSeq) : DurResultIntent
     data class RequestReplaceDrug(val drug: DrugSummary) : DurResultIntent
@@ -309,6 +328,14 @@ class DurResultViewModel(
                 }
             }
             is DurResultIntent.SelectFirstDoseSlot -> selectSlot(intent.slot)
+            DurResultIntent.OpenCustomScheduleSheet -> {
+                if (currentState.phase is DurAnalysisPhase.RegisteringAlarms || currentState.prescription == null) return
+                updateState { copy(sheetState = DurSheetState.CustomSchedule) }
+            }
+            DurResultIntent.DismissCustomScheduleSheet -> {
+                updateState { copy(sheetState = DurSheetState.Hidden) }
+            }
+            is DurResultIntent.ApplyCustomSchedule -> applyCustomSchedule(intent.spec)
             DurResultIntent.DismissTooltip -> {
                 if (currentState.phase is DurAnalysisPhase.RegisteringAlarms) return
                 updateEvaluatedContent { if (isTooltipVisible) copy(isTooltipVisible = false) else this }
@@ -608,8 +635,32 @@ class DurResultViewModel(
             localHourMinute = clockProvider.currentHourMinute(),
         )
         updateEvaluatedContent {
-            copy(selectedSlot = slot, alarmPlan = updatedPlan, isTooltipVisible = false)
+            copy(
+                selectedSlot = slot,
+                alarmPlan = updatedPlan,
+                isTooltipVisible = false,
+                scheduleSelection = DurScheduleSelection.Preset(slot),
+            )
         }
+    }
+
+    private fun applyCustomSchedule(spec: CustomScheduleSpec) {
+        if (currentState.phase is DurAnalysisPhase.RegisteringAlarms) return
+        if (currentState.prescription == null) return
+        val updatedPlan = DoseScheduleCalculator.buildCustomAlarmPlan(
+            spec = spec,
+            now = clockProvider.nowEpochMinutes(),
+            localHourMinute = clockProvider.currentHourMinute(),
+        )
+        updateEvaluatedContent {
+            copy(
+                selectedSlot = updatedPlan.firstSlot,
+                alarmPlan = updatedPlan,
+                isTooltipVisible = false,
+                scheduleSelection = DurScheduleSelection.Custom(spec),
+            )
+        }
+        updateState { copy(sheetState = DurSheetState.Hidden) }
     }
 
     private fun restoreSettledIfRegistering(generation: Int, errorMessage: String? = null) {
@@ -861,6 +912,7 @@ fun DurResultScreen(
                                 state = state,
                                 isCompactConflictMode = state.hasConflicts,
                                 onSelectSlot = { slot -> onIntent(DurResultIntent.SelectFirstDoseSlot(slot)) },
+                                onOpenCustomSchedule = { onIntent(DurResultIntent.OpenCustomScheduleSheet) },
                                 onDismissTooltip = { onIntent(DurResultIntent.DismissTooltip) },
                             )
                         }
@@ -924,6 +976,38 @@ fun DurResultScreen(
                     onDismissWithoutAlarms = { onIntent(DurResultIntent.DismissWithoutAlarms) },
                 )
             }
+        }
+
+        if (state.sheetState is DurSheetState.CustomSchedule) {
+            val rx = state.prescription
+            val existingCustom = (state.scheduleSelection as? DurScheduleSelection.Custom)?.spec
+            val defaultDaily = (rx?.dailyCount ?: 3).coerceIn(1, 3)
+            val defaultTimes = when (defaultDaily) {
+                1 -> listOf(8 * 60)
+                2 -> listOf(8 * 60, 18 * 60 + 30)
+                else -> listOf(8 * 60, 12 * 60 + 30, 18 * 60 + 30)
+            }
+            val initialTimes = existingCustom?.dailyTimesMinuteOfDay ?: defaultTimes
+            val initialDays = existingCustom?.totalDays ?: (rx?.totalDays ?: 3).coerceIn(1, 90)
+            val initialStartOffset = existingCustom?.startDayOffset ?: 0
+
+            YakCustomScheduleBottomSheet(
+                initialStartDayOffset = initialStartOffset,
+                initialDailyTimesMinuteOfDay = initialTimes,
+                initialTotalDays = initialDays,
+                onApply = { startOffset, times, days ->
+                    onIntent(
+                        DurResultIntent.ApplyCustomSchedule(
+                            CustomScheduleSpec(
+                                startDayOffset = startOffset,
+                                dailyTimesMinuteOfDay = times,
+                                totalDays = days,
+                            ),
+                        ),
+                    )
+                },
+                onDismiss = { onIntent(DurResultIntent.DismissCustomScheduleSheet) },
+            )
         }
     }
 }
@@ -1483,6 +1567,7 @@ private fun FirstDoseSelectionCard(
     state: DurResultUiState,
     isCompactConflictMode: Boolean,
     onSelectSlot: (FirstDoseSlot) -> Unit,
+    onOpenCustomSchedule: () -> Unit,
     onDismissTooltip: () -> Unit,
 ) {
     val cardTitle = when {
@@ -1490,6 +1575,7 @@ private fun FirstDoseSelectionCard(
         isCompactConflictMode -> "첫 복용 시간"
         else -> "첫 복용을 언제 시작할까요?"
     }
+    val customSelection = state.scheduleSelection as? DurScheduleSelection.Custom
 
     Column(
         modifier = Modifier
@@ -1499,12 +1585,67 @@ private fun FirstDoseSelectionCard(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(
-            text = cardTitle,
-            fontSize = if (isCompactConflictMode) 15.sp else 16.sp,
-            fontWeight = FontWeight.Bold,
-            color = YakColors.TextPrimary,
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = cardTitle,
+                fontSize = if (isCompactConflictMode) 15.sp else 16.sp,
+                fontWeight = FontWeight.Bold,
+                color = YakColors.TextPrimary,
+                modifier = Modifier.weight(1f),
+            )
+            Box(
+                modifier = Modifier
+                    .heightIn(min = 36.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(enabled = !state.isRegisteringAlarms, role = Role.Button) {
+                        onOpenCustomSchedule()
+                    }
+                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                    .testTag(YakTestTags.DUR_CUSTOM_SCHEDULE_BTN),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (customSelection != null) "수정 ›" else "직접 설정하기 ›",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = YakColors.OnSafeGreenTint,
+                )
+            }
+        }
+
+        if (customSelection != null) {
+            val timesText = customSelection.spec.dailyTimesMinuteOfDay
+                .joinToString(" · ") { DoseScheduleCalculator.formatMinuteOfDayKorean(it) }
+            val startLabel = when (customSelection.spec.startDayOffset) {
+                0 -> "오늘"
+                1 -> "내일"
+                2 -> "모레"
+                else -> "${customSelection.spec.startDayOffset}일 뒤"
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(YakColors.SafeGreenTint)
+                    .border(1.dp, YakColors.SafeGreen, RoundedCornerShape(12.dp))
+                    .clickable(enabled = !state.isRegisteringAlarms, role = Role.Button) {
+                        onOpenCustomSchedule()
+                    }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+            ) {
+                Text(
+                    text = "$startLabel 시작 · 하루 ${customSelection.spec.dailyCount}번 ($timesText) · ${customSelection.spec.totalDays}일",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = YakColors.OnSafeGreenTint,
+                    lineHeight = 18.sp,
+                )
+            }
+        }
 
         val rec = state.recommendation
         val options = rec?.options.orEmpty()
@@ -1575,7 +1716,7 @@ private fun FirstDoseSelectionCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 options.forEach { opt ->
-                    val selected = opt.slot == state.selectedSlot
+                    val selected = state.scheduleSelection is DurScheduleSelection.Preset && opt.slot == state.selectedSlot
                     val chipsEnabled = !state.isRegisteringAlarms
                     Column(
                         modifier = Modifier

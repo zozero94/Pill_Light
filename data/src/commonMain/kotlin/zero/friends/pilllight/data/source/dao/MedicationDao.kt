@@ -268,6 +268,48 @@ interface MedicationDao {
     @Query("DELETE FROM dose_schedule WHERE prescriptionId IN (:prescriptionIds) AND status = 'PENDING'")
     suspend fun deletePendingSchedulesForPrescriptions(prescriptionIds: List<String>)
 
+    @Query("DELETE FROM dose_schedule WHERE prescriptionId IN (:prescriptionIds)")
+    suspend fun deleteAllSchedulesForPrescriptions(prescriptionIds: List<String>)
+
+    @Query("DELETE FROM active_medication WHERE id IN (:medicationIds)")
+    suspend fun deleteMedicationsByIds(medicationIds: List<String>)
+
+    @Transaction
+    suspend fun updateCardGroupAlarmScheduleAtomic(
+        prescriptionIds: List<String>,
+        newPendingSchedules: List<DoseScheduleEntity>,
+        medications: List<ActiveMedicationEntity>,
+    ) {
+        if (prescriptionIds.isNotEmpty()) {
+            prescriptionIds.chunked(400).forEach { chunk ->
+                deletePendingSchedulesForPrescriptions(chunk)
+            }
+        }
+        if (newPendingSchedules.isNotEmpty()) {
+            upsertSchedules(newPendingSchedules)
+        }
+        if (medications.isNotEmpty()) {
+            updateMedications(medications)
+        }
+    }
+
+    @Transaction
+    suspend fun deleteCardGroupPermanentlyAtomic(
+        prescriptionIds: List<String>,
+        medicationIds: List<String>,
+    ) {
+        if (prescriptionIds.isNotEmpty()) {
+            prescriptionIds.chunked(400).forEach { chunk ->
+                deleteAllSchedulesForPrescriptions(chunk)
+            }
+        }
+        if (medicationIds.isNotEmpty()) {
+            medicationIds.chunked(400).forEach { chunk ->
+                deleteMedicationsByIds(chunk)
+            }
+        }
+    }
+
     @Transaction
     suspend fun deleteFolderSafe(folderId: String) {
         deleteFolderById(folderId)

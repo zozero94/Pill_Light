@@ -1,6 +1,7 @@
 package zero.friends.pilllight.domain.usecase
 
 import kotlin.math.floor
+import zero.friends.pilllight.core.model.CustomScheduleSpec
 import zero.friends.pilllight.core.model.DoseAlarmPlan
 import zero.friends.pilllight.core.model.EpochMinute
 import zero.friends.pilllight.core.model.FirstDoseOption
@@ -179,6 +180,69 @@ object DoseScheduleCalculator {
             firstDoseLabel = firstLabel,
             completionLabel = "$dayPrefix $lastMealName(${safeTotal}포)",
         )
+    }
+
+    fun buildCustomAlarmPlan(
+        spec: CustomScheduleSpec,
+        now: EpochMinute,
+        localHourMinute: Pair<Int, Int>? = null,
+    ): DoseAlarmPlan {
+        val safeTimes = spec.dailyTimesMinuteOfDay
+            .map { it.coerceIn(0, (MINUTES_PER_DAY - 1L).toInt()) }
+            .distinct()
+            .sorted()
+            .ifEmpty { listOf(MORNING_MINUTE_OF_DAY.toInt()) }
+            .take(3)
+        val safeDaily = safeTimes.size
+        val safeDays = spec.totalDays.coerceIn(1, 90)
+        val safeTotal = (safeDaily * safeDays).coerceAtLeast(1)
+        val safeStartOffset = spec.startDayOffset.coerceAtLeast(0)
+        val localMinuteOfDay = localHourMinute?.let { (h, m) ->
+            (h * 60L + m).coerceIn(0L, MINUTES_PER_DAY - 1L)
+        } ?: ((now.value % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY
+        val dayStart = if (localHourMinute != null) {
+            now - localMinuteOfDay
+        } else {
+            EpochMinute((now.value / MINUTES_PER_DAY) * MINUTES_PER_DAY)
+        }
+
+        val alarms = mutableListOf<EpochMinute>()
+        var day = safeStartOffset
+        while (alarms.size < safeTotal) {
+            for (minuteOfDay in safeTimes) {
+                if (alarms.size >= safeTotal) break
+                val candidate = dayStart + day * MINUTES_PER_DAY + minuteOfDay.toLong()
+                if (safeStartOffset == 0 && candidate < now) continue
+                alarms += candidate
+            }
+            day++
+        }
+
+        val firstDayTime = resolveLocalDayTime(alarms.first(), dayStart)
+        val lastDayTime = resolveLocalDayTime(alarms.last(), dayStart)
+        val firstLabel = "${formatRelativeDayPrefix(firstDayTime.dayDelta)} ${
+            formatMinuteOfDayKorean(firstDayTime.minuteOfDay.toInt())
+        }(1포)"
+        val completionLabel = "${formatRelativeDayPrefix(lastDayTime.dayDelta)} ${
+            mealNameForMinute(lastDayTime.minuteOfDay)
+        }(${safeTotal}포)"
+
+        return DoseAlarmPlan(
+            firstSlot = when (firstDayTime.dayDelta) {
+                0 -> FirstDoseSlot.IMMEDIATE_CURRENT_MEAL
+                else -> FirstDoseSlot.TOMORROW_MORNING
+            },
+            totalDoses = safeTotal,
+            dailyCount = safeDaily,
+            alarmEpochMinutes = alarms,
+            firstDoseLabel = firstLabel,
+            completionLabel = completionLabel,
+        )
+    }
+
+    fun formatMinuteOfDayKorean(minuteOfDay: Int): String {
+        val clamped = ((minuteOfDay % 1440) + 1440) % 1440
+        return formatKoreanTime(clamped / 60, clamped % 60)
     }
 
     fun formatSlotScheduleLabel(

@@ -219,6 +219,20 @@ class RoomMedicationRepositoryTest {
                 current.filterValues { !(it.prescriptionId in rxSet && it.status == DoseScheduleStatus.PENDING.name) }
             }
         }
+
+        override suspend fun deleteAllSchedulesForPrescriptions(prescriptionIds: List<String>) {
+            val rxSet = prescriptionIds.toSet()
+            schedules.update { current ->
+                current.filterValues { it.prescriptionId !in rxSet }
+            }
+        }
+
+        override suspend fun deleteMedicationsByIds(medicationIds: List<String>) {
+            val idSet = medicationIds.toSet()
+            items.update { current ->
+                current.filterValues { it.id !in idSet }
+            }
+        }
     }
 
     @Test

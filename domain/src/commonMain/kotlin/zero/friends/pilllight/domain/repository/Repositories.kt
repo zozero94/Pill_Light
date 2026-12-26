@@ -65,6 +65,16 @@ interface MedicationRepository {
     suspend fun unmergeCardGroup(cardGroupId: CardGroupId) = Unit
     suspend fun reorderCardGroups(orderedCardGroupIds: List<CardGroupId>) = Unit
     suspend fun completeCardGroup(cardGroupId: CardGroupId, completedAt: EpochMinute) = Unit
+    suspend fun renameCardGroup(cardGroupId: CardGroupId, newTitle: String) = Unit
+    suspend fun updateCardGroupAlarmSchedule(
+        cardGroupId: CardGroupId,
+        alarmEnabled: Boolean,
+        alarmEpochMinutes: List<EpochMinute>,
+        dailyCount: Int,
+        totalDoses: Int,
+        mealRelation: String,
+    ) = Unit
+    suspend fun deleteCardGroupPermanently(cardGroupId: CardGroupId) = Unit
     suspend fun getUpcomingPendingAlarmMinutes(from: EpochMinute, limit: Int = 30): List<EpochMinute> = emptyList()
 
     suspend fun loadInitialTimelineWindow(pageSize: Int = 20): DoseTimelineWindow
