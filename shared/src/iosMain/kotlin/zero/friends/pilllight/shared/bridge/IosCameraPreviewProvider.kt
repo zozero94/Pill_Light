@@ -90,8 +90,8 @@ import platform.posix.QOS_CLASS_USER_INITIATED
 import platform.posix.memcpy
 import kotlin.math.roundToInt
 
-private const val IOS_MAX_IMAGE_DIMENSION_PX = 1600.0
-private const val IOS_JPEG_OUTPUT_QUALITY = 0.82
+private const val IOS_MAX_IMAGE_DIMENSION_PX = 2048.0
+private const val IOS_JPEG_OUTPUT_QUALITY = 0.90
 private const val IOS_MAX_RAW_IMAGE_BYTES = 32L * 1024L * 1024L
 private const val IOS_MAX_SOURCE_DIMENSION_PX = 20_000
 private const val IOS_MAX_SOURCE_PIXELS = 100_000_000L

@@ -53,8 +53,8 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
-private const val MAX_IMAGE_DIMENSION_PX = 1600
-private const val JPEG_OUTPUT_QUALITY = 82
+private const val MAX_IMAGE_DIMENSION_PX = 2048
+private const val JPEG_OUTPUT_QUALITY = 90
 private const val JPEG_BUFFER_INITIAL_BYTES = 64 * 1024
 internal const val MAX_RAW_GALLERY_BYTES = 32 * 1024 * 1024
 internal const val MAX_SOURCE_DIMENSION_PX = 20_000
@@ -89,13 +89,13 @@ class AndroidCameraPreviewProvider : CameraPreviewProvider {
         val preview = remember { Preview.Builder().build() }
         val imageCapture = remember {
             ImageCapture.Builder()
-                .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
                 .setJpegQuality(JPEG_OUTPUT_QUALITY)
                 .setResolutionSelector(
                     ResolutionSelector.Builder()
                         .setResolutionStrategy(
                             ResolutionStrategy(
-                                Size(1200, MAX_IMAGE_DIMENSION_PX),
+                                Size(1536, MAX_IMAGE_DIMENSION_PX),
                                 ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
                             ),
                         )

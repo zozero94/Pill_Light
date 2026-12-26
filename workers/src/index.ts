@@ -40,12 +40,22 @@ type WorkerEnv = Env & {
   GEMINI_PROXY?: DurableObjectNamespace<GeminiRegionProxy>;
 };
 
+type GeminiOcrTier = "fast" | "accurate";
+
 export class GeminiRegionProxy extends DurableObject<WorkerEnv> {
   async extractBag(
     cleanBase64: string,
     mimeType: string,
+    tier: GeminiOcrTier = "fast",
+    budgetMs: number = GEMINI_TOTAL_BUDGET_MS,
   ): Promise<{ model: string; result: GeminiExtractedPrescription } | null> {
-    const outcome = await extractPrescriptionWithGemini(this.env.GEMINI_API_KEY, cleanBase64, mimeType);
+    const outcome = await extractPrescriptionWithGemini(
+      this.env.GEMINI_API_KEY,
+      cleanBase64,
+      mimeType,
+      tier,
+      budgetMs,
+    );
     return outcome.extracted;
   }
 }
@@ -165,11 +175,15 @@ const GEMINI_PER_MODEL_TIMEOUT_MS = 9_500;
 const DEFAULT_EFFICACY_FALLBACK = "처방약 (약봉투 복약안내 확인)";
 const EXTENDED_RELEASE_CAUTION = "쪼개 먹기 금지";
 const QUOTA_ERROR_REGEX = /free tier daily row (write|read) limit/i;
-const GEMINI_MODELS = [
+const GEMINI_FAST_MODELS = [
   "gemini-3.5-flash-lite",
   "gemini-3.1-flash-lite",
   "gemini-helium",
   "gemini-flash-lite-latest",
+] as const;
+const GEMINI_ACCURATE_MODELS = [
+  "gemini-3.8-flash",
+  "gemini-3.6-flash",
 ] as const;
 const GEO_RESTRICTED_COLOS = new Set(["HKG", "MFM", "SZX", "CAN", "PVG", "PEK"]);
 const ROLLING_PILL_PAGES_PER_TICK = 12;
@@ -397,7 +411,15 @@ async function handleBagParse(
   }
 
   const shardSeed = devQuotaKey ?? ipQuotaKey;
-  const routeOutcome = await extractWithGeoRouting(request, env, shardSeed, cleanBase64, mimeType);
+  const routeOutcome = await extractWithGeoRouting(
+    request,
+    env,
+    shardSeed,
+    cleanBase64,
+    mimeType,
+    "fast",
+    14_000,
+  );
   if (!routeOutcome.extracted) {
     ctx.waitUntil(rollbackQuota(env.PILL_LIGHT_DB, consumed, kstDate));
     console.error(
@@ -418,15 +440,50 @@ async function handleBagParse(
     );
   }
 
-  const extracted = routeOutcome.extracted;
-  const verification = verifyExtractedDrugs(extracted.result);
-  const uniqueNames = verification.acceptedNames.slice(0, MAX_DRUGS_PER_BAG);
+  let extracted = routeOutcome.extracted;
+  let verification = verifyExtractedDrugs(extracted.result);
+  let uniqueNames = verification.acceptedNames.slice(0, MAX_DRUGS_PER_BAG);
+  let alreadyEscalated = false;
+  let modelUsedLabel = extracted.model;
+
+  // Escalation Trigger 1: 0 drugs detected in fast pass -> retry once with accurate tier
+  if (uniqueNames.length === 0 && Date.now() - startedAt < 12_000) {
+    alreadyEscalated = true;
+    const pass2Budget = Math.min(12_000, 26_000 - (Date.now() - startedAt));
+    const pass2Route = await extractWithGeoRouting(
+      request,
+      env,
+      shardSeed,
+      cleanBase64,
+      mimeType,
+      "accurate",
+      pass2Budget,
+    );
+    if (pass2Route.extracted) {
+      const pass2Verification = verifyExtractedDrugs(pass2Route.extracted.result);
+      const pass2Names = pass2Verification.acceptedNames.slice(0, MAX_DRUGS_PER_BAG);
+      if (pass2Names.length > 0) {
+        modelUsedLabel = `${extracted.model}->${pass2Route.extracted.model}`;
+        extracted = pass2Route.extracted;
+        verification = pass2Verification;
+        uniqueNames = pass2Names;
+        console.log(
+          JSON.stringify({
+            event: "bag_parse_escalated",
+            trigger: "zero_drugs",
+            modelUsed: modelUsedLabel,
+            acceptedCount: uniqueNames.length,
+          }),
+        );
+      }
+    }
+  }
 
   if (uniqueNames.length === 0) {
     console.log(
       JSON.stringify({
         event: "bag_parse_no_drugs",
-        model: extracted.model,
+        model: modelUsedLabel,
         rawCandidateCount: verification.rawCandidateCount,
         droppedCautionCount: verification.droppedCautionCount,
         droppedUngroundedCount: verification.droppedUngroundedCount,
@@ -443,11 +500,81 @@ async function handleBagParse(
   }
 
   const typoBudget: TypoBudget = { remaining: 2 };
-  const enrichedResults = await mapWithConcurrency(
+  let enrichedResults = await mapWithConcurrency(
     uniqueNames,
     3,
     (name) => resolveAndEnrichDrug(name, env, typoBudget),
   );
+
+  // Escalation Trigger 2: >=1 unmatched ocr_* drug -> retry once with accurate tier, reusing matched Pass 1 results
+  const pass1MatchedCount = enrichedResults.filter((r) => !r.drug.itemSeq.startsWith("ocr_")).length;
+  const pass1UnmatchedCount = enrichedResults.length - pass1MatchedCount;
+  if (pass1UnmatchedCount > 0 && !alreadyEscalated && Date.now() - startedAt < 16_000) {
+    alreadyEscalated = true;
+    const pass2Budget = Math.min(12_000, 26_000 - (Date.now() - startedAt));
+    const pass2Route = await extractWithGeoRouting(
+      request,
+      env,
+      shardSeed,
+      cleanBase64,
+      mimeType,
+      "accurate",
+      pass2Budget,
+    );
+    if (pass2Route.extracted) {
+      const pass2Verification = verifyExtractedDrugs(pass2Route.extracted.result);
+      const pass2Names = pass2Verification.acceptedNames.slice(0, MAX_DRUGS_PER_BAG);
+      if (pass2Names.length > 0) {
+        const matchedByStem = new Map<string, (typeof enrichedResults)[number]>();
+        for (let i = 0; i < enrichedResults.length; i += 1) {
+          const r = enrichedResults[i];
+          if (r.drug.itemSeq.startsWith("ocr_")) continue;
+          const rawStem = extractCoreProductStem(uniqueNames[i] ?? "");
+          const drugStem = extractCoreProductStem(r.drug.name);
+          if (rawStem.length >= 2 && !matchedByStem.has(rawStem)) matchedByStem.set(rawStem, r);
+          if (drugStem.length >= 2 && !matchedByStem.has(drugStem)) matchedByStem.set(drugStem, r);
+        }
+
+        const pass2Results = await mapWithConcurrency(
+          pass2Names,
+          3,
+          async (name) => {
+            const stem = extractCoreProductStem(name);
+            const reused = stem.length >= 2 ? matchedByStem.get(stem) : undefined;
+            if (reused) return reused;
+            return resolveAndEnrichDrug(name, env, typoBudget);
+          },
+        );
+
+        const pass2MatchedCount = pass2Results.filter((r) => !r.drug.itemSeq.startsWith("ocr_")).length;
+        const pass2UnmatchedCount = pass2Results.length - pass2MatchedCount;
+        const improved =
+          pass2MatchedCount > pass1MatchedCount ||
+          (pass2MatchedCount === pass1MatchedCount && pass2UnmatchedCount < pass1UnmatchedCount);
+
+        console.log(
+          JSON.stringify({
+            event: "bag_parse_escalated",
+            trigger: "unmatched_drug",
+            adopted: improved,
+            modelUsed: `${extracted.model}->${pass2Route.extracted.model}`,
+            pass1MatchedCount,
+            pass1UnmatchedCount,
+            pass2MatchedCount,
+            pass2UnmatchedCount,
+          }),
+        );
+
+        if (improved) {
+          modelUsedLabel = `${extracted.model}->${pass2Route.extracted.model}`;
+          extracted = pass2Route.extracted;
+          verification = pass2Verification;
+          uniqueNames = pass2Names;
+          enrichedResults = pass2Results;
+        }
+      }
+    }
+  }
 
   const drugsToCache = enrichedResults.filter((r) => r.shouldCache).map((r) => r.drug);
   // Apply per-bag printed guidance only to the response (never overwrite shared D1 drug catalog)
@@ -554,7 +681,7 @@ async function handleBagParse(
   const nonPillFormCount = enrichedResults.filter((r) => r.isNonPill).length;
   const mfdsTimeoutCount = enrichedResults.filter((r) => r.hadMfdsFailure).length;
   const diagnostics: ParseDiagnosticsDto = {
-    modelUsed: extracted.model,
+    modelUsed: modelUsedLabel,
     rawCandidateCount: verification.rawCandidateCount,
     acceptedCount: drugs.length,
     droppedCautionCount: verification.droppedCautionCount,
@@ -1041,6 +1168,8 @@ async function extractWithGeoRouting(
   shardSeed: string,
   cleanBase64: string,
   mimeType: string,
+  tier: GeminiOcrTier = "fast",
+  budgetMs: number = GEMINI_TOTAL_BUDGET_MS,
 ): Promise<{
   extracted: { model: string; result: GeminiExtractedPrescription } | null;
   colo: string;
@@ -1055,14 +1184,15 @@ async function extractWithGeoRouting(
       const shardHex = shardSeed.slice(-1) || "0";
       const stub = env.GEMINI_PROXY.getByName(`wnam-${shardHex}`, {
         locationHint: "wnam",
-        retry: { maxRetries: 0, timeoutMs: 24_000 },
+        retry: { maxRetries: 0, timeoutMs: Math.min(24_000, budgetMs + 4_000) },
       });
-      return await stub.extractBag(cleanBase64, mimeType);
+      return await stub.extractBag(cleanBase64, mimeType, tier, budgetMs);
     } catch (err) {
       console.error(
         JSON.stringify({
           event: "gemini_geo_proxy_error",
           colo,
+          tier,
           error: err instanceof Error ? err.message : String(err),
         }),
       );
@@ -1071,27 +1201,45 @@ async function extractWithGeoRouting(
   };
 
   if (GEO_RESTRICTED_COLOS.has(colo) && env.GEMINI_PROXY) {
-    console.log(JSON.stringify({ event: "gemini_geo_proxy_routed", colo }));
+    console.log(JSON.stringify({ event: "gemini_geo_proxy_routed", colo, tier }));
     const proxied = await callUsWestProxy();
     return { extracted: proxied, colo, usedProxy: true, lastHttpStatus: proxied ? 200 : 503 };
   }
 
-  const direct = await extractPrescriptionWithGemini(env.GEMINI_API_KEY, cleanBase64, mimeType);
+  const direct = await extractPrescriptionWithGemini(
+    env.GEMINI_API_KEY,
+    cleanBase64,
+    mimeType,
+    tier,
+    budgetMs,
+  );
   if (direct.extracted) {
     return { extracted: direct.extracted, colo, usedProxy: false, lastHttpStatus: 200 };
   }
   if (direct.isGeoBlocked && env.GEMINI_PROXY) {
-    console.log(JSON.stringify({ event: "gemini_geo_proxy_fallback", colo }));
+    console.log(JSON.stringify({ event: "gemini_geo_proxy_fallback", colo, tier }));
     const proxied = await callUsWestProxy();
     return { extracted: proxied, colo, usedProxy: true, lastHttpStatus: proxied ? 200 : 503 };
   }
   return { extracted: null, colo, usedProxy: false, lastHttpStatus: direct.lastHttpStatus };
 }
 
+function buildGeminiGenerationConfig(model: string): { thinking_level: string } | undefined {
+  if (model === "gemini-3.8-flash" || model === "gemini-3.6-flash") {
+    return { thinking_level: "low" };
+  }
+  if (model === "gemini-3.5-flash-lite") {
+    return { thinking_level: "minimal" };
+  }
+  return undefined;
+}
+
 async function extractPrescriptionWithGemini(
   apiKey: string,
   cleanBase64: string,
   mimeType: string,
+  tier: GeminiOcrTier = "fast",
+  totalBudgetMs: number = GEMINI_TOTAL_BUDGET_MS,
 ): Promise<{
   extracted: { model: string; result: GeminiExtractedPrescription } | null;
   lastHttpStatus: number;
@@ -1099,7 +1247,7 @@ async function extractPrescriptionWithGemini(
 }> {
   const systemInstruction =
     "당신은 한국 약봉투 OCR 검증기입니다. 사진에 실제로 인쇄된 글자만 읽고 절대 추측하거나 없는 상표명을 지어내지 마세요. " +
-    "비슷하게 생긴 한글 초성(예: ㅍ/ㅋ, ㄹ/ㅌ, ㅁ/ㅂ, ㅅ/ㅈ)은 약품명 문맥과 글자 획을 자세히 확인해 정확히 전사하세요. " +
+    "비슷하게 생긴 한글 자모(예: 정/전, 엘/앨/렐, 탄/단/란/만, ㅍ/ㅋ, ㄹ/ㅌ, ㅁ/ㅂ, ㅅ/ㅈ)는 약품명 문맥과 글자 획을 자세히 확대해 확인하고 정확히 전사하세요. " +
     "특히 복약 주의사항 문구(예: '타이레놀 등 타 진통제와 중복 복용 금지', '아스피린 복용 환자 주의')에 예시로 적힌 약이나 성분 설명은 조제 약품이 아니므로 반드시 CAUTION_NOTE 또는 INGREDIENT_DESC로 분류하세요. " +
     "사진에 성분명(예: 아세트아미노펜)만 적혀 있을 때 임의의 유명 상표명(예: 타이레놀)으로 바꾸지 마세요.";
 
@@ -1142,29 +1290,32 @@ async function extractPrescriptionWithGemini(
     },
   };
 
-  const deadlineAt = Date.now() + GEMINI_TOTAL_BUDGET_MS;
+  const models = tier === "accurate" ? GEMINI_ACCURATE_MODELS : GEMINI_FAST_MODELS;
+  const deadlineAt = Date.now() + totalBudgetMs;
   let lastHttpStatus = 0;
   let isGeoBlocked = false;
 
-  for (const model of GEMINI_MODELS) {
+  for (const model of models) {
     const remainingMs = deadlineAt - Date.now();
     if (remainingMs < 3_000) break;
-    const timeoutMs = Math.min(GEMINI_PER_MODEL_TIMEOUT_MS, remainingMs);
+    const timeoutMs = Math.min(tier === "accurate" ? 11_000 : GEMINI_PER_MODEL_TIMEOUT_MS, remainingMs);
+    const generationConfig = buildGeminiGenerationConfig(model);
 
     try {
-      const body = JSON.stringify({
+      const requestPayload: Record<string, unknown> = {
         model,
         store: false,
         system_instruction: systemInstruction,
-        generation_config: {
-          temperature: 0,
-        },
         input: [
           { type: "text", text: prompt },
-          { type: "image", data: cleanBase64, mime_type: mimeType },
+          { type: "image", data: cleanBase64, mime_type: mimeType, resolution: "ultra_high" },
         ],
         response_format: responseFormat,
-      });
+      };
+      if (generationConfig) {
+        requestPayload.generation_config = generationConfig;
+      }
+      const body = JSON.stringify(requestPayload);
 
       const resp = await fetch("https://generativelanguage.googleapis.com/v1/interactions", {
         method: "POST",
