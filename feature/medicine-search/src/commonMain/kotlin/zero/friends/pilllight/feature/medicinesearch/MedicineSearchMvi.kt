@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -165,12 +166,16 @@ class MedicineSearchViewModel(
 
             is MedicineSearchIntent.QueryChanged -> {
                 val query = intent.query
-                updateState { copy(query = query, isSearching = query.trim().length >= 2) }
+                val trimmed = query.trim()
                 searchJob?.cancel()
+                if (trimmed.length < 2) {
+                    searchJob = null
+                    updateState { copy(query = query, results = emptyList(), isSearching = false) }
+                    return
+                }
+                updateState { copy(query = query, isSearching = true) }
                 searchJob = viewModelScope.launch {
-                    if (query.trim().length >= 2) {
-                        delay(SEARCH_DEBOUNCE_MS)
-                    }
+                    delay(SEARCH_DEBOUNCE_MS)
                     val matched = searchDrugsUseCase(query)
                     updateState { copy(results = matched, isSearching = false) }
                 }
@@ -408,13 +413,41 @@ fun MedicineSearchScreen(
         }
 
         val displayResults = state.filteredResults
+        val trimmedQuery = state.query.trim()
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (!state.isSearching && displayResults.isEmpty() && state.query.trim().length >= 2) {
-                Text(
-                    text = "일치하는 의약품·영양제를 찾지 못했어요. 제품명 2글자 이상으로 다시 검색해 보세요.",
-                    fontSize = 13.sp,
-                    color = YakColors.TextMuted,
-                )
+            val emptyMessage: Pair<String, String>? = when {
+                trimmedQuery.isEmpty() && state.isReplaceMode ->
+                    "바꿀 약 이름을 입력해 보세요" to "약봉투에 적힌 제품명 2글자 이상을 입력해 주세요"
+                trimmedQuery.isEmpty() ->
+                    "약 이름이나 성분을 입력해 보세요" to "식약처 의약품·영양제를 2글자 이상으로 찾을 수 있어요"
+                trimmedQuery.length == 1 ->
+                    "한 글자만 더 입력해 주세요" to "2글자 이상 입력하면 식약처 사전에서 바로 찾아요"
+                !state.isSearching && displayResults.isEmpty() ->
+                    "일치하는 의약품·영양제를 찾지 못했어요." to "제품명 2글자 이상으로 다시 검색해 보세요."
+                else -> null
+            }
+            if (emptyMessage != null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 48.dp, horizontal = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = emptyMessage.first,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = YakColors.TextPrimary,
+                        textAlign = TextAlign.Center,
+                    )
+                    Text(
+                        text = emptyMessage.second,
+                        fontSize = 13.sp,
+                        color = YakColors.TextSecondary,
+                        textAlign = TextAlign.Center,
+                    )
+                }
             }
             displayResults.take(20).forEach { drug ->
                 val isAddingThis = state.addingItemSeq == drug.itemSeq

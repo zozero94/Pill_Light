@@ -122,9 +122,41 @@ class MedicineSearchViewModelTest {
     }
 
     @Test
+    fun emptyAndSingleCharQueriesShowEmptyResultsWithoutSearching() = runTest(dispatcher) {
+        val recordedQueries = mutableListOf<String>()
+        val seeded = listOf(
+            DrugSummary(ItemSeq("202100001"), "타이레놀정 500mg", IngredientCode("INGR_ACET"), "아세트아미노펜", "해열진통", "해열"),
+        )
+        val catalog = object : DrugCatalogRepository {
+            override suspend fun getAllDrugs(): List<DrugSummary> = seeded
+            override suspend fun getContraindicationPairs(): Set<Pair<IngredientCode, IngredientCode>> = emptySet()
+            override suspend fun searchRemoteDrugs(query: String): List<DrugSummary> {
+                recordedQueries += query
+                return emptyList()
+            }
+        }
+        val vm = MedicineSearchViewModel(
+            searchDrugsUseCase = SearchDrugsByChoseongUseCase(catalog),
+            medicationRepository = FakeMedicationRepository(),
+            clockProvider = FakeClockProvider(),
+        )
+        advanceUntilIdle()
+
+        assertTrue(vm.state.value.results.isEmpty())
+        assertEquals(false, vm.state.value.isSearching)
+        assertTrue(recordedQueries.isEmpty())
+
+        vm.onIntent(MedicineSearchIntent.QueryChanged("타"))
+        advanceUntilIdle()
+        assertTrue(vm.state.value.results.isEmpty())
+        assertEquals(false, vm.state.value.isSearching)
+        assertTrue(recordedQueries.isEmpty())
+    }
+
+    @Test
     fun filterChipsSeparateMedicineAndSupplementResults() = runTest(dispatcher) {
         val mixed = listOf(
-            DrugSummary(ItemSeq("202100001"), "타이레놀정 500mg", IngredientCode("MFDS_202100001"), "아세트아미노펜", "", "해열진통제"),
+            DrugSummary(ItemSeq("202100001"), "비타펜정 500mg", IngredientCode("MFDS_202100001"), "아세트아미노펜", "", "해열진통제"),
             DrugSummary(ItemSeq("HTFS_100"), "고려은단 비타민C", IngredientCode("HTFS_100"), "고려은단", "영양제", "항산화"),
             DrugSummary(ItemSeq("v1"), "비타민D", IngredientCode("INGR_VITD"), "비타민D", "영양제", "뼈 건강"),
         )
@@ -135,13 +167,18 @@ class MedicineSearchViewModelTest {
         )
         advanceUntilIdle()
 
+        assertTrue(vm.state.value.filteredResults.isEmpty())
+
+        vm.onIntent(MedicineSearchIntent.QueryChanged("비타"))
+        advanceUntilIdle()
+
         assertEquals(3, vm.state.value.filteredResults.size)
 
         vm.onIntent(MedicineSearchIntent.SelectFilter(MedicineSearchFilter.MEDICINE))
         assertEquals(listOf(ItemSeq("202100001")), vm.state.value.filteredResults.map { it.itemSeq })
 
         vm.onIntent(MedicineSearchIntent.SelectFilter(MedicineSearchFilter.SUPPLEMENT))
-        assertEquals(listOf(ItemSeq("HTFS_100"), ItemSeq("v1")), vm.state.value.filteredResults.map { it.itemSeq })
+        assertEquals(listOf(ItemSeq("v1"), ItemSeq("HTFS_100")), vm.state.value.filteredResults.map { it.itemSeq })
     }
 
     @Test
