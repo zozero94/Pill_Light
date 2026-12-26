@@ -336,6 +336,38 @@ export function sanitizeEfficacyGroup(raw: string | null | undefined): string {
   return trimmed;
 }
 
+const GENERIC_FALLBACK_CLASS_LABELS = new Set([
+  "처방약 (약봉투 복약안내 확인)",
+  "식약처 등록 의약품",
+  "식약처 등록 건강기능식품",
+  "일반의약품",
+  "전문의약품",
+]);
+
+export function normalizeDrugClassLabel(raw: string): string {
+  const cleaned = (raw ?? "")
+    .replace(/^\[\d+\]\s*/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned || GENERIC_FALLBACK_CLASS_LABELS.has(cleaned)) return "";
+  return cleaned;
+}
+
+export function stripLeadingDrugClass(guidance: string, drugClass: string): string {
+  const trimmedGuidance = (guidance ?? "").replace(/\s+/g, " ").trim();
+  const trimmedClass = normalizeDrugClassLabel(drugClass);
+  if (!trimmedGuidance || !trimmedClass) return trimmedGuidance;
+  if (trimmedGuidance === trimmedClass) return "";
+  if (trimmedGuidance.startsWith(trimmedClass)) {
+    const rest = trimmedGuidance
+      .slice(trimmedClass.length)
+      .replace(/^[\s·•:|\-/]+/, "")
+      .trim();
+    return rest;
+  }
+  return trimmedGuidance;
+}
+
 export function summarizeEasyDrugEfficacy(raw: string, maxLen: number = 48): string {
   if (!raw) return "";
   const stripped = raw

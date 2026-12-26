@@ -7,10 +7,12 @@ import {
   isNonPillDosageForm,
   isSingleCharOcrTypoCandidate,
   isVerifiedProductNameMatch,
+  normalizeDrugClassLabel,
   parsePrimaryMaterialName,
   sanitizeDrugName,
   sanitizeEfficacyGroup,
   stripDosageSuffix,
+  stripLeadingDrugClass,
   summarizeEasyDrugEfficacy,
   verifyExtractedDrugs,
 } from "../src/verifier.ts";
@@ -256,4 +258,22 @@ test("triple-combination and trailing bare dosage numbers match cleanly", () => 
   );
   assert.equal(stripDosageSuffix("오메가3"), "오메가3");
   assert.equal(stripDosageSuffix("비타민C 1000"), "비타민C 1000");
+});
+
+test("normalizeDrugClassLabel and stripLeadingDrugClass separate class chip from guidance", () => {
+  assert.equal(normalizeDrugClassLabel("[02370] 정장제"), "정장제");
+  assert.equal(normalizeDrugClassLabel("처방약 (약봉투 복약안내 확인)"), "");
+  assert.equal(normalizeDrugClassLabel("식약처 등록 의약품"), "");
+  assert.equal(
+    stripLeadingDrugClass("진해거담제 평상시 충분한 수분을 섭취하세요.", "진해거담제"),
+    "평상시 충분한 수분을 섭취하세요.",
+  );
+  assert.equal(
+    stripLeadingDrugClass("정장제 · 식후에 복용하세요", "정장제"),
+    "식후에 복용하세요",
+  );
+  assert.equal(
+    stripLeadingDrugClass("충분한 물과 함께 복용하세요", "진경제"),
+    "충분한 물과 함께 복용하세요",
+  );
 });

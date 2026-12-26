@@ -18,9 +18,11 @@ import {
   isSingleCharOcrTypoCandidate,
   isVerifiedProductNameMatch,
   LEGACY_BROAD_EFFICACY_GROUPS,
+  normalizeDrugClassLabel,
   parsePrimaryMaterialName,
   sanitizeEfficacyGroup,
   stripDosageSuffix,
+  stripLeadingDrugClass,
   summarizeEasyDrugEfficacy,
   verifyExtractedDrugs,
 } from "./verifier";
@@ -47,6 +49,7 @@ interface DrugSummaryDto {
   ingredientCode: string;
   ingredientName: string;
   efficacyGroup: string;
+  drugClass: string;
   oneLineEfficacy: string;
   cautionTag: string | null;
   isExtendedRelease: boolean;
@@ -347,11 +350,16 @@ async function handleBagParse(
 
   const drugsToCache = enrichedResults.filter((r) => r.shouldCache).map((r) => r.drug);
   // Apply per-bag printed guidance only to the response (never overwrite shared D1 drug catalog)
+  // Keep drugClass separate so pharmacy tips never erase MFDS drug classification (e.g. 정장제, 진경제)
   const drugs = enrichedResults.map((r, idx) => {
     const rawName = uniqueNames[idx];
     const bagGuidance = rawName ? verification.acceptedGuidanceByName[rawName] : "";
     if (bagGuidance) {
-      return { ...r.drug, oneLineEfficacy: bagGuidance };
+      const cleanGuidance = stripLeadingDrugClass(bagGuidance, r.drug.drugClass);
+      return {
+        ...r.drug,
+        oneLineEfficacy: cleanGuidance || bagGuidance,
+      };
     }
     return r.drug;
   });
@@ -1143,12 +1151,13 @@ async function resolveAndEnrichDrug(
     "";
 
   const permitType = str(permitItem?.PRDUCT_TYPE).replace(/^\[\d+\]\s*/, "");
-  const oneLineEfficacy =
+  const drugClass = normalizeDrugClassLabel(
     str(pillItem?.CLASS_NAME) ||
-    str(efcyItem?.SERS_NAME) ||
-    str(efcyItem?.EFFECT_NAME) ||
-    permitType ||
-    DEFAULT_EFFICACY_FALLBACK;
+      permitType ||
+      str(efcyItem?.SERS_NAME) ||
+      str(efcyItem?.EFFECT_NAME),
+  );
+  const oneLineEfficacy = drugClass || DEFAULT_EFFICACY_FALLBACK;
 
   const formName = str(pillItem?.FORM_CODE_NAME) || str(durPrdItem?.FORM_CODE_NAME);
   const isExtendedRelease = itemName.includes("서방") || formName.includes("서방");
@@ -1168,6 +1177,7 @@ async function resolveAndEnrichDrug(
     ingredientCode: ingrCode,
     ingredientName: ingrName,
     efficacyGroup,
+    drugClass,
     oneLineEfficacy,
     cautionTag,
     isExtendedRelease,
@@ -1292,13 +1302,14 @@ async function searchMfdsPillsByName(
     if (!itemSeq || !itemName) continue;
     const formName = str(item.FORM_CODE_NAME);
     const isExtendedRelease = itemName.includes("서방") || formName.includes("서방");
-    const className = str(item.CLASS_NAME);
+    const className = normalizeDrugClassLabel(str(item.CLASS_NAME));
     out.push({
       itemSeq,
       name: itemName,
       ingredientCode: `MFDS_${itemSeq}`,
       ingredientName: stripDosageSuffix(itemName),
       efficacyGroup: "",
+      drugClass: className,
       oneLineEfficacy: className || "식약처 등록 의약품",
       cautionTag: isExtendedRelease ? "쪼개 먹기 금지" : null,
       isExtendedRelease,
@@ -1332,6 +1343,7 @@ async function searchMfdsEasyDrugsByName(
       ingredientCode: `MFDS_${itemSeq}`,
       ingredientName: stripDosageSuffix(itemName),
       efficacyGroup: "",
+      drugClass: "",
       oneLineEfficacy: summarizeEasyDrugEfficacy(rawEfficacy) || "식약처 등록 의약품",
       cautionTag: isExtendedRelease ? "쪼개 먹기 금지" : null,
       isExtendedRelease,
@@ -1360,13 +1372,14 @@ async function searchMfdsDurDrugsByName(
     const formName = str(item.FORM_CODE_NAME);
     const isExtendedRelease = itemName.includes("서방") || formName.includes("서방");
     const primaryIngr = parsePrimaryMaterialName(str(item.MATERIAL_NAME));
-    const className = str(item.CLASS_NAME) || str(item.TYPE_NAME);
+    const className = normalizeDrugClassLabel(str(item.CLASS_NAME) || str(item.TYPE_NAME));
     out.push({
       itemSeq,
       name: itemName,
       ingredientCode: `MFDS_${itemSeq}`,
       ingredientName: primaryIngr || stripDosageSuffix(itemName),
       efficacyGroup: "",
+      drugClass: className,
       oneLineEfficacy: className || "식약처 등록 의약품",
       cautionTag: isExtendedRelease ? "쪼개 먹기 금지" : null,
       isExtendedRelease,
@@ -1402,7 +1415,7 @@ async function searchMfdsProductPermitByName(
       .filter(Boolean)
       .slice(0, 2)
       .join("·");
-    const prductType = str(item.PRDUCT_TYPE).replace(/^\[\d+\]\s*/, "");
+    const prductType = normalizeDrugClassLabel(str(item.PRDUCT_TYPE));
     const spclty = str(item.SPCLTY_PBLC);
     out.push({
       itemSeq,
@@ -1410,6 +1423,7 @@ async function searchMfdsProductPermitByName(
       ingredientCode: `MFDS_${itemSeq}`,
       ingredientName: rawIngr || stripDosageSuffix(itemName),
       efficacyGroup: "",
+      drugClass: prductType,
       oneLineEfficacy: prductType || spclty || "식약처 등록 의약품",
       cautionTag: isExtendedRelease ? "쪼개 먹기 금지" : null,
       isExtendedRelease,
@@ -1443,6 +1457,7 @@ function mergeDrugResultsByItemSeq(candidates: DrugSummaryDto[]): DrugSummaryDto
     bySeq.set(next.itemSeq, {
       ...prev,
       ingredientName: mergedIngrName,
+      drugClass: prev.drugClass || next.drugClass,
       oneLineEfficacy: mergedEfficacy,
       cautionTag: prev.cautionTag || next.cautionTag,
       isExtendedRelease: prev.isExtendedRelease || next.isExtendedRelease,
@@ -1483,6 +1498,7 @@ async function searchMfdsHealthFoodsByName(
       ingredientCode: itemSeq,
       ingredientName: company || stripDosageSuffix(name),
       efficacyGroup: "영양제",
+      drugClass: "영양제",
       oneLineEfficacy: firstLineFnctn || company || "식약처 등록 건강기능식품",
       cautionTag: null,
       isExtendedRelease: false,
@@ -1693,6 +1709,7 @@ function buildFallbackDrug(rawName: string): DrugSummaryDto {
     ingredientCode: `OCR_${shortHash.toString(16)}`,
     ingredientName: stripDosageSuffix(rawName),
     efficacyGroup: "",
+    drugClass: "",
     oneLineEfficacy: DEFAULT_EFFICACY_FALLBACK,
     cautionTag: rawName.includes("서방") ? "쪼개 먹기 금지" : null,
     isExtendedRelease: rawName.includes("서방"),
@@ -1702,12 +1719,18 @@ function buildFallbackDrug(rawName: string): DrugSummaryDto {
 }
 
 function rowToDrugDto(row: DrugRow): DrugSummaryDto {
+  const effGroup = sanitizeEfficacyGroup(row.efficacy_group);
+  const derivedClass =
+    effGroup === "영양제"
+      ? "영양제"
+      : normalizeDrugClassLabel(row.one_line_efficacy || "");
   return {
     itemSeq: row.item_seq,
     name: row.item_name,
     ingredientCode: row.ingr_code || `MFDS_${row.item_seq}`,
     ingredientName: row.ingr_name || row.item_name,
-    efficacyGroup: sanitizeEfficacyGroup(row.efficacy_group),
+    efficacyGroup: effGroup,
+    drugClass: derivedClass,
     oneLineEfficacy: row.one_line_efficacy || DEFAULT_EFFICACY_FALLBACK,
     cautionTag: row.caution_tag,
     isExtendedRelease: row.is_extended_release === 1,
