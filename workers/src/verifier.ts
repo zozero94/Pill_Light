@@ -175,27 +175,65 @@ export function extractCoreProductStem(name: string): string {
   return compactHangulAlnum(candidate);
 }
 
-export function extractDosageFormCategory(name: string): DosageFormCategory {
+export function extractDosageFormCategory(name: string, formName: string = ""): DosageFormCategory {
   const beforeParen = name.split(/[(\[]/)[0] ?? name;
   const withoutDosage = removeDosageTokens(beforeParen);
   const compact = compactHangulAlnum(withoutDosage);
   const match = FORM_SUFFIX_REGEX.exec(compact);
-  if (!match) return null;
-  const suffix = match[1] ?? "";
-  if (/(정)$/.test(suffix)) return "TABLET";
-  if (/(캡슐|캅셀)$/.test(suffix)) return "CAPSULE";
-  if (/(시럽|현탁액|내복액|점안액|점이액|비강분무액|외용액|주사액|액)$/.test(suffix)) return "LIQUID";
-  if (/(과립|세립|산제|산)$/.test(suffix)) return "GRANULE_POWDER";
-  if (/(연고|크림|로션|패치|겔)$/.test(suffix)) return "TOPICAL";
+  if (match) {
+    const suffix = match[1] ?? "";
+    if (/(정)$/.test(suffix)) return "TABLET";
+    if (/(캡슐|캅셀)$/.test(suffix)) return "CAPSULE";
+    if (/(시럽|현탁액|내복액|점안액|점이액|비강분무액|외용액|주사액|액)$/.test(suffix)) return "LIQUID";
+    if (/(과립|세립|산제|산)$/.test(suffix)) return "GRANULE_POWDER";
+    if (/(연고|크림|로션|패치|겔)$/.test(suffix)) return "TOPICAL";
+  }
+  const cleanForm = formName.trim();
+  if (cleanForm) {
+    if (/(캡슐|캅셀)/.test(cleanForm)) return "CAPSULE";
+    if (/(시럽|현탁|내복액|점안|점이|비강분무|외용액|주사|액제)/.test(cleanForm)) return "LIQUID";
+    if (/(과립|세립|산제)/.test(cleanForm)) return "GRANULE_POWDER";
+    if (/(연고|크림|로션|패치|겔)/.test(cleanForm)) return "TOPICAL";
+    if (/(정)/.test(cleanForm)) return "TABLET";
+  }
   return null;
 }
 
-function extractReleaseModifier(name: string): "ER" | "IR" {
+export function extractReleaseModifier(name: string, formName: string = ""): "ER" | "IR" {
   const beforeParen = name.split(/[(\[]/)[0] ?? name;
-  return /이알|서방|엑스엘|\b(ER|XR|SR|CR)\b/i.test(beforeParen) ? "ER" : "IR";
+  return /이알|서방|엑스엘|\b(ER|XR|SR|CR)\b/i.test(beforeParen) || /서방/.test(formName) ? "ER" : "IR";
 }
 
-function decomposeHangulJamo(text: string): string {
+export function extractChoseong(text: string): string {
+  let out = "";
+  for (const ch of text) {
+    const code = ch.charCodeAt(0);
+    if (code >= 0xac00 && code <= 0xd7a3) {
+      const idx = Math.floor((code - 0xac00) / 588);
+      out += HANGUL_CHOSEONG[idx] ?? ch;
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+export function extractHangulJungseongSkeleton(stem: string): string {
+  let out = "";
+  for (const ch of stem) {
+    const code = ch.charCodeAt(0);
+    if (code >= 0xac00 && code <= 0xd7a3) {
+      const offset = code - 0xac00;
+      const jung = Math.floor((offset % 588) / 28);
+      out += HANGUL_JUNGSEONG[jung] ?? "";
+    } else if (/[a-zA-Z0-9]/.test(ch)) {
+      out += ch.toUpperCase();
+    }
+  }
+  return out;
+}
+
+export function decomposeHangulJamo(text: string): string {
   let out = "";
   for (const ch of text) {
     const code = ch.charCodeAt(0);
@@ -212,6 +250,230 @@ function decomposeHangulJamo(text: string): string {
     }
   }
   return out;
+}
+
+export interface MasterIndexFields {
+  stem: string;
+  stemLen: number;
+  formCat: string;
+  isEr: number;
+  dosageKey: string;
+  vowels: string;
+  choseong: string;
+  jamo: string;
+}
+
+export function buildMasterIndexFields(itemName: string, formName: string = ""): MasterIndexFields {
+  const stem = extractCoreProductStem(itemName);
+  const formCat = extractDosageFormCategory(itemName, formName) ?? "OTHER";
+  const isEr = extractReleaseModifier(itemName, formName) === "ER" ? 1 : 0;
+  const dosageKey = extractDosageNumbers(itemName).join("/");
+  return {
+    stem,
+    stemLen: Array.from(stem).length,
+    formCat,
+    isEr,
+    dosageKey,
+    vowels: extractHangulJungseongSkeleton(stem),
+    choseong: extractChoseong(itemName),
+    jamo: decomposeHangulJamo(stem),
+  };
+}
+
+const VISUAL_JAMO_PAIRS_045: ReadonlySet<string> = new Set([
+  "ㅍ|ㅋ", "ㅋ|ㅍ",
+  "ㄹ|ㅌ", "ㅌ|ㄹ",
+  "ㄹ|ㅍ", "ㅍ|ㄹ",
+  "ㅁ|ㅂ", "ㅂ|ㅁ",
+  "ㅂ|ㅍ", "ㅍ|ㅂ",
+  "ㅅ|ㅈ", "ㅈ|ㅅ",
+  "ㅈ|ㅊ", "ㅊ|ㅈ",
+  "ㄱ|ㅋ", "ㅋ|ㄱ",
+  "ㄷ|ㅌ", "ㅌ|ㄷ",
+  "ㅇ|ㅎ", "ㅎ|ㅇ",
+  "ㄴ|ㄹ", "ㄹ|ㄴ",
+]);
+
+const VISUAL_JAMO_PAIRS_055: ReadonlySet<string> = new Set([
+  "ㅏ|ㅣ", "ㅣ|ㅏ",
+  "ㅓ|ㅣ", "ㅣ|ㅓ",
+  "ㅗ|ㅜ", "ㅜ|ㅗ",
+  "ㅐ|ㅔ", "ㅔ|ㅐ",
+  "ㅕ|ㅓ", "ㅓ|ㅕ",
+  "ㅑ|ㅏ", "ㅏ|ㅑ",
+  "ㅡ|ㅜ", "ㅜ|ㅡ",
+  "ㅁ|ㅇ", "ㅇ|ㅁ",
+  "ㄱ|ㄴ", "ㄴ|ㄱ",
+]);
+
+function visualJamoSubCost(a: string, b: string): number {
+  if (a === b) return 0;
+  const key = `${a}|${b}`;
+  if (VISUAL_JAMO_PAIRS_045.has(key)) return 0.45;
+  if (VISUAL_JAMO_PAIRS_055.has(key)) return 0.55;
+  return 1.0;
+}
+
+export interface VisualJamoDistance {
+  visualCost: number;
+  rawJamoDist: number;
+  syllableDist: number;
+}
+
+export function computeVisualJamoDistance(aStem: string, bStem: string): VisualJamoDistance {
+  const aJamo = Array.from(decomposeHangulJamo(aStem));
+  const bJamo = Array.from(decomposeHangulJamo(bStem));
+  const m = aJamo.length;
+  const n = bJamo.length;
+
+  let prev = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i += 1) {
+    const curr = new Array<number>(n + 1);
+    curr[0] = i;
+    for (let j = 1; j <= n; j += 1) {
+      const subCost = visualJamoSubCost(aJamo[i - 1], bJamo[j - 1]);
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + subCost);
+    }
+    prev = curr;
+  }
+
+  return {
+    visualCost: Math.round(prev[n] * 1000) / 1000,
+    rawJamoDist: editDistance(aJamo.join(""), bJamo.join("")),
+    syllableDist: editDistance(aStem, bStem),
+  };
+}
+
+export interface MasterTypoCandidate {
+  itemSeq: string;
+  itemName: string;
+  stem?: string;
+  formCat?: string;
+  isEr?: number;
+  dosageKey?: string;
+}
+
+function isDosageCompatibleForTypo(
+  scannedStemLen: number,
+  scannedNums: string[],
+  candNums: string[],
+): boolean {
+  if (scannedNums.length === 0) return true;
+  if (scannedNums.length === candNums.length && scannedNums.every((n, i) => n === candNums[i])) {
+    return true;
+  }
+  if (scannedStemLen >= 4 && scannedNums.length === 1 && candNums.length > 1 && candNums[0] === scannedNums[0]) {
+    return true;
+  }
+  return false;
+}
+
+export function pickBestMasterTypoMatch<T extends MasterTypoCandidate>(
+  scannedRawName: string,
+  candidates: T[],
+): T | null {
+  const scannedStem = extractCoreProductStem(scannedRawName);
+  const scannedStemLen = Array.from(scannedStem).length;
+  if (scannedStemLen < 2) return null;
+
+  const scannedForm = extractDosageFormCategory(scannedRawName);
+  if (scannedForm === null) return null;
+
+  const scannedRelease = extractReleaseModifier(scannedRawName);
+  const scannedIsEr = scannedRelease === "ER";
+  const scannedNums = extractDosageNumbers(scannedRawName);
+  const scannedVowels = extractHangulJungseongSkeleton(scannedStem);
+
+  interface ScoredCandidate {
+    candidate: T;
+    stem: string;
+    visualCost: number;
+    rawJamoDist: number;
+    dosageBonus: number;
+  }
+
+  const bestByStem = new Map<string, ScoredCandidate>();
+
+  for (const cand of candidates) {
+    const candName = cand.itemName ?? "";
+    if (!candName) continue;
+    const candStem = cand.stem && cand.stem.length > 0 ? cand.stem : extractCoreProductStem(candName);
+    const candStemLen = Array.from(candStem).length;
+    if (candStemLen < 2) continue;
+
+    const candForm =
+      cand.formCat && cand.formCat !== "OTHER"
+        ? cand.formCat
+        : extractDosageFormCategory(candName);
+    if (candForm !== scannedForm) continue;
+
+    const candRelease =
+      cand.isEr !== undefined ? (cand.isEr === 1 ? "ER" : "IR") : extractReleaseModifier(candName);
+    if (candRelease !== scannedRelease) continue;
+
+    const candNums =
+      cand.dosageKey !== undefined && cand.dosageKey.length > 0
+        ? cand.dosageKey.split("/").filter(Boolean)
+        : extractDosageNumbers(candName);
+    if (!isDosageCompatibleForTypo(scannedStemLen, scannedNums, candNums)) continue;
+
+    const dist = computeVisualJamoDistance(scannedStem, candStem);
+    let accepted = false;
+    if (scannedStemLen === 2) {
+      accepted =
+        candStemLen === 2 &&
+        dist.syllableDist === 1 &&
+        dist.rawJamoDist === 1 &&
+        (scannedNums.length > 0 || scannedIsEr || dist.visualCost <= 0.5);
+    } else if (scannedStemLen === 3) {
+      const sameVowels =
+        candStemLen === 3 && scannedVowels === extractHangulJungseongSkeleton(candStem);
+      accepted =
+        (dist.syllableDist === 1 && dist.rawJamoDist <= 2) ||
+        (sameVowels && dist.syllableDist <= 2 && dist.visualCost <= 1.0);
+    } else {
+      accepted =
+        (dist.syllableDist === 1 && dist.rawJamoDist <= 3 && dist.visualCost <= 2.0) ||
+        (candStemLen === scannedStemLen && dist.syllableDist === 2 && dist.visualCost <= 1.1);
+    }
+
+    if (!accepted) continue;
+
+    const dosageExact =
+      scannedNums.length === candNums.length && scannedNums.every((n, i) => n === candNums[i]);
+    const dosageBonus = dosageExact ? 1 : 0;
+
+    const prev = bestByStem.get(candStem);
+    if (
+      !prev ||
+      dist.visualCost < prev.visualCost ||
+      (dist.visualCost === prev.visualCost && dist.rawJamoDist < prev.rawJamoDist) ||
+      (dist.visualCost === prev.visualCost &&
+        dist.rawJamoDist === prev.rawJamoDist &&
+        dosageBonus > prev.dosageBonus)
+    ) {
+      bestByStem.set(candStem, {
+        candidate: cand,
+        stem: candStem,
+        visualCost: dist.visualCost,
+        rawJamoDist: dist.rawJamoDist,
+        dosageBonus,
+      });
+    }
+  }
+
+  const ranked = Array.from(bestByStem.values()).sort((a, b) => {
+    if (a.visualCost !== b.visualCost) return a.visualCost - b.visualCost;
+    if (a.rawJamoDist !== b.rawJamoDist) return a.rawJamoDist - b.rawJamoDist;
+    return b.dosageBonus - a.dosageBonus;
+  });
+
+  if (ranked.length === 0) return null;
+  if (ranked.length === 1) return ranked[0].candidate;
+  if (ranked[1].visualCost - ranked[0].visualCost >= 0.45) {
+    return ranked[0].candidate;
+  }
+  return null;
 }
 
 function editDistance(a: string, b: string): number {

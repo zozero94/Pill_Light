@@ -6,6 +6,7 @@
     "types": "wrangler types",
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --test test/verifier.test.ts",
+    "seed:master": "node --experimental-strip-types scripts/seed-drug-master.ts",
     "deploy": "wrangler deploy"
   },
   "devDependencies": {

@@ -1,14 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  buildMasterIndexFields,
+  computeVisualJamoDistance,
   extractDosageFormCategory,
   extractDosageNumbers,
+  extractHangulJungseongSkeleton,
   isLegacyBroadEfficacyGroup,
   isNonPillDosageForm,
   isSingleCharOcrTypoCandidate,
   isVerifiedProductNameMatch,
   normalizeDrugClassLabel,
   parsePrimaryMaterialName,
+  pickBestMasterTypoMatch,
   sanitizeDrugName,
   sanitizeEfficacyGroup,
   stripDosageSuffix,
@@ -284,4 +288,70 @@ test("normalizeDrugClassLabel and stripLeadingDrugClass separate class chip from
     stripLeadingDrugClass("충분한 물과 함께 복용하세요", "진경제"),
     "충분한 물과 함께 복용하세요",
   );
+});
+
+test("extractHangulJungseongSkeleton and buildMasterIndexFields normalize master rows", () => {
+  assert.equal(extractHangulJungseongSkeleton("엘탄"), "ㅔㅏ");
+  assert.equal(extractHangulJungseongSkeleton("엘란"), "ㅔㅏ");
+  assert.equal(extractHangulJungseongSkeleton("클로피린"), "ㅡㅗㅣㅣ");
+  assert.equal(extractHangulJungseongSkeleton("펠루비"), "ㅔㅜㅣ");
+  assert.equal(extractHangulJungseongSkeleton("켈투비"), "ㅔㅜㅣ");
+
+  const idx = buildMasterIndexFields("엘탄서방정30밀리그램(묽은이소소르비드일질산염)");
+  assert.equal(idx.stem, "엘탄");
+  assert.equal(idx.stemLen, 2);
+  assert.equal(idx.formCat, "TABLET");
+  assert.equal(idx.isEr, 1);
+  assert.equal(idx.dosageKey, "30");
+  assert.equal(idx.vowels, "ㅔㅏ");
+});
+
+test("pickBestMasterTypoMatch recovers real OCR misreads and blocks unsafe false positives", () => {
+  const eltan = {
+    itemSeq: "202301234",
+    itemName: "엘탄서방정30밀리그램(묽은이소소르비드일질산염)",
+    ...buildMasterIndexFields("엘탄서방정30밀리그램(묽은이소소르비드일질산염)"),
+  };
+  const eltan60 = {
+    itemSeq: "202301235",
+    itemName: "엘탄서방정60밀리그램(묽은이소소르비드일질산염)",
+    ...buildMasterIndexFields("엘탄서방정60밀리그램(묽은이소소르비드일질산염)"),
+  };
+  const clopirin = {
+    itemSeq: "201005555",
+    itemName: "클로피린캡슐",
+    ...buildMasterIndexFields("클로피린캡슐"),
+  };
+  const pelubi = {
+    itemSeq: "200704314",
+    itemName: "펠루비정(펠루비프로펜)",
+    ...buildMasterIndexFields("펠루비정(펠루비프로펜)"),
+  };
+  const pitastin = {
+    itemSeq: "201500999",
+    itemName: "피타스틴정2밀리그램(피타바스타틴칼슘)",
+    ...buildMasterIndexFields("피타스틴정2밀리그램(피타바스타틴칼슘)"),
+  };
+  const comin = {
+    itemSeq: "200100001",
+    itemName: "코민정",
+    ...buildMasterIndexFields("코민정"),
+  };
+
+  assert.ok(computeVisualJamoDistance("엘란", "엘탄").visualCost < 0.5);
+  assert.equal(pickBestMasterTypoMatch("엘란서방정30밀리그램", [eltan, eltan60])?.itemSeq, eltan.itemSeq);
+  assert.equal(pickBestMasterTypoMatch("클로피핀캡슐", [clopirin])?.itemSeq, clopirin.itemSeq);
+  assert.equal(pickBestMasterTypoMatch("켈투비정", [pelubi])?.itemSeq, pelubi.itemSeq);
+  assert.equal(pickBestMasterTypoMatch("피타스타틴정2밀리그램", [pitastin])?.itemSeq, pitastin.itemSeq);
+
+  // Safety blocks
+  assert.equal(pickBestMasterTypoMatch("코푸정", [comin]), null);
+  assert.equal(pickBestMasterTypoMatch("엘란서방정30밀리그램", [eltan60]), null);
+  assert.equal(pickBestMasterTypoMatch("클로피핀정", [clopirin]), null);
+  assert.equal(pickBestMasterTypoMatch("엘란정30밀리그램", [eltan]), null);
+
+  // Ambiguous tie -> null (never guess between two equally close drugs)
+  const tieA = { itemSeq: "1", itemName: "가나다사정", ...buildMasterIndexFields("가나다사정") };
+  const tieB = { itemSeq: "2", itemName: "가나다카정", ...buildMasterIndexFields("가나다카정") };
+  assert.equal(pickBestMasterTypoMatch("가나다라정", [tieA, tieB]), null);
 });

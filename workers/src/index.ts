@@ -10,8 +10,13 @@
 
 import { DurableObject } from "cloudflare:workers";
 import {
+  buildMasterIndexFields,
+  extractChoseong,
   extractCoreProductStem,
+  extractDosageFormCategory,
   extractDosageNumbers,
+  extractHangulJungseongSkeleton,
+  extractReleaseModifier,
   type GeminiExtractedPrescription,
   isLegacyBroadEfficacyGroup,
   isNonPillDosageForm,
@@ -20,6 +25,7 @@ import {
   LEGACY_BROAD_EFFICACY_GROUPS,
   normalizeDrugClassLabel,
   parsePrimaryMaterialName,
+  pickBestMasterTypoMatch,
   sanitizeEfficacyGroup,
   stripDosageSuffix,
   stripLeadingDrugClass,
@@ -114,6 +120,24 @@ interface UnmatchedDrugEntry {
   reason: "mfds_no_match" | "brand_mismatch" | "missing_image";
 }
 
+interface DrugMasterRow {
+  item_seq: string;
+  item_name: string;
+  stem: string;
+  stem_len: number;
+  form_cat: string;
+  is_er: number;
+  dosage_key: string;
+  ingr_name: string;
+  drug_class: string;
+  pill_image_url: string | null;
+  permit_date: string | null;
+}
+
+interface TypoBudget {
+  remaining: number;
+}
+
 const DAILY_SCAN_LIMIT = 30;
 const DAILY_IP_SCAN_LIMIT = 45;
 const DAILY_IP_SEARCH_UPSTREAM_LIMIT = 200;
@@ -136,10 +160,10 @@ const GEMINI_MODELS = [
   "gemini-flash-lite-latest",
 ] as const;
 const GEO_RESTRICTED_COLOS = new Set(["HKG", "MFM", "SZX", "CAN", "PVG", "PEK"]);
-const CHOSEONG_TABLE = [
-  "ㄱ", "ㄲ", "ㄴ", "ㄷ", "ㄸ", "ㄹ", "ㅁ", "ㅂ", "ㅃ", "ㅅ",
-  "ㅆ", "ㅇ", "ㅈ", "ㅉ", "ㅊ", "ㅋ", "ㅌ", "ㅍ", "ㅎ",
-];
+const ROLLING_PILL_PAGES_PER_TICK = 12;
+const ROLLING_PERMIT_PAGES_PER_TICK = 20;
+const SYNC_KEY_PILL_CURSOR = "mfds_pill_cursor";
+const SYNC_KEY_PERMIT_CURSOR = "mfds_permit_cursor";
 
 export default {
   async fetch(request: Request, env: WorkerEnv, ctx: ExecutionContext): Promise<Response> {
@@ -184,33 +208,42 @@ export default {
     }
   },
 
-  async scheduled(_controller: ScheduledController, env: WorkerEnv, _ctx: ExecutionContext): Promise<void> {
-    const quotaCutoff = kstDateString(Date.now() - 7 * 24 * 60 * 60 * 1000);
-    const drugCutoff = new Date(Date.now() - DRUG_PRUNE_TTL_MS).toISOString();
-    const unmatchedCutoff = new Date(Date.now() - UNMATCHED_PRUNE_TTL_MS).toISOString();
-    const legacyValues = Array.from(LEGACY_BROAD_EFFICACY_GROUPS);
-    const placeholders = legacyValues.map((_, i) => `?${i + 1}`).join(", ");
+  async scheduled(controller: ScheduledController, env: WorkerEnv, _ctx: ExecutionContext): Promise<void> {
+    const scheduledTimeMs = controller.scheduledTime || Date.now();
+    const utcHour = new Date(scheduledTimeMs).getUTCHours();
 
-    const [, legacyCleanseRes, staleDrugsRes, staleUnmatchedRes] = await env.PILL_LIGHT_DB.batch([
-      env.PILL_LIGHT_DB.prepare("DELETE FROM scan_quotas WHERE kst_date < ?1").bind(quotaCutoff),
-      env.PILL_LIGHT_DB.prepare(
-        `UPDATE drugs SET efficacy_group = '' WHERE efficacy_group IN (${placeholders})`,
-      ).bind(...legacyValues),
-      env.PILL_LIGHT_DB.prepare("DELETE FROM drugs WHERE updated_at < ?1").bind(drugCutoff),
-      env.PILL_LIGHT_DB.prepare("DELETE FROM unmatched_drugs WHERE last_seen_at < ?1").bind(unmatchedCutoff),
-    ]);
+    if (utcHour === 18) {
+      const quotaCutoff = kstDateString(scheduledTimeMs - 7 * 24 * 60 * 60 * 1000);
+      const drugCutoff = new Date(scheduledTimeMs - DRUG_PRUNE_TTL_MS).toISOString();
+      const unmatchedCutoff = new Date(scheduledTimeMs - UNMATCHED_PRUNE_TTL_MS).toISOString();
+      const legacyValues = Array.from(LEGACY_BROAD_EFFICACY_GROUPS);
+      const placeholders = legacyValues.map((_, i) => `?${i + 1}`).join(", ");
 
-    console.log(
-      JSON.stringify({
-        event: "cron_db_cleansed",
-        quotaCutoff,
-        drugCutoff,
-        unmatchedCutoff,
-        legacyCleared: legacyCleanseRes.meta?.changes ?? 0,
-        staleDrugsDeleted: staleDrugsRes.meta?.changes ?? 0,
-        staleUnmatchedDeleted: staleUnmatchedRes.meta?.changes ?? 0,
-      }),
-    );
+      const [, legacyCleanseRes, staleDrugsRes, staleUnmatchedRes] = await env.PILL_LIGHT_DB.batch([
+        env.PILL_LIGHT_DB.prepare("DELETE FROM scan_quotas WHERE kst_date < ?1").bind(quotaCutoff),
+        env.PILL_LIGHT_DB.prepare(
+          `UPDATE drugs SET efficacy_group = '' WHERE efficacy_group IN (${placeholders})`,
+        ).bind(...legacyValues),
+        env.PILL_LIGHT_DB.prepare("DELETE FROM drugs WHERE updated_at < ?1").bind(drugCutoff),
+        env.PILL_LIGHT_DB.prepare("DELETE FROM unmatched_drugs WHERE last_seen_at < ?1").bind(unmatchedCutoff),
+      ]);
+
+      console.log(
+        JSON.stringify({
+          event: "cron_db_cleansed",
+          quotaCutoff,
+          drugCutoff,
+          unmatchedCutoff,
+          legacyCleared: legacyCleanseRes.meta?.changes ?? 0,
+          staleDrugsDeleted: staleDrugsRes.meta?.changes ?? 0,
+          staleUnmatchedDeleted: staleUnmatchedRes.meta?.changes ?? 0,
+        }),
+      );
+    }
+
+    if (env.MFDS_SERVICE_KEY) {
+      await syncDrugMasterRollingChunk(env);
+    }
   },
 } satisfies ExportedHandler<WorkerEnv>;
 
@@ -344,15 +377,11 @@ async function handleBagParse(
     );
   }
 
-  const typoState = { remaining: 2 };
+  const typoBudget: TypoBudget = { remaining: 2 };
   const enrichedResults = await mapWithConcurrency(
     uniqueNames,
     3,
-    (name) => {
-      const canRecoverTypo = typoState.remaining > 0;
-      if (canRecoverTypo) typoState.remaining -= 1;
-      return resolveAndEnrichDrug(name, env, canRecoverTypo);
-    },
+    (name) => resolveAndEnrichDrug(name, env, typoBudget),
   );
 
   const drugsToCache = enrichedResults.filter((r) => r.shouldCache).map((r) => r.drug);
@@ -562,8 +591,35 @@ async function handleDrugSearch(
   const items: DrugSummaryDto[] = rows.map(rowToDrugDto);
   const seenSeq = new Set(items.map((item) => item.itemSeq));
 
-  // On-demand MFDS lookup (medicine + health functional foods) for full Hangul queries when D1 cache has few matches
-  if (items.length < 10 && /[가-힣]{2,}/.test(effectiveQ) && env.MFDS_SERVICE_KEY) {
+  if (items.length < 20) {
+    try {
+      const masterRows = await searchDrugMasterRows(env.PILL_LIGHT_DB, effectiveQ, compactQ);
+      for (const mRow of masterRows) {
+        if (!seenSeq.has(mRow.item_seq)) {
+          seenSeq.add(mRow.item_seq);
+          items.push(masterRowToDrugDto(mRow));
+          if (items.length >= 20) break;
+        }
+      }
+    } catch (err) {
+      console.error(
+        JSON.stringify({
+          event: "drug_master_search_error",
+          error: err instanceof Error ? err.message : String(err),
+        }),
+      );
+    }
+  }
+
+  const medicineCount = items.filter(
+    (item) => !item.itemSeq.startsWith("HTFS_") && item.efficacyGroup !== "영양제",
+  ).length;
+  const supplementCount = items.length - medicineCount;
+  const needMfdsMedicines = medicineCount < 5;
+  const needMfdsSupplements = supplementCount === 0;
+
+  // On-demand MFDS lookup for full Hangul queries when D1 cache + drug_master have few matches
+  if ((needMfdsMedicines || needMfdsSupplements) && /[가-힣]{2,}/.test(effectiveQ) && env.MFDS_SERVICE_KEY) {
     const ipRaw = request.headers.get("CF-Connecting-IP")?.trim() || "unknown-ip";
     const searchQuotaKey = `search_ip:${await sha256Hex(QUOTA_HASH_SALT + ipRaw)}`;
     const kstDate = kstDateString(Date.now());
@@ -578,11 +634,11 @@ async function handleDrugSearch(
     } else {
       const [mfdsPillItems, mfdsEasyDrugItems, mfdsDurItems, mfdsPermitItems, mfdsHealthFoodItems] =
         await Promise.all([
-          searchMfdsPillsByName(env.MFDS_SERVICE_KEY, effectiveQ, 8),
-          searchMfdsEasyDrugsByName(env.MFDS_SERVICE_KEY, effectiveQ, 8),
-          searchMfdsDurDrugsByName(env.MFDS_SERVICE_KEY, effectiveQ, 8),
-          searchMfdsProductPermitByName(env.MFDS_SERVICE_KEY, effectiveQ, 8),
-          searchMfdsHealthFoodsByName(env.MFDS_SERVICE_KEY, effectiveQ, 8),
+          needMfdsMedicines ? searchMfdsPillsByName(env.MFDS_SERVICE_KEY, effectiveQ, 8) : Promise.resolve([]),
+          needMfdsMedicines ? searchMfdsEasyDrugsByName(env.MFDS_SERVICE_KEY, effectiveQ, 8) : Promise.resolve([]),
+          needMfdsMedicines ? searchMfdsDurDrugsByName(env.MFDS_SERVICE_KEY, effectiveQ, 8) : Promise.resolve([]),
+          needMfdsMedicines ? searchMfdsProductPermitByName(env.MFDS_SERVICE_KEY, effectiveQ, 8) : Promise.resolve([]),
+          needMfdsSupplements ? searchMfdsHealthFoodsByName(env.MFDS_SERVICE_KEY, effectiveQ, 8) : Promise.resolve([]),
         ]);
       const mergedMedicines = mergeDrugResultsByItemSeq([
         ...mfdsPillItems,
@@ -1010,7 +1066,8 @@ async function mapWithConcurrency<T, R>(
 async function resolveAndEnrichDrug(
   rawName: string,
   env: WorkerEnv,
-  allowTypoRecovery: boolean = true,
+  typoBudget: TypoBudget = { remaining: 1 },
+  isRetryAfterRecovery: boolean = false,
 ): Promise<{
   drug: DrugSummaryDto;
   contraindications: ContraindicationPairDto[];
@@ -1050,7 +1107,47 @@ async function resolveAndEnrichDrug(
     };
   }
 
+  let masterRow: DrugMasterRow | null = null;
+  let effectiveRawName = rawName;
+  if (!isRetryAfterRecovery) {
+    try {
+      const masterMatch = await resolveCanonicalFromDrugMaster(env.PILL_LIGHT_DB, rawName);
+      if (masterMatch) {
+        masterRow = masterMatch.row;
+        effectiveRawName = masterMatch.row.item_name;
+        if (masterMatch.recovered) {
+          console.log(
+            JSON.stringify({
+              event: "drug_master_typo_recovered",
+              rawLen: rawName.length,
+              recoveredSeq: masterMatch.row.item_seq,
+            }),
+          );
+        }
+      }
+    } catch (err) {
+      console.error(
+        JSON.stringify({
+          event: "drug_master_lookup_error",
+          error: err instanceof Error ? err.message : String(err),
+        }),
+      );
+    }
+  }
+
+  const effectiveBaseQuery = stripDosageSuffix(effectiveRawName);
+
   if (!env.MFDS_SERVICE_KEY) {
+    if (masterRow) {
+      return {
+        drug: masterRowToDrugDto(masterRow),
+        contraindications: [],
+        brandMismatchBlocked: false,
+        shouldCache: false,
+        hadMfdsFailure: false,
+        isNonPill: isNonPillDosageForm(masterRow.item_name),
+      };
+    }
     return {
       drug: buildFallbackDrug(rawName),
       contraindications: [],
@@ -1062,15 +1159,19 @@ async function resolveAndEnrichDrug(
   }
 
   const svcKey = encodeServiceKey(env.MFDS_SERVICE_KEY);
-  const queryTerm = encodeURIComponent(baseQuery);
+  const queryTerm = encodeURIComponent(effectiveBaseQuery);
+  const needLivePill = !masterRow?.pill_image_url;
+  const needLivePermit = !masterRow;
 
-  // 5 endpoints per drug (bounded to 3 drugs at a time = max 15 concurrent MFDS calls)
+  // Bounded to 3 drugs at a time; skips pill/permit endpoints when drug_master already has them
   const [pillRes, durPrdRes, tabooRes, efcyRes, permitRes] = await Promise.allSettled([
-    fetchMfdsItems(
-      `https://apis.data.go.kr/1471000/MdcinGrnIdntfcInfoService03/getMdcinGrnIdntfcInfoList03?serviceKey=${svcKey}&pageNo=1&numOfRows=5&item_name=${queryTerm}&type=json`,
-      6500,
-      "pill_id",
-    ),
+    needLivePill
+      ? fetchMfdsItems(
+          `https://apis.data.go.kr/1471000/MdcinGrnIdntfcInfoService03/getMdcinGrnIdntfcInfoList03?serviceKey=${svcKey}&pageNo=1&numOfRows=5&item_name=${queryTerm}&type=json`,
+          6500,
+          "pill_id",
+        )
+      : Promise.resolve({ items: [], failed: false }),
     fetchMfdsItems(
       `https://apis.data.go.kr/1471000/DURPrdlstInfoService03/getDurPrdlstInfoList03?serviceKey=${svcKey}&pageNo=1&numOfRows=5&itemName=${queryTerm}&type=json`,
       6500,
@@ -1086,20 +1187,22 @@ async function resolveAndEnrichDrug(
       6500,
       "dur_efcy",
     ),
-    fetchMfdsItems(
-      `https://apis.data.go.kr/1471000/DrugPrdtPrmsnInfoService08/getDrugPrdtPrmsnInq08?serviceKey=${svcKey}&pageNo=1&numOfRows=5&item_name=${queryTerm}&type=json`,
-      6500,
-      "permit_id",
-    ),
+    needLivePermit
+      ? fetchMfdsItems(
+          `https://apis.data.go.kr/1471000/DrugPrdtPrmsnInfoService08/getDrugPrdtPrmsnInq08?serviceKey=${svcKey}&pageNo=1&numOfRows=5&item_name=${queryTerm}&type=json`,
+          6500,
+          "permit_id",
+        )
+      : Promise.resolve({ items: [], failed: false }),
   ]);
 
-  const pillFetchFailed = isMfdsFailed(pillRes);
+  const pillFetchFailed = needLivePill && isMfdsFailed(pillRes);
   const hadMfdsFailure =
     pillFetchFailed ||
     isMfdsFailed(durPrdRes) ||
     isMfdsFailed(tabooRes) ||
     isMfdsFailed(efcyRes) ||
-    isMfdsFailed(permitRes);
+    (needLivePermit && isMfdsFailed(permitRes));
 
   const activePermitItems = allOf(permitRes).filter((item) => {
     const cancelDate = str(item.CANCEL_DATE);
@@ -1111,22 +1214,25 @@ async function resolveAndEnrichDrug(
     value: { items: activePermitItems, failed: isMfdsFailed(permitRes) },
   };
 
-  const pillItem = findVerifiedMfdsItem(pillRes, rawName);
-  const durPrdItem = findVerifiedMfdsItem(durPrdRes, rawName);
-  const tabooItems = allOf(tabooRes).filter((item) => isVerifiedProductNameMatch(rawName, str(item.ITEM_NAME)));
+  const pillItem = findVerifiedMfdsItem(pillRes, effectiveRawName);
+  const durPrdItem = findVerifiedMfdsItem(durPrdRes, effectiveRawName);
+  const tabooItems = allOf(tabooRes).filter((item) => isVerifiedProductNameMatch(effectiveRawName, str(item.ITEM_NAME)));
   const tabooFirst = tabooItems[0];
-  const efcyItem = findVerifiedMfdsItem(efcyRes, rawName);
-  const permitItem = findVerifiedMfdsItem(activePermitRes, rawName);
+  const efcyItem = findVerifiedMfdsItem(efcyRes, effectiveRawName);
+  const permitItem = findVerifiedMfdsItem(activePermitRes, effectiveRawName);
 
   const itemSeq =
     str(pillItem?.ITEM_SEQ) ||
     str(durPrdItem?.ITEM_SEQ) ||
     str(tabooFirst?.ITEM_SEQ) ||
     str(efcyItem?.ITEM_SEQ) ||
-    str(permitItem?.ITEM_SEQ);
+    str(permitItem?.ITEM_SEQ) ||
+    masterRow?.item_seq ||
+    "";
 
   if (!itemSeq) {
-    if (allowTypoRecovery && !hadMfdsFailure && extractCoreProductStem(rawName).length >= 3) {
+    if (!isRetryAfterRecovery && typoBudget.remaining > 0 && !hadMfdsFailure && extractCoreProductStem(rawName).length >= 3) {
+      typoBudget.remaining -= 1;
       const recoveredName = await tryRecoverSingleCharOcrTypo(rawName, env, svcKey);
       if (recoveredName) {
         console.log(
@@ -1136,7 +1242,7 @@ async function resolveAndEnrichDrug(
             recoveredLen: recoveredName.length,
           }),
         );
-        return resolveAndEnrichDrug(recoveredName, env, false);
+        return resolveAndEnrichDrug(recoveredName, env, typoBudget, true);
       }
     }
     const hadUnverifiedCandidates =
@@ -1156,7 +1262,8 @@ async function resolveAndEnrichDrug(
     str(durPrdItem?.ITEM_NAME) ||
     str(tabooFirst?.ITEM_NAME) ||
     str(permitItem?.ITEM_NAME) ||
-    rawName;
+    masterRow?.item_name ||
+    effectiveRawName;
 
   const ingrCode =
     str(tabooFirst?.INGR_CODE) ||
@@ -1175,7 +1282,8 @@ async function resolveAndEnrichDrug(
     str(efcyItem?.INGR_NAME) ||
     parsePrimaryMaterialName(str(durPrdItem?.MATERIAL_NAME)) ||
     permitIngr ||
-    baseQuery;
+    masterRow?.ingr_name ||
+    effectiveBaseQuery;
 
   const efficacyGroup =
     str(efcyItem?.SERS_NAME) ||
@@ -1186,21 +1294,27 @@ async function resolveAndEnrichDrug(
   const drugClass = normalizeDrugClassLabel(
     str(pillItem?.CLASS_NAME) ||
       permitType ||
+      masterRow?.drug_class ||
       str(efcyItem?.SERS_NAME) ||
       str(efcyItem?.EFFECT_NAME),
   );
   const oneLineEfficacy = drugClass || DEFAULT_EFFICACY_FALLBACK;
 
   const formName = str(pillItem?.FORM_CODE_NAME) || str(durPrdItem?.FORM_CODE_NAME);
-  const isExtendedRelease = itemName.includes("서방") || formName.includes("서방");
+  const isExtendedRelease = itemName.includes("서방") || formName.includes("서방") || masterRow?.is_er === 1;
   const isNonPill = isNonPillDosageForm(itemName, formName);
 
   const cautionTag = isExtendedRelease ? "쪼개 먹기 금지" : null;
-  const pillImageUrl = str(pillItem?.ITEM_IMAGE) || str(permitItem?.BIG_PRDT_IMG_URL) || null;
+  const pillImageUrl =
+    str(pillItem?.ITEM_IMAGE) ||
+    str(permitItem?.BIG_PRDT_IMG_URL) ||
+    masterRow?.pill_image_url ||
+    null;
   const catalogRevision =
     str(pillItem?.CHANGE_DATE) ||
     str(durPrdItem?.CHANGE_DATE) ||
     str(permitItem?.ITEM_PERMIT_DATE) ||
+    masterRow?.permit_date ||
     null;
 
   const drug: DrugSummaryDto = {
@@ -1780,18 +1894,486 @@ function rowToDrugDto(row: DrugRow): DrugSummaryDto {
   };
 }
 
-function extractChoseong(text: string): string {
-  let out = "";
-  for (const ch of text) {
-    const code = ch.charCodeAt(0);
-    if (code >= 0xac00 && code <= 0xd7a3) {
-      const idx = Math.floor((code - 0xac00) / 588);
-      out += CHOSEONG_TABLE[idx] ?? ch;
-    } else {
-      out += ch;
+function masterRowToDrugDto(row: DrugMasterRow): DrugSummaryDto {
+  const className = normalizeDrugClassLabel(row.drug_class);
+  const isEr = row.is_er === 1;
+  return {
+    itemSeq: row.item_seq,
+    name: row.item_name,
+    ingredientCode: `MFDS_${row.item_seq}`,
+    ingredientName: row.ingr_name || stripDosageSuffix(row.item_name),
+    efficacyGroup: "",
+    drugClass: className,
+    oneLineEfficacy: className || "식약처 등록 의약품",
+    cautionTag: isEr ? "쪼개 먹기 금지" : null,
+    isExtendedRelease: isEr,
+    pillImageUrl: row.pill_image_url,
+    catalogRevision: row.permit_date,
+  };
+}
+
+async function resolveCanonicalFromDrugMaster(
+  db: D1Database,
+  rawName: string,
+): Promise<{ row: DrugMasterRow; recovered: boolean } | null> {
+  const stem = extractCoreProductStem(rawName);
+  const stemLen = Array.from(stem).length;
+  if (stemLen < 2) return null;
+
+  const exactRes = await db
+    .prepare(
+      `SELECT item_seq, item_name, stem, stem_len, form_cat, is_er, dosage_key,
+              ingr_name, drug_class, pill_image_url, permit_date
+       FROM drug_master
+       WHERE stem = ?1
+       LIMIT 30`,
+    )
+    .bind(stem)
+    .all<DrugMasterRow>();
+
+  const exactCandidates = (exactRes.results ?? []).filter((row) =>
+    isVerifiedProductNameMatch(rawName, row.item_name),
+  );
+  if (exactCandidates.length > 0) {
+    const targetNums = extractDosageNumbers(rawName);
+    const score = (row: DrugMasterRow): number => {
+      let s = 0;
+      const candNums = row.dosage_key ? row.dosage_key.split("/").filter(Boolean) : [];
+      if (
+        targetNums.length > 0 &&
+        targetNums.length === candNums.length &&
+        targetNums.every((n, i) => n === candNums[i])
+      ) {
+        s += 100;
+      } else if (targetNums.length > 0) {
+        s += targetNums.filter((n) => candNums.includes(n)).length * 20;
+      }
+      if (row.pill_image_url) s += 5;
+      return s;
+    };
+    const best = exactCandidates.sort((a, b) => score(b) - score(a))[0];
+    return { row: best, recovered: false };
+  }
+
+  const formCat = extractDosageFormCategory(rawName);
+  if (!formCat) return null;
+  const isEr = extractReleaseModifier(rawName) === "ER" ? 1 : 0;
+  const vowels = extractHangulJungseongSkeleton(stem);
+  const dosageKey = extractDosageNumbers(rawName).join("/");
+  const minLen = Math.max(2, stemLen - 1);
+  const maxLen = stemLen + 1;
+  const firstChar = Array.from(stem)[0] ?? "";
+  const nextChar = firstChar ? String.fromCodePoint((firstChar.codePointAt(0) ?? 0) + 1) : "";
+
+  const statements: D1PreparedStatement[] = [
+    db
+      .prepare(
+        `SELECT item_seq, item_name, stem, stem_len, form_cat, is_er, dosage_key,
+                ingr_name, drug_class, pill_image_url, permit_date
+         FROM drug_master
+         WHERE form_cat = ?1 AND is_er = ?2 AND stem_len = ?3 AND vowels = ?4
+         LIMIT 60`,
+      )
+      .bind(formCat, isEr, stemLen, vowels),
+  ];
+
+  if (firstChar && nextChar) {
+    statements.push(
+      db
+        .prepare(
+          `SELECT item_seq, item_name, stem, stem_len, form_cat, is_er, dosage_key,
+                  ingr_name, drug_class, pill_image_url, permit_date
+           FROM drug_master
+           WHERE stem >= ?1 AND stem < ?2 AND form_cat = ?3 AND is_er = ?4 AND stem_len BETWEEN ?5 AND ?6
+           LIMIT 120`,
+        )
+        .bind(firstChar, nextChar, formCat, isEr, minLen, maxLen),
+    );
+  }
+
+  if (dosageKey) {
+    statements.push(
+      db
+        .prepare(
+          `SELECT item_seq, item_name, stem, stem_len, form_cat, is_er, dosage_key,
+                  ingr_name, drug_class, pill_image_url, permit_date
+           FROM drug_master
+           WHERE form_cat = ?1 AND is_er = ?2 AND dosage_key = ?3 AND stem_len BETWEEN ?4 AND ?5
+           LIMIT 80`,
+        )
+        .bind(formCat, isEr, dosageKey, minLen, maxLen),
+    );
+  }
+
+  const batchResults = await db.batch<DrugMasterRow>(statements);
+  const bySeq = new Map<string, DrugMasterRow>();
+  for (const res of batchResults) {
+    for (const row of res.results ?? []) {
+      if (!bySeq.has(row.item_seq)) bySeq.set(row.item_seq, row);
     }
   }
-  return out;
+
+  const typoCandidates = Array.from(bySeq.values()).map((row) => ({
+    row,
+    itemSeq: row.item_seq,
+    itemName: row.item_name,
+    stem: row.stem,
+    formCat: row.form_cat,
+    isEr: row.is_er,
+    dosageKey: row.dosage_key,
+  }));
+
+  const winner = pickBestMasterTypoMatch(rawName, typoCandidates);
+  return winner ? { row: winner.row, recovered: true } : null;
+}
+
+async function searchDrugMasterRows(
+  db: D1Database,
+  effectiveQ: string,
+  compactQ: string,
+): Promise<DrugMasterRow[]> {
+  const escaped = escapeLikePattern(effectiveQ);
+  const escapedCompact = escapeLikePattern(compactQ);
+  const prefixRes = await db
+    .prepare(
+      `SELECT item_seq, item_name, stem, stem_len, form_cat, is_er, dosage_key,
+              ingr_name, drug_class, pill_image_url, permit_date
+       FROM drug_master
+       WHERE item_name LIKE ?1 ESCAPE '\\'
+          OR choseong LIKE ?1 ESCAPE '\\'
+          OR stem LIKE ?2 ESCAPE '\\'
+          OR ingr_name LIKE ?1 ESCAPE '\\'
+       ORDER BY
+         CASE
+           WHEN item_name LIKE ?1 ESCAPE '\\' OR stem LIKE ?2 ESCAPE '\\' THEN 0
+           WHEN choseong LIKE ?1 ESCAPE '\\' THEN 1
+           ELSE 2
+         END,
+         LENGTH(item_name) ASC
+       LIMIT 20`,
+    )
+    .bind(`${escaped}%`, `${escapedCompact}%`)
+    .all<DrugMasterRow>();
+
+  const rows: DrugMasterRow[] = [...(prefixRes.results ?? [])];
+  if (rows.length < 5 && effectiveQ.length >= 2) {
+    const containsRes = await db
+      .prepare(
+        `SELECT item_seq, item_name, stem, stem_len, form_cat, is_er, dosage_key,
+                ingr_name, drug_class, pill_image_url, permit_date
+         FROM drug_master
+         WHERE item_name LIKE ?1 ESCAPE '\\'
+            OR choseong LIKE ?1 ESCAPE '\\'
+            OR stem LIKE ?2 ESCAPE '\\'
+            OR ingr_name LIKE ?1 ESCAPE '\\'
+         ORDER BY LENGTH(item_name) ASC
+         LIMIT 20`,
+      )
+      .bind(`%${escaped}%`, `%${escapedCompact}%`)
+      .all<DrugMasterRow>();
+    const seen = new Set(rows.map((r) => r.item_seq));
+    for (const r of containsRes.results ?? []) {
+      if (!seen.has(r.item_seq)) {
+        seen.add(r.item_seq);
+        rows.push(r);
+      }
+    }
+  }
+  return rows;
+}
+
+async function fetchSyncCursor(db: D1Database, syncKey: string): Promise<number> {
+  const row = await db
+    .prepare("SELECT cursor_page FROM sync_state WHERE sync_key = ?1 LIMIT 1")
+    .bind(syncKey)
+    .first<{ cursor_page: number }>();
+  return Math.max(1, row?.cursor_page ?? 1);
+}
+
+async function saveSyncCursor(
+  db: D1Database,
+  syncKey: string,
+  cursorPage: number,
+  totalCount: number,
+): Promise<void> {
+  await db
+    .prepare(
+      `INSERT INTO sync_state (sync_key, cursor_page, total_count, updated_at)
+       VALUES (?1, ?2, ?3, ?4)
+       ON CONFLICT(sync_key) DO UPDATE SET
+         cursor_page = excluded.cursor_page,
+         total_count = excluded.total_count,
+         updated_at = excluded.updated_at`,
+    )
+    .bind(syncKey, cursorPage, totalCount, new Date().toISOString())
+    .run();
+}
+
+interface MfdsPagedFetchResult {
+  items: Array<Record<string, unknown>>;
+  totalCount: number;
+  failed: boolean;
+}
+
+async function fetchMfdsPageWithTotal(
+  url: string,
+  timeoutMs: number,
+  endpointTag: string,
+): Promise<MfdsPagedFetchResult> {
+  try {
+    const resp = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+    if (!resp.ok) {
+      console.error(JSON.stringify({ event: "mfds_sync_http_error", endpoint: endpointTag, status: resp.status }));
+      return { items: [], totalCount: 0, failed: true };
+    }
+    const data = (await resp.json()) as {
+      body?: {
+        totalCount?: number;
+        items?: Array<Record<string, unknown>> | null;
+      };
+    };
+    const rawItems = data?.body?.items;
+    return {
+      items: Array.isArray(rawItems) ? rawItems : [],
+      totalCount: Number(data?.body?.totalCount ?? 0),
+      failed: false,
+    };
+  } catch (err) {
+    console.error(
+      JSON.stringify({
+        event: "mfds_sync_fetch_error",
+        endpoint: endpointTag,
+        error: err instanceof Error ? err.message : String(err),
+      }),
+    );
+    return { items: [], totalCount: 0, failed: true };
+  }
+}
+
+async function loadExistingMasterRowsBySeq(
+  db: D1Database,
+  itemSeqs: string[],
+): Promise<Map<string, { item_name: string; ingr_name: string; drug_class: string; pill_image_url: string | null; permit_date: string | null }>> {
+  const map = new Map<
+    string,
+    { item_name: string; ingr_name: string; drug_class: string; pill_image_url: string | null; permit_date: string | null }
+  >();
+  if (itemSeqs.length === 0) return map;
+  const chunkSize = 80;
+  for (let i = 0; i < itemSeqs.length; i += chunkSize) {
+    const chunk = itemSeqs.slice(i, i + chunkSize);
+    const placeholders = chunk.map((_, idx) => `?${idx + 1}`).join(", ");
+    const res = await db
+      .prepare(
+        `SELECT item_seq, item_name, ingr_name, drug_class, pill_image_url, permit_date
+         FROM drug_master
+         WHERE item_seq IN (${placeholders})`,
+      )
+      .bind(...chunk)
+      .all<{
+        item_seq: string;
+        item_name: string;
+        ingr_name: string;
+        drug_class: string;
+        pill_image_url: string | null;
+        permit_date: string | null;
+      }>();
+    for (const row of res.results ?? []) {
+      map.set(row.item_seq, row);
+    }
+  }
+  return map;
+}
+
+async function syncDrugMasterRollingChunk(env: WorkerEnv): Promise<void> {
+  const db = env.PILL_LIGHT_DB;
+  const svcKey = encodeServiceKey(env.MFDS_SERVICE_KEY);
+  const nowIso = new Date().toISOString();
+
+  // 1) Pill metadata chunk (12 pages = 1,200 rows/hour)
+  const pillCursor = await fetchSyncCursor(db, SYNC_KEY_PILL_CURSOR);
+  const pillPageNums = Array.from({ length: ROLLING_PILL_PAGES_PER_TICK }, (_, i) => pillCursor + i);
+  const pillResults = await Promise.all(
+    pillPageNums.map((pageNo) =>
+      fetchMfdsPageWithTotal(
+        `https://apis.data.go.kr/1471000/MdcinGrnIdntfcInfoService03/getMdcinGrnIdntfcInfoList03?serviceKey=${svcKey}&pageNo=${pageNo}&numOfRows=100&type=json`,
+        8000,
+        "sync_pill",
+      ),
+    ),
+  );
+  const pillTotal = pillResults.find((r) => r.totalCount > 0)?.totalCount ?? 0;
+  const pillItems = pillResults.flatMap((r) => r.items);
+  const pillSeqs = Array.from(new Set(pillItems.map((it) => str(it.ITEM_SEQ)).filter(Boolean)));
+  const existingForPill = await loadExistingMasterRowsBySeq(db, pillSeqs);
+  const pillUpdates: D1PreparedStatement[] = [];
+  for (const item of pillItems) {
+    const itemSeq = str(item.ITEM_SEQ);
+    if (!itemSeq) continue;
+    const prev = existingForPill.get(itemSeq);
+    if (!prev) continue;
+    const imageUrl = str(item.ITEM_IMAGE) || null;
+    const className = normalizeDrugClassLabel(str(item.CLASS_NAME));
+    const nextImage = imageUrl ?? prev.pill_image_url;
+    const nextClass = className || prev.drug_class;
+    if (nextImage !== prev.pill_image_url || nextClass !== prev.drug_class) {
+      pillUpdates.push(
+        db
+          .prepare(
+            `UPDATE drug_master
+             SET pill_image_url = ?1, drug_class = ?2, updated_at = ?3
+             WHERE item_seq = ?4`,
+          )
+          .bind(nextImage, nextClass, nowIso, itemSeq),
+      );
+    }
+  }
+  if (pillUpdates.length > 0) {
+    await db.batch(pillUpdates);
+  }
+  const pillMaxPage = pillTotal > 0 ? Math.ceil(pillTotal / 100) : 0;
+  const pillAnyFailed = pillResults.some((r) => r.failed);
+  if (!pillAnyFailed && pillMaxPage > 0) {
+    const nextPillCursor = pillCursor + ROLLING_PILL_PAGES_PER_TICK > pillMaxPage
+      ? 1
+      : pillCursor + ROLLING_PILL_PAGES_PER_TICK;
+    await saveSyncCursor(db, SYNC_KEY_PILL_CURSOR, nextPillCursor, pillTotal);
+  }
+
+  // 2) Product permit chunk (20 pages = 2,000 rows/hour)
+  const permitCursor = await fetchSyncCursor(db, SYNC_KEY_PERMIT_CURSOR);
+  const permitPageNums = Array.from({ length: ROLLING_PERMIT_PAGES_PER_TICK }, (_, i) => permitCursor + i);
+  const permitResults = await Promise.all(
+    permitPageNums.map((pageNo) =>
+      fetchMfdsPageWithTotal(
+        `https://apis.data.go.kr/1471000/DrugPrdtPrmsnInfoService08/getDrugPrdtPrmsnInq08?serviceKey=${svcKey}&pageNo=${pageNo}&numOfRows=100&type=json`,
+        8000,
+        "sync_permit",
+      ),
+    ),
+  );
+  const permitTotal = permitResults.find((r) => r.totalCount > 0)?.totalCount ?? 0;
+  const permitItems = permitResults.flatMap((r) => r.items);
+  const permitSeqs = Array.from(new Set(permitItems.map((it) => str(it.ITEM_SEQ)).filter(Boolean)));
+  const existingForPermit = await loadExistingMasterRowsBySeq(db, permitSeqs);
+  const permitWrites: D1PreparedStatement[] = [];
+  let deletedCount = 0;
+  let upsertedCount = 0;
+
+  for (const item of permitItems) {
+    const itemSeq = str(item.ITEM_SEQ);
+    const itemName = str(item.ITEM_NAME);
+    if (!itemSeq || !itemName) continue;
+    const cancelDate = str(item.CANCEL_DATE);
+    const cancelName = str(item.CANCEL_NAME);
+    const isCancelled = Boolean(cancelDate || (cancelName && cancelName !== "정상"));
+    const prev = existingForPermit.get(itemSeq);
+
+    if (isCancelled) {
+      if (prev) {
+        permitWrites.push(db.prepare("DELETE FROM drug_master WHERE item_seq = ?1").bind(itemSeq));
+        permitWrites.push(db.prepare("DELETE FROM drugs WHERE item_seq = ?1").bind(itemSeq));
+        deletedCount += 1;
+      }
+      continue;
+    }
+
+    const ingrName = str(item.ITEM_INGR_NAME)
+      .split("/")
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 2)
+      .join("·");
+    const drugClass = normalizeDrugClassLabel(str(item.PRDUCT_TYPE));
+    const imgUrl = str(item.BIG_PRDT_IMG_URL) || null;
+    const permitDate = str(item.ITEM_PERMIT_DATE) || null;
+
+    const effectiveIngr = ingrName || prev?.ingr_name || "";
+    const effectiveClass = prev?.drug_class || drugClass;
+    const effectiveImg = prev?.pill_image_url || imgUrl;
+    const effectivePermitDate = permitDate || prev?.permit_date || null;
+
+    if (
+      prev &&
+      prev.item_name === itemName &&
+      prev.ingr_name === effectiveIngr &&
+      prev.drug_class === effectiveClass &&
+      prev.pill_image_url === effectiveImg &&
+      prev.permit_date === effectivePermitDate
+    ) {
+      continue;
+    }
+
+    const idx = buildMasterIndexFields(itemName);
+    permitWrites.push(
+      db
+        .prepare(
+          `INSERT INTO drug_master (
+             item_seq, item_name, stem, stem_len, form_cat, is_er, dosage_key,
+             vowels, choseong, jamo, ingr_name, drug_class, pill_image_url, permit_date, updated_at
+           ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+           ON CONFLICT(item_seq) DO UPDATE SET
+             item_name = excluded.item_name,
+             stem = excluded.stem,
+             stem_len = excluded.stem_len,
+             form_cat = excluded.form_cat,
+             is_er = excluded.is_er,
+             dosage_key = excluded.dosage_key,
+             vowels = excluded.vowels,
+             choseong = excluded.choseong,
+             jamo = excluded.jamo,
+             ingr_name = CASE WHEN excluded.ingr_name != '' THEN excluded.ingr_name ELSE drug_master.ingr_name END,
+             drug_class = CASE WHEN drug_master.drug_class != '' THEN drug_master.drug_class ELSE excluded.drug_class END,
+             pill_image_url = COALESCE(drug_master.pill_image_url, excluded.pill_image_url),
+             permit_date = COALESCE(excluded.permit_date, drug_master.permit_date),
+             updated_at = excluded.updated_at`,
+        )
+        .bind(
+          itemSeq,
+          itemName,
+          idx.stem,
+          idx.stemLen,
+          idx.formCat,
+          idx.isEr,
+          idx.dosageKey,
+          idx.vowels,
+          idx.choseong,
+          idx.jamo,
+          effectiveIngr,
+          effectiveClass,
+          effectiveImg,
+          effectivePermitDate,
+          nowIso,
+        ),
+    );
+    upsertedCount += 1;
+  }
+
+  for (let i = 0; i < permitWrites.length; i += 100) {
+    await db.batch(permitWrites.slice(i, i + 100));
+  }
+
+  const permitMaxPage = permitTotal > 0 ? Math.ceil(permitTotal / 100) : 0;
+  const permitAnyFailed = permitResults.some((r) => r.failed);
+  if (!permitAnyFailed && permitMaxPage > 0) {
+    const nextPermitCursor = permitCursor + ROLLING_PERMIT_PAGES_PER_TICK > permitMaxPage
+      ? 1
+      : permitCursor + ROLLING_PERMIT_PAGES_PER_TICK;
+    await saveSyncCursor(db, SYNC_KEY_PERMIT_CURSOR, nextPermitCursor, permitTotal);
+  }
+
+  console.log(
+    JSON.stringify({
+      event: "cron_drug_master_synced",
+      pillCursor,
+      pillUpdates: pillUpdates.length,
+      permitCursor,
+      upsertedCount,
+      deletedCount,
+      pillTotal,
+      permitTotal,
+    }),
+  );
 }
 
 function encodeServiceKey(raw: string): string {

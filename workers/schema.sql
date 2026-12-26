@@ -56,3 +56,34 @@ CREATE TABLE IF NOT EXISTS unmatched_drugs (
 
 CREATE INDEX IF NOT EXISTS idx_unmatched_drugs_count ON unmatched_drugs(miss_count DESC);
 CREATE INDEX IF NOT EXISTS idx_unmatched_drugs_last_seen ON unmatched_drugs(last_seen_at);
+
+CREATE TABLE IF NOT EXISTS drug_master (
+  item_seq TEXT PRIMARY KEY,
+  item_name TEXT NOT NULL,
+  stem TEXT NOT NULL,
+  stem_len INTEGER NOT NULL,
+  form_cat TEXT NOT NULL,
+  is_er INTEGER NOT NULL DEFAULT 0,
+  dosage_key TEXT NOT NULL DEFAULT '',
+  vowels TEXT NOT NULL DEFAULT '',
+  choseong TEXT NOT NULL,
+  jamo TEXT NOT NULL,
+  ingr_name TEXT NOT NULL DEFAULT '',
+  drug_class TEXT NOT NULL DEFAULT '',
+  pill_image_url TEXT,
+  permit_date TEXT,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_drug_master_stem ON drug_master(stem);
+CREATE INDEX IF NOT EXISTS idx_drug_master_fuzzy_bucket ON drug_master(form_cat, is_er, stem_len, vowels);
+CREATE INDEX IF NOT EXISTS idx_drug_master_dosage ON drug_master(form_cat, is_er, dosage_key);
+CREATE INDEX IF NOT EXISTS idx_drug_master_choseong ON drug_master(choseong);
+CREATE INDEX IF NOT EXISTS idx_drug_master_name ON drug_master(item_name);
+
+CREATE TABLE IF NOT EXISTS sync_state (
+  sync_key TEXT PRIMARY KEY,
+  cursor_page INTEGER NOT NULL DEFAULT 1,
+  total_count INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL
+);
