@@ -1,6 +1,7 @@
 package zero.friends.pilllight.feature.mybags
 
 import androidx.lifecycle.viewModelScope
+import kotlin.time.Duration.Companion.days
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
@@ -14,6 +15,7 @@ import zero.friends.pilllight.core.model.DurSignal
 import zero.friends.pilllight.core.model.EpochMinute
 import zero.friends.pilllight.core.model.FolderId
 import zero.friends.pilllight.core.model.PrescriptionId
+import zero.friends.pilllight.core.model.clockTime
 import zero.friends.pilllight.core.mvi.ClockProvider
 import zero.friends.pilllight.core.mvi.MviViewModel
 import zero.friends.pilllight.domain.repository.AlarmScheduler
@@ -654,18 +656,10 @@ class MyBagsViewModel(
         dailyCount >= 3 -> "하루 3번 (08:00 · 12:30 · 18:30)"
         dailyCount == 2 -> "하루 2번 (08:00 · 18:30)"
         else -> {
-            val todayStart = nowMin - (localHm.first * 60L + localHm.second)
-            val minuteOfDay = (((nextAlarmAt - todayStart) % (24 * 60L)) + 24 * 60L) % (24 * 60L)
-            val h = (minuteOfDay / 60L).toInt()
-            val m = (minuteOfDay % 60L).toInt()
-            val period = if (h < 12) "오전" else "오후"
-            val h12 = when {
-                h == 0 -> 12
-                h > 12 -> h - 12
-                else -> h
-            }
-            val mm = m.toString().padStart(2, '0')
-            "하루 1번 ($period $h12:$mm)"
+            val minutesPerDay = 1.days.inWholeMinutes
+            val todayStart = nowMin - clockTime(localHm.first, localHm.second)
+            val minuteOfDay = ((((nextAlarmAt - todayStart) % minutesPerDay) + minutesPerDay) % minutesPerDay).toInt()
+            "하루 1번 (${DoseScheduleCalculator.formatMinuteOfDayKorean(minuteOfDay)})"
         }
     }
 }

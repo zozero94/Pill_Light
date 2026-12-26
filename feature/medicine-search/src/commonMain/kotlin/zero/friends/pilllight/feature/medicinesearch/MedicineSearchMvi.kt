@@ -38,6 +38,10 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewModelScope
 import kotlin.concurrent.Volatile
 import kotlin.random.Random
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -53,6 +57,7 @@ import zero.friends.pilllight.core.model.FolderId
 import zero.friends.pilllight.core.model.ItemSeq
 import zero.friends.pilllight.core.model.MedicationId
 import zero.friends.pilllight.core.model.PrescriptionId
+import zero.friends.pilllight.core.model.clockTime
 import zero.friends.pilllight.core.mvi.ClockProvider
 import zero.friends.pilllight.core.mvi.MviViewModel
 import zero.friends.pilllight.core.mvi.UiEffect
@@ -155,7 +160,7 @@ class MedicineSearchViewModel(
                 }
                 updateState { copy(query = query, isSearching = true) }
                 searchJob = viewModelScope.launch {
-                    delay(SEARCH_DEBOUNCE_MS)
+                    delay(SEARCH_DEBOUNCE)
                     val matched = searchDrugsUseCase(query)
                     updateState { copy(results = matched, isSearching = false) }
                 }
@@ -194,12 +199,11 @@ class MedicineSearchViewModel(
                                 val suffix = Random.nextInt(1000, 10000)
                                 val nowMin = clockProvider.nowEpochMinutes()
                                 val (localHour, localMinute) = clockProvider.currentHourMinute()
-                                val minutesPerDay = 24 * 60L
-                                val todayLocalStart = nowMin - (localHour * 60L + localMinute)
-                                val tomorrowMorning = todayLocalStart + minutesPerDay + 8 * 60L
+                                val todayLocalStart = nowMin - clockTime(localHour, localMinute)
+                                val tomorrowMorning = todayLocalStart + 1.days + 8.hours
                                 val rxId = PrescriptionId("home-${resolvedDrug.itemSeq}-$nowMin-$seq-$suffix")
                                 if (purpose.useDailyMorningAlarm) {
-                                    val alarms = (0 until 30).map { day -> tomorrowMorning + day * minutesPerDay }
+                                    val alarms = (0 until 30).map { day -> tomorrowMorning + day.days }
                                     medicationRepository.registerPrescriptionSchedule(
                                         medications = listOf(
                                             ActiveMedication(
@@ -264,7 +268,7 @@ class MedicineSearchViewModel(
     }
 
     private companion object {
-        const val SEARCH_DEBOUNCE_MS = 400L
+        val SEARCH_DEBOUNCE: Duration = 400.milliseconds
 
         @Volatile
         var processAddSeq: Long = 0L

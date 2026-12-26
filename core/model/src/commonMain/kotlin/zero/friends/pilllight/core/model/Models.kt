@@ -1,6 +1,9 @@
 package zero.friends.pilllight.core.model
 
 import kotlin.jvm.JvmInline
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.minutes
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -64,17 +67,24 @@ value class ScheduleId(val value: String) {
 value class EpochMinute(val value: Long) : Comparable<EpochMinute> {
     override fun compareTo(other: EpochMinute): Int = value.compareTo(other.value)
     operator fun plus(minutes: Long): EpochMinute = EpochMinute(value + minutes)
+    operator fun plus(duration: Duration): EpochMinute = EpochMinute(value + duration.inWholeMinutes)
     operator fun plus(offset: UtcOffsetMinutes): EpochMinute = EpochMinute(value + offset.value)
     operator fun minus(minutes: Long): EpochMinute = EpochMinute(value - minutes)
+    operator fun minus(duration: Duration): EpochMinute = EpochMinute(value - duration.inWholeMinutes)
     operator fun minus(other: EpochMinute): Long = value - other.value
+    fun elapsedSince(earlier: EpochMinute): Duration = (value - earlier.value).minutes
     override fun toString(): String = value.toString()
 }
 
 @Serializable
 @JvmInline
 value class UtcOffsetMinutes(val value: Long) {
+    val asDuration: Duration get() = value.minutes
     override fun toString(): String = value.toString()
 }
+
+/** Expresses a local clock time `(hour, minute)` cleanly as a Kotlin [Duration] since midnight. */
+fun clockTime(hours: Int, minutes: Int = 0): Duration = hours.hours + minutes.minutes
 
 sealed interface DrugOrigin {
     data object MfdsVerified : DrugOrigin
@@ -237,7 +247,11 @@ sealed interface DoseRecurrence {
 @Serializable
 data class CustomScheduleSpec(
     val startDayOffset: Int = 0,
-    val dailyTimesMinuteOfDay: List<Int> = listOf(8 * 60, 12 * 60 + 30, 18 * 60 + 30),
+    val dailyTimesMinuteOfDay: List<Int> = listOf(
+        clockTime(8).inWholeMinutes.toInt(),
+        clockTime(12, 30).inWholeMinutes.toInt(),
+        clockTime(18, 30).inWholeMinutes.toInt(),
+    ),
     val totalDays: Int = 3,
     val recurrence: DoseRecurrence = DoseRecurrence.Daily,
 ) {

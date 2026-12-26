@@ -63,10 +63,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.hours
 import zero.friends.pilllight.core.model.CustomScheduleSpec
 import zero.friends.pilllight.core.model.DoseRecurrence
+import zero.friends.pilllight.core.model.clockTime
 
 private val KOREAN_WEEKDAYS = listOf("일", "월", "화", "수", "목", "금", "토")
+private val MINUTES_IN_DAY: Int = 1.days.inWholeMinutes.toInt()
+private val MINUTES_IN_HOUR: Int = 1.hours.inWholeMinutes.toInt()
+private val DEFAULT_ADDITIONAL_SLOT_GAP_MINUTES: Int = 3.hours.inWholeMinutes.toInt()
+private val LATEST_PICKER_MINUTE_OF_DAY: Int = clockTime(23, 55).inWholeMinutes.toInt()
 
 private enum class RecurrenceTab(val label: String) {
     DAILY("매일"),
@@ -130,9 +137,9 @@ private fun formatMonthDayShortKorean(epochDay: Long): String {
 }
 
 private fun formatScheduleTimeKorean(minuteOfDay: Int): String {
-    val clamped = ((minuteOfDay % 1440) + 1440) % 1440
-    val hour24 = clamped / 60
-    val minute = clamped % 60
+    val clamped = ((minuteOfDay % MINUTES_IN_DAY) + MINUTES_IN_DAY) % MINUTES_IN_DAY
+    val hour24 = clamped / MINUTES_IN_HOUR
+    val minute = clamped % MINUTES_IN_HOUR
     val period = if (hour24 < 12) "오전" else "오후"
     val displayHour = when {
         hour24 == 0 -> 12
@@ -143,13 +150,13 @@ private fun formatScheduleTimeKorean(minuteOfDay: Int): String {
 }
 
 private fun defaultSlotTimes(count: Int): List<Int> = when (count.coerceIn(1, CustomScheduleSpec.MAX_DAILY_COUNT)) {
-    1 -> listOf(8 * 60)
-    2 -> listOf(8 * 60, 18 * 60 + 30)
-    3 -> listOf(8 * 60, 12 * 60 + 30, 18 * 60 + 30)
-    4 -> listOf(8 * 60, 12 * 60 + 30, 17 * 60 + 30, 22 * 60)
-    5 -> listOf(7 * 60, 11 * 60, 15 * 60, 19 * 60, 23 * 60)
-    else -> listOf(7 * 60, 10 * 60, 13 * 60, 16 * 60, 19 * 60, 22 * 60)
-}
+    1 -> listOf(clockTime(8))
+    2 -> listOf(clockTime(8), clockTime(18, 30))
+    3 -> listOf(clockTime(8), clockTime(12, 30), clockTime(18, 30))
+    4 -> listOf(clockTime(8), clockTime(12, 30), clockTime(17, 30), clockTime(22))
+    5 -> listOf(clockTime(7), clockTime(11), clockTime(15), clockTime(19), clockTime(23))
+    else -> listOf(clockTime(7), clockTime(10), clockTime(13), clockTime(16), clockTime(19), clockTime(22))
+}.map { it.inWholeMinutes.toInt() }
 
 private fun computeWindowSummary(
     startEpochDay: Long,
@@ -286,7 +293,8 @@ fun YakCustomScheduleScreen(
                 times[idx] = if (candidate > times[idx - 1]) {
                     candidate
                 } else {
-                    (times[idx - 1] + 180).coerceAtMost(23 * 60 + 55)
+                    (times[idx - 1] + DEFAULT_ADDITIONAL_SLOT_GAP_MINUTES)
+                        .coerceAtMost(LATEST_PICKER_MINUTE_OF_DAY)
                 }
             }
         }
@@ -1157,9 +1165,9 @@ private fun TimePickerDialog(
     onConfirm: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val clamped = ((initialMinuteOfDay % 1440) + 1440) % 1440
-    val initHour24 = clamped / 60
-    val initMinute = ((clamped % 60) / 5) * 5
+    val clamped = ((initialMinuteOfDay % MINUTES_IN_DAY) + MINUTES_IN_DAY) % MINUTES_IN_DAY
+    val initHour24 = clamped / MINUTES_IN_HOUR
+    val initMinute = ((clamped % MINUTES_IN_HOUR) / 5) * 5
 
     var isPm by remember(initialMinuteOfDay) { mutableStateOf(initHour24 >= 12) }
     var hour12 by remember(initialMinuteOfDay) {
@@ -1179,7 +1187,7 @@ private fun TimePickerDialog(
         isPm -> hour12 + 12
         else -> hour12
     }
-    val selectedMinuteOfDay = selectedHour24 * 60 + minute
+    val selectedMinuteOfDay = clockTime(selectedHour24, minute).inWholeMinutes.toInt()
 
     Dialog(
         onDismissRequest = onDismiss,

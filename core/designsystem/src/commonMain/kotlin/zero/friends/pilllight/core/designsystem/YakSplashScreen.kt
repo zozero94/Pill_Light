@@ -20,6 +20,7 @@ import io.github.alexzhirkevich.compottie.LottieCompositionSpec
 import io.github.alexzhirkevich.compottie.animateLottieCompositionAsState
 import io.github.alexzhirkevich.compottie.rememberLottieComposition
 import io.github.alexzhirkevich.compottie.rememberLottiePainter
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 import org.jetbrains.compose.resources.ExperimentalResourceApi
 import zero.friends.pilllight.core.designsystem.resources.Res
@@ -57,7 +58,7 @@ fun YakSplashScreen(
     }
 
     LaunchedEffect(Unit) {
-        delay(2_800L)
+        delay(2_800.milliseconds)
         finishOnce()
     }
 

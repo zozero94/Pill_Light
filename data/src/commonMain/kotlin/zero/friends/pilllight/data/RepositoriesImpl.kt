@@ -2,6 +2,11 @@ package zero.friends.pilllight.data
 
 import kotlin.concurrent.Volatile
 import kotlin.random.Random
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withTimeoutOrNull
@@ -100,7 +105,7 @@ class HybridDrugCatalogRepository(
             return drug
         }
 
-        val enriched = withTimeoutOrNull(4_000L) {
+        val enriched = withTimeoutOrNull(ENRICH_TIMEOUT) {
             edgeApi.enrichDrug(itemSeq = drug.itemSeq, name = drug.name)
         } ?: return drug
         val nextDrug = enriched.drug
@@ -686,14 +691,14 @@ class RoomMedicationRepository(
             val safeTotal = scheduled.totalDoses.coerceIn(1, MAX_SYNTHESIZED_DOSES)
             val safeRemaining = scheduled.remainingDoses.coerceIn(0, safeTotal)
             val completedCount = safeTotal - safeRemaining
-            val intervalMinutes = when {
-                scheduled.dailyCount >= 3 -> 360L
-                scheduled.dailyCount == 2 -> 630L
-                else -> 1440L
+            val interval: Duration = when {
+                scheduled.dailyCount >= 3 -> 6.hours
+                scheduled.dailyCount == 2 -> 10.hours + 30.minutes
+                else -> 1.days
             }
             for (i in 0 until safeTotal) {
-                val offsetFromPivot = (i - completedCount).toLong()
-                val slotMinute = scheduled.nextAlarmAt + offsetFromPivot * intervalMinutes
+                val offsetFromPivot = i - completedCount
+                val slotMinute = scheduled.nextAlarmAt + (interval * offsetFromPivot)
                 val isTaken = i < completedCount
                 result += DoseScheduleRecord(
                     id = ScheduleId("$rxId-dose-${i + 1}"),
@@ -726,15 +731,17 @@ class RoomMedicationRepository(
     private fun mealBucketOf(localEpochMinute: Long): Int {
         val minuteOfDay = ((localEpochMinute % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY
         return when {
-            minuteOfDay < 11 * 60L -> 0
-            minuteOfDay < 16 * 60L -> 1
+            minuteOfDay < MORNING_BUCKET_END_MINUTES -> 0
+            minuteOfDay < LUNCH_BUCKET_END_MINUTES -> 1
             else -> 2
         }
     }
 
     private companion object {
         const val MAX_FOLDER_NAME_LENGTH = 8
-        const val MINUTES_PER_DAY = 24 * 60L
+        val MINUTES_PER_DAY: Long = 1.days.inWholeMinutes
+        val MORNING_BUCKET_END_MINUTES: Long = 11.hours.inWholeMinutes
+        val LUNCH_BUCKET_END_MINUTES: Long = 16.hours.inWholeMinutes
         const val MAX_TIMELINE_PAGE_SIZE = 100
         const val MAX_SYNTHESIZED_DOSES = 180
         const val SQLITE_IN_CHUNK_SIZE = 400
@@ -853,7 +860,7 @@ class EdgeBagScannerRepository(
         correctedDrug: DrugSummary,
     ) {
         if (!correctedDrug.isCatalogVerified) return
-        withTimeoutOrNull(3_000L) {
+        withTimeoutOrNull(CORRECTION_REPORT_TIMEOUT) {
             edgeApi.reportOcrCorrection(
                 rawName = rawName,
                 matchedItemSeq = correctedDrug.itemSeq,
@@ -874,3 +881,6 @@ class NoOpAlarmScheduler : AlarmScheduler {
     override suspend fun schedulePlan(prescriptionId: PrescriptionId, plan: DoseAlarmPlan) = Unit
     override suspend fun rescheduleNextAlarm(prescriptionId: PrescriptionId, newAlarmAt: EpochMinute) = Unit
 }
+
+private val ENRICH_TIMEOUT: Duration = 4.seconds
+private val CORRECTION_REPORT_TIMEOUT: Duration = 3.seconds

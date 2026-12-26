@@ -64,6 +64,7 @@ import zero.friends.pilllight.core.model.CustomScheduleSpec
 import zero.friends.pilllight.core.model.DrugSummary
 import zero.friends.pilllight.core.model.DurSignal
 import zero.friends.pilllight.core.model.FolderId
+import zero.friends.pilllight.domain.usecase.DoseScheduleCalculator
 
 /**
  * Independent Bag Detail screen matching Stitch `791c33c707cc4d6cb0c916dbd31f5dfe`.
@@ -455,14 +456,7 @@ fun BagDetailScreen(
 
             BagDetailSheetState.EditSchedule -> {
                 val defaultDaily = state.dailyCount.coerceIn(1, CustomScheduleSpec.MAX_DAILY_COUNT)
-                val fallbackTimes = when (defaultDaily) {
-                    1 -> listOf(8 * 60)
-                    2 -> listOf(8 * 60, 18 * 60 + 30)
-                    3 -> listOf(8 * 60, 12 * 60 + 30, 18 * 60 + 30)
-                    4 -> listOf(8 * 60, 12 * 60 + 30, 17 * 60 + 30, 22 * 60)
-                    5 -> listOf(7 * 60, 11 * 60, 15 * 60, 19 * 60, 23 * 60)
-                    else -> listOf(7 * 60, 10 * 60, 13 * 60, 16 * 60, 19 * 60, 22 * 60)
-                }
+                val fallbackTimes = DoseScheduleCalculator.defaultTimesForDailyCount(defaultDaily)
                 val initialSpec = state.savedScheduleSpec ?: CustomScheduleSpec(
                     startDayOffset = state.startDayOffset,
                     dailyTimesMinuteOfDay = state.customDailyTimesMinuteOfDay.ifEmpty { fallbackTimes },

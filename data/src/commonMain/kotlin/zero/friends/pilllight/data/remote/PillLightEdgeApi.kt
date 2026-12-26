@@ -27,6 +27,7 @@ import zero.friends.pilllight.core.model.IngredientCode
 import zero.friends.pilllight.core.model.ItemSeq
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
+import kotlin.time.Duration.Companion.seconds
 
 object PillLightEdgeConfig {
     const val DEFAULT_BASE_URL: String = "https://pill-light-edge.zozero94.workers.dev"
@@ -68,9 +69,9 @@ class KtorEdgeTransport(
     private val baseUrl: String = PillLightEdgeConfig.DEFAULT_BASE_URL,
     private val httpClient: HttpClient = HttpClient {
         install(HttpTimeout) {
-            requestTimeoutMillis = 40_000L
-            connectTimeoutMillis = 8_000L
-            socketTimeoutMillis = 40_000L
+            requestTimeoutMillis = 40.seconds.inWholeMilliseconds
+            connectTimeoutMillis = 8.seconds.inWholeMilliseconds
+            socketTimeoutMillis = 40.seconds.inWholeMilliseconds
         }
     },
 ) : EdgeTransport {

@@ -1,5 +1,9 @@
 package zero.friends.pilllight.core.testing
 
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,6 +28,7 @@ import zero.friends.pilllight.core.model.ScannedPrescription
 import zero.friends.pilllight.core.model.ScheduleId
 import zero.friends.pilllight.core.model.TakeDoseOutcome
 import zero.friends.pilllight.core.model.UtcOffsetMinutes
+import zero.friends.pilllight.core.model.clockTime
 import zero.friends.pilllight.core.mvi.ClockProvider
 import zero.friends.pilllight.domain.repository.AlarmScheduler
 import zero.friends.pilllight.domain.repository.BagScannerRepository
@@ -32,7 +37,7 @@ import zero.friends.pilllight.domain.repository.MedicationRepository
 import zero.friends.pilllight.domain.usecase.DoseScheduleCalculator
 
 class FakeClockProvider(
-    var epochMinutes: EpochMinute = EpochMinute(12 * 60L + 20L),
+    var epochMinutes: EpochMinute = EpochMinute(clockTime(12, 20).inWholeMinutes),
     var hour: Int = 12,
     var minute: Int = 20,
 ) : ClockProvider {
@@ -209,13 +214,16 @@ class FakeMedicationRepository(
 
         val targetRxIds = targetMeds.map { it.effectivePrescriptionId }.toSet()
         val sourceRxIds = sourceMeds.map { it.effectivePrescriptionId }.toSet()
+        val minutesPerDay = 1.days.inWholeMinutes
+        val morningBucketEnd = 11.hours.inWholeMinutes
+        val lunchBucketEnd = 16.hours.inWholeMinutes
         fun dayMealKey(epochMin: EpochMinute): Pair<Long, Int> {
             val localEpoch = (epochMin + localUtcOffset).value
-            val localDay = localEpoch.floorDiv(1440L)
-            val minuteOfDay = ((localEpoch % 1440L) + 1440L) % 1440L
+            val localDay = localEpoch.floorDiv(minutesPerDay)
+            val minuteOfDay = ((localEpoch % minutesPerDay) + minutesPerDay) % minutesPerDay
             val bucket = when {
-                minuteOfDay < 11 * 60L -> 0
-                minuteOfDay < 16 * 60L -> 1
+                minuteOfDay < morningBucketEnd -> 0
+                minuteOfDay < lunchBucketEnd -> 1
                 else -> 2
             }
             return localDay to bucket
@@ -728,13 +736,13 @@ class FakeMedicationRepository(
             val safeTotal = scheduled.totalDoses.coerceIn(1, 180)
             val safeRemaining = scheduled.remainingDoses.coerceIn(0, safeTotal)
             val completedCount = safeTotal - safeRemaining
-            val interval = when {
-                scheduled.dailyCount >= 3 -> 360L
-                scheduled.dailyCount == 2 -> 630L
-                else -> 1440L
+            val interval: Duration = when {
+                scheduled.dailyCount >= 3 -> 6.hours
+                scheduled.dailyCount == 2 -> 10.hours + 30.minutes
+                else -> 1.days
             }
             for (i in 0 until safeTotal) {
-                val slotMinute = scheduled.nextAlarmAt + (i - completedCount).toLong() * interval
+                val slotMinute = scheduled.nextAlarmAt + (interval * (i - completedCount))
                 val isTaken = i < completedCount
                 out += DoseScheduleRecord(
                     id = ScheduleId("$rxId-dose-${i + 1}"),
