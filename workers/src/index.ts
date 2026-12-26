@@ -10,10 +10,12 @@
 
 import { DurableObject } from "cloudflare:workers";
 import {
+  extractCoreProductStem,
   extractDosageNumbers,
   type GeminiExtractedPrescription,
   isLegacyBroadEfficacyGroup,
   isNonPillDosageForm,
+  isSingleCharOcrTypoCandidate,
   isVerifiedProductNameMatch,
   LEGACY_BROAD_EFFICACY_GROUPS,
   parsePrimaryMaterialName,
@@ -967,6 +969,7 @@ async function mapWithConcurrency<T, R>(
 async function resolveAndEnrichDrug(
   rawName: string,
   env: WorkerEnv,
+  allowTypoRecovery: boolean = true,
 ): Promise<{
   drug: DrugSummaryDto;
   contraindications: ContraindicationPairDto[];
@@ -1020,8 +1023,8 @@ async function resolveAndEnrichDrug(
   const svcKey = encodeServiceKey(env.MFDS_SERVICE_KEY);
   const queryTerm = encodeURIComponent(baseQuery);
 
-  // 4 endpoints per drug (bounded to 3 drugs at a time = max 12 concurrent MFDS calls)
-  const [pillRes, durPrdRes, tabooRes, efcyRes] = await Promise.allSettled([
+  // 5 endpoints per drug (bounded to 3 drugs at a time = max 15 concurrent MFDS calls)
+  const [pillRes, durPrdRes, tabooRes, efcyRes, permitRes] = await Promise.allSettled([
     fetchMfdsItems(
       `https://apis.data.go.kr/1471000/MdcinGrnIdntfcInfoService03/getMdcinGrnIdntfcInfoList03?serviceKey=${svcKey}&pageNo=1&numOfRows=5&item_name=${queryTerm}&type=json`,
       6500,
@@ -1042,26 +1045,61 @@ async function resolveAndEnrichDrug(
       6500,
       "dur_efcy",
     ),
+    fetchMfdsItems(
+      `https://apis.data.go.kr/1471000/DrugPrdtPrmsnInfoService08/getDrugPrdtPrmsnInq08?serviceKey=${svcKey}&pageNo=1&numOfRows=5&item_name=${queryTerm}&type=json`,
+      6500,
+      "permit_id",
+    ),
   ]);
 
   const pillFetchFailed = isMfdsFailed(pillRes);
   const hadMfdsFailure =
-    pillFetchFailed || isMfdsFailed(durPrdRes) || isMfdsFailed(tabooRes) || isMfdsFailed(efcyRes);
+    pillFetchFailed ||
+    isMfdsFailed(durPrdRes) ||
+    isMfdsFailed(tabooRes) ||
+    isMfdsFailed(efcyRes) ||
+    isMfdsFailed(permitRes);
+
+  const activePermitItems = allOf(permitRes).filter((item) => {
+    const cancelDate = str(item.CANCEL_DATE);
+    const cancelName = str(item.CANCEL_NAME);
+    return !cancelDate && (!cancelName || cancelName === "정상");
+  });
+  const activePermitRes: PromiseSettledResult<MfdsFetchResult> = {
+    status: "fulfilled",
+    value: { items: activePermitItems, failed: isMfdsFailed(permitRes) },
+  };
 
   const pillItem = findVerifiedMfdsItem(pillRes, rawName);
   const durPrdItem = findVerifiedMfdsItem(durPrdRes, rawName);
   const tabooItems = allOf(tabooRes).filter((item) => isVerifiedProductNameMatch(rawName, str(item.ITEM_NAME)));
   const tabooFirst = tabooItems[0];
   const efcyItem = findVerifiedMfdsItem(efcyRes, rawName);
+  const permitItem = findVerifiedMfdsItem(activePermitRes, rawName);
 
   const itemSeq =
     str(pillItem?.ITEM_SEQ) ||
     str(durPrdItem?.ITEM_SEQ) ||
     str(tabooFirst?.ITEM_SEQ) ||
-    str(efcyItem?.ITEM_SEQ);
+    str(efcyItem?.ITEM_SEQ) ||
+    str(permitItem?.ITEM_SEQ);
 
   if (!itemSeq) {
-    const hadUnverifiedCandidates = allOf(pillRes).length > 0 || allOf(durPrdRes).length > 0;
+    if (allowTypoRecovery && !hadMfdsFailure && extractCoreProductStem(rawName).length >= 3) {
+      const recoveredName = await tryRecoverSingleCharOcrTypo(rawName, svcKey);
+      if (recoveredName) {
+        console.log(
+          JSON.stringify({
+            event: "mfds_typo_recovered",
+            rawName,
+            recoveredName,
+          }),
+        );
+        return resolveAndEnrichDrug(recoveredName, env, false);
+      }
+    }
+    const hadUnverifiedCandidates =
+      allOf(pillRes).length > 0 || allOf(durPrdRes).length > 0 || activePermitItems.length > 0;
     return {
       drug: buildFallbackDrug(rawName),
       contraindications: [],
@@ -1076,6 +1114,7 @@ async function resolveAndEnrichDrug(
     str(pillItem?.ITEM_NAME) ||
     str(durPrdItem?.ITEM_NAME) ||
     str(tabooFirst?.ITEM_NAME) ||
+    str(permitItem?.ITEM_NAME) ||
     rawName;
 
   const ingrCode =
@@ -1083,10 +1122,18 @@ async function resolveAndEnrichDrug(
     str(efcyItem?.INGR_CODE) ||
     `MFDS_${itemSeq}`;
 
+  const permitIngr = str(permitItem?.ITEM_INGR_NAME)
+    .split("/")
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, 2)
+    .join("·");
+
   const ingrName =
     str(tabooFirst?.INGR_KOR_NAME) ||
     str(efcyItem?.INGR_NAME) ||
     parsePrimaryMaterialName(str(durPrdItem?.MATERIAL_NAME)) ||
+    permitIngr ||
     baseQuery;
 
   const efficacyGroup =
@@ -1094,10 +1141,12 @@ async function resolveAndEnrichDrug(
     str(efcyItem?.GROUP_NAME) ||
     "";
 
+  const permitType = str(permitItem?.PRDUCT_TYPE).replace(/^\[\d+\]\s*/, "");
   const oneLineEfficacy =
     str(pillItem?.CLASS_NAME) ||
     str(efcyItem?.SERS_NAME) ||
     str(efcyItem?.EFFECT_NAME) ||
+    permitType ||
     DEFAULT_EFFICACY_FALLBACK;
 
   const formName = str(pillItem?.FORM_CODE_NAME) || str(durPrdItem?.FORM_CODE_NAME);
@@ -1105,9 +1154,12 @@ async function resolveAndEnrichDrug(
   const isNonPill = isNonPillDosageForm(itemName, formName);
 
   const cautionTag = isExtendedRelease ? "쪼개 먹기 금지" : null;
-  const pillImageUrl = str(pillItem?.ITEM_IMAGE) || null;
+  const pillImageUrl = str(pillItem?.ITEM_IMAGE) || str(permitItem?.BIG_PRDT_IMG_URL) || null;
   const catalogRevision =
-    str(pillItem?.CHANGE_DATE) || str(durPrdItem?.CHANGE_DATE) || null;
+    str(pillItem?.CHANGE_DATE) ||
+    str(durPrdItem?.CHANGE_DATE) ||
+    str(permitItem?.ITEM_PERMIT_DATE) ||
+    null;
 
   const drug: DrugSummaryDto = {
     itemSeq,
@@ -1140,6 +1192,56 @@ async function resolveAndEnrichDrug(
     hadMfdsFailure,
     isNonPill,
   };
+}
+
+async function tryRecoverSingleCharOcrTypo(
+  rawName: string,
+  svcKey: string,
+): Promise<string | null> {
+  const scannedStem = extractCoreProductStem(rawName);
+  if (scannedStem.length < 3) return null;
+  const prefix = scannedStem.slice(0, 2);
+  const parenIngrMatch = /\(([^()]{3,})\)/.exec(rawName);
+  const parenIngr = parenIngrMatch ? parenIngrMatch[1].trim() : "";
+
+  const requests: Array<Promise<MfdsFetchResult>> = [
+    fetchMfdsItems(
+      `https://apis.data.go.kr/1471000/DrugPrdtPrmsnInfoService08/getDrugPrdtPrmsnInq08?serviceKey=${svcKey}&pageNo=1&numOfRows=15&item_name=${encodeURIComponent(prefix)}&type=json`,
+      4500,
+      "permit_typo_prefix",
+    ),
+  ];
+  if (parenIngr.length >= 3) {
+    requests.push(
+      fetchMfdsItems(
+        `https://apis.data.go.kr/1471000/DrugPrdtPrmsnInfoService08/getDrugPrdtPrmsnInq08?serviceKey=${svcKey}&pageNo=1&numOfRows=15&item_ingr_name=${encodeURIComponent(parenIngr)}&type=json`,
+        4500,
+        "permit_typo_ingr",
+      ),
+    );
+  }
+
+  const results = await Promise.allSettled(requests);
+  const candidatesByStem = new Map<string, string>();
+  for (const res of results) {
+    for (const item of allOf(res)) {
+      const cancelDate = str(item.CANCEL_DATE);
+      const cancelName = str(item.CANCEL_NAME);
+      if (cancelDate || (cancelName && cancelName !== "정상")) continue;
+      const candName = str(item.ITEM_NAME);
+      if (!candName || !isSingleCharOcrTypoCandidate(rawName, candName)) continue;
+      const stem = extractCoreProductStem(candName);
+      if (!candidatesByStem.has(stem)) {
+        candidatesByStem.set(stem, candName);
+      }
+    }
+  }
+
+  // Only auto-correct when exactly one unique product stem matches
+  if (candidatesByStem.size === 1) {
+    return Array.from(candidatesByStem.values())[0] ?? null;
+  }
+  return null;
 }
 
 async function searchMfdsPillsByName(

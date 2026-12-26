@@ -32,11 +32,35 @@ export const CAUTION_LINE_REGEX =
 
 const DOSAGE_UNIT_REGEX =
   /(?:\d+(?:\.\d+)?(?:\s*\/\s*\d+(?:\.\d+)?)?\s*(?:mg|mcg|g|ml|iu|밀리그램|밀리그람|밀리그|밀리|그램|그람|밀리리터|정|캡슐|포|회)(?:\s*\/\s*\d*(?:\.\d+)?\s*(?:mg|mcg|g|ml|iu|밀리그램|밀리그람|밀리그|밀리|그램|그람|밀리리터|정|캡슐|포)?)?|\d+(?:\.\d+)?\s*\/\s*\d+(?:\.\d+)?)/gi;
-const FORM_SUFFIX_REGEX = /(이알서방정|서방정|장용정|연질캡슐|경질캡슐|캡슐|과립|현탁액|시럽|산|정)$/;
+const FORM_SUFFIX_REGEX =
+  /(내복액|현탁액|점안액|점이액|비강분무액|외용액|주사액|건조시럽|시럽|연질캡슐|경질캡슐|서방캡슐|장용캡슐|캡슐|캅셀|구강붕해정|이알서방정|서방정|장용정|츄어블정|발포정|설하정|츄정|세립|과립|산제|연고|크림|로션|패치|정|액|산|겔)$/;
+const SALT_HYDRATE_SUFFIX_REGEX =
+  /^(나트륨|칼륨|칼슘|마그네슘|수화물|무수물|염산염|말레산염|베실산염|메실산염|타르타르산염|인산염|황산염|시트르산염|푸마르산염|브롬화수소산염|아세테이트|숙시네이트)+$/;
 const NON_PILL_NAME_REGEX =
   /(건조시럽|시럽|현탁액|과립|연고|크림|점안액|점이액|비강분무액|패치|주사액?|로션|외용액|산제|액$|산$|겔$)/;
 const NON_PILL_FORM_REGEX =
   /(시럽|현탁|과립|연고|크림|점안|점이|패치|주사|로션|외용|액제|산제|겔)/;
+
+export type DosageFormCategory =
+  | "TABLET"
+  | "CAPSULE"
+  | "LIQUID"
+  | "GRANULE_POWDER"
+  | "TOPICAL"
+  | null;
+
+const HANGUL_CHOSEONG = [
+  "ㄱ", "ㄲ", "ㄴ", "ㄷ", "ㄸ", "ㄹ", "ㅁ", "ㅂ", "ㅃ", "ㅅ",
+  "ㅆ", "ㅇ", "ㅈ", "ㅉ", "ㅊ", "ㅋ", "ㅌ", "ㅍ", "ㅎ",
+];
+const HANGUL_JUNGSEONG = [
+  "ㅏ", "ㅐ", "ㅑ", "ㅒ", "ㅓ", "ㅔ", "ㅕ", "ㅖ", "ㅗ", "ㅘ", "ㅙ",
+  "ㅚ", "ㅛ", "ㅜ", "ㅝ", "ㅞ", "ㅟ", "ㅠ", "ㅡ", "ㅢ", "ㅣ",
+];
+const HANGUL_JONGSEONG = [
+  "", "ㄱ", "ㄲ", "ㄳ", "ㄴ", "ㄵ", "ㄶ", "ㄷ", "ㄹ", "ㄺ", "ㄻ", "ㄼ", "ㄽ", "ㄾ",
+  "ㄿ", "ㅀ", "ㅁ", "ㅂ", "ㅄ", "ㅅ", "ㅆ", "ㅇ", "ㅈ", "ㅊ", "ㅋ", "ㅌ", "ㅍ", "ㅎ",
+];
 
 export function verifyExtractedDrugs(result: GeminiExtractedPrescription): DrugVerificationResult {
   const candidates = Array.isArray(result.drugs) ? result.drugs : [];
@@ -142,11 +166,114 @@ export function extractCoreProductStem(name: string): string {
   return compactHangulAlnum(candidate);
 }
 
+export function extractDosageFormCategory(name: string): DosageFormCategory {
+  const beforeParen = name.split(/[(\[]/)[0] ?? name;
+  const withoutDosage = beforeParen.replace(DOSAGE_UNIT_REGEX, "").trim();
+  const compact = compactHangulAlnum(withoutDosage);
+  const match = FORM_SUFFIX_REGEX.exec(compact);
+  if (!match) return null;
+  const suffix = match[1] ?? "";
+  if (/(정)$/.test(suffix)) return "TABLET";
+  if (/(캡슐|캅셀)$/.test(suffix)) return "CAPSULE";
+  if (/(시럽|현탁액|내복액|점안액|점이액|비강분무액|외용액|주사액|액)$/.test(suffix)) return "LIQUID";
+  if (/(과립|세립|산제|산)$/.test(suffix)) return "GRANULE_POWDER";
+  if (/(연고|크림|로션|패치|겔)$/.test(suffix)) return "TOPICAL";
+  return null;
+}
+
+function extractReleaseModifier(name: string): "ER" | "IR" {
+  const beforeParen = name.split(/[(\[]/)[0] ?? name;
+  return /이알|서방/.test(beforeParen) ? "ER" : "IR";
+}
+
+function decomposeHangulJamo(text: string): string {
+  let out = "";
+  for (const ch of text) {
+    const code = ch.charCodeAt(0);
+    if (code >= 0xac00 && code <= 0xd7a3) {
+      const offset = code - 0xac00;
+      const cho = Math.floor(offset / 588);
+      const jung = Math.floor((offset % 588) / 28);
+      const jong = offset % 28;
+      out += HANGUL_CHOSEONG[cho] ?? "";
+      out += HANGUL_JUNGSEONG[jung] ?? "";
+      out += HANGUL_JONGSEONG[jong] ?? "";
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+function editDistance(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  let prev = Array.from({ length: n + 1 }, (_, i) => i);
+  for (let i = 1; i <= m; i += 1) {
+    const curr = new Array<number>(n + 1);
+    curr[0] = i;
+    for (let j = 1; j <= n; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+    }
+    prev = curr;
+  }
+  return prev[n];
+}
+
 export function isVerifiedProductNameMatch(scannedRawName: string, candidateItemName: string): boolean {
   const scannedStem = extractCoreProductStem(scannedRawName);
   const candidateStem = extractCoreProductStem(candidateItemName);
   if (scannedStem.length < 2 || candidateStem.length < 2) return false;
-  return candidateStem.startsWith(scannedStem) || scannedStem.startsWith(candidateStem);
+
+  const scannedForm = extractDosageFormCategory(scannedRawName);
+  const candidateForm = extractDosageFormCategory(candidateItemName);
+  if (scannedForm !== null && candidateForm !== null) {
+    if (scannedForm !== candidateForm) return false;
+    if (extractReleaseModifier(scannedRawName) !== extractReleaseModifier(candidateItemName)) {
+      return false;
+    }
+  }
+
+  if (scannedStem === candidateStem) return true;
+
+  if (candidateStem.startsWith(scannedStem)) {
+    const extraSuffix = candidateStem.slice(scannedStem.length);
+    return SALT_HYDRATE_SUFFIX_REGEX.test(extraSuffix);
+  }
+  if (scannedStem.startsWith(candidateStem)) {
+    const extraSuffix = scannedStem.slice(candidateStem.length);
+    return SALT_HYDRATE_SUFFIX_REGEX.test(extraSuffix);
+  }
+  return false;
+}
+
+export function isSingleCharOcrTypoCandidate(scannedRawName: string, candidateItemName: string): boolean {
+  const scannedStem = extractCoreProductStem(scannedRawName);
+  const candStem = extractCoreProductStem(candidateItemName);
+  if (scannedStem.length < 3 || candStem.length < 3) return false;
+
+  const scannedForm = extractDosageFormCategory(scannedRawName);
+  const candForm = extractDosageFormCategory(candidateItemName);
+  if (scannedForm !== null && candForm !== null && scannedForm !== candForm) return false;
+  if (extractReleaseModifier(scannedRawName) !== extractReleaseModifier(candidateItemName)) return false;
+
+  const scannedNums = extractDosageNumbers(scannedRawName);
+  if (scannedNums.length > 0) {
+    const candNums = extractDosageNumbers(candidateItemName);
+    if (
+      scannedNums.length !== candNums.length ||
+      !scannedNums.every((n, i) => n === candNums[i])
+    ) {
+      return false;
+    }
+  }
+
+  if (editDistance(scannedStem, candStem) !== 1) return false;
+  const jamoDist = editDistance(decomposeHangulJamo(scannedStem), decomposeHangulJamo(candStem));
+  return jamoDist <= 2;
 }
 
 export function sanitizeDrugName(raw: string): string {

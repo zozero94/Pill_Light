@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  extractDosageFormCategory,
   extractDosageNumbers,
   isLegacyBroadEfficacyGroup,
   isNonPillDosageForm,
+  isSingleCharOcrTypoCandidate,
   isVerifiedProductNameMatch,
   parsePrimaryMaterialName,
   sanitizeDrugName,
@@ -202,4 +204,40 @@ test("summarizeEasyDrugEfficacy strips HTML tags and returns concise first sente
     "이 약은 두통, 발열, 근육통 완화에 사용합니다",
   );
   assert.equal(summarizeEasyDrugEfficacy(""), "");
+});
+
+test("isVerifiedProductNameMatch enforces dosage form, release modifier, and modifier suffix", () => {
+  // Salt/hydrate suffix allowed
+  assert.equal(
+    isVerifiedProductNameMatch("록소프로펜정 60mg", "록소프로펜나트륨정60밀리그램"),
+    true,
+  );
+  assert.equal(
+    isVerifiedProductNameMatch("립스타플러스정10/5밀리", "립스타플러스정10/5밀리그램"),
+    true,
+  );
+  // Different dosage form blocked
+  assert.equal(isVerifiedProductNameMatch("코푸정", "코푸시럽"), false);
+  assert.equal(isVerifiedProductNameMatch("뮤테란캡슐 200mg", "뮤테란과립200밀리그램"), false);
+  // Different brand modifier or release modifier blocked
+  assert.equal(isVerifiedProductNameMatch("립스타플러스정", "립스타정"), false);
+  assert.equal(isVerifiedProductNameMatch("코푸정", "코푸민정"), false);
+  assert.equal(
+    isVerifiedProductNameMatch("타이레놀정 500mg", "타이레놀8시간이알서방정(아세트아미노펜)"),
+    false,
+  );
+  assert.equal(extractDosageFormCategory("로이코비에스액"), "LIQUID");
+  assert.equal(extractDosageFormCategory("코푸정"), "TABLET");
+  assert.equal(extractDosageFormCategory("엘도신캡슐"), "CAPSULE");
+  assert.equal(extractDosageFormCategory("후시딘연고"), "TOPICAL");
+  assert.equal(extractDosageFormCategory("뮤테란과립"), "GRANULE_POWDER");
+});
+
+test("isSingleCharOcrTypoCandidate accepts visually close 1-char typos and rejects ambiguous matches", () => {
+  assert.equal(isSingleCharOcrTypoCandidate("페니리민정 2mg", "페니라민정 2mg"), true);
+  assert.equal(isSingleCharOcrTypoCandidate("레보코나진정", "레보코니진정"), true);
+  // Short names or unrelated modifications rejected
+  assert.equal(isSingleCharOcrTypoCandidate("코푸정", "코민정"), false);
+  assert.equal(isSingleCharOcrTypoCandidate("페니리민정 2mg", "페니라민정 4mg"), false);
+  assert.equal(isSingleCharOcrTypoCandidate("페니리민정 2mg", "페니라민시럽 2mg"), false);
 });
