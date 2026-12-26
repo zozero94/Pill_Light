@@ -25,7 +25,8 @@ import {
   LEGACY_BROAD_EFFICACY_GROUPS,
   normalizeDrugClassLabel,
   parsePrimaryMaterialName,
-  pickBestMasterTypoMatch,
+  pickBestMasterTypoMatchWithMeta,
+  prefixRangeBounds,
   sanitizeEfficacyGroup,
   stripDosageSuffix,
   stripLeadingDrugClass,
@@ -120,6 +121,13 @@ interface UnmatchedDrugEntry {
   reason: "mfds_no_match" | "brand_mismatch" | "missing_image";
 }
 
+interface OcrCorrectionEntry {
+  rawName: string;
+  matchedItemSeq: string;
+  matchedName: string;
+  visualCost: number;
+}
+
 interface DrugMasterRow {
   item_seq: string;
   item_name: string;
@@ -143,6 +151,8 @@ const DAILY_IP_SCAN_LIMIT = 45;
 const DAILY_IP_SEARCH_UPSTREAM_LIMIT = 200;
 const DAILY_IP_SEARCH_TOTAL_LIMIT = 1_000;
 const DAILY_IP_ENRICH_LIMIT = 60;
+const MEMORY_QUOTA_MAX_ENTRIES = 4_096;
+const memoryQuotaFallback = new Map<string, number>();
 const MAX_SMALL_JSON_CHARS = 4_096;
 const QUOTA_HASH_SALT = "pill-light-quota-v1:";
 const MAX_BODY_CHARS = 5_000_000;
@@ -153,6 +163,8 @@ const UNMATCHED_PRUNE_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 const GEMINI_TOTAL_BUDGET_MS = 20_000;
 const GEMINI_PER_MODEL_TIMEOUT_MS = 9_500;
 const DEFAULT_EFFICACY_FALLBACK = "처방약 (약봉투 복약안내 확인)";
+const EXTENDED_RELEASE_CAUTION = "쪼개 먹기 금지";
+const QUOTA_ERROR_REGEX = /free tier daily row (write|read) limit/i;
 const GEMINI_MODELS = [
   "gemini-3.5-flash-lite",
   "gemini-3.1-flash-lite",
@@ -215,34 +227,87 @@ export default {
     if (utcHour === 18) {
       const quotaCutoff = kstDateString(scheduledTimeMs - 7 * 24 * 60 * 60 * 1000);
       const drugCutoff = new Date(scheduledTimeMs - DRUG_PRUNE_TTL_MS).toISOString();
-      const unmatchedCutoff = new Date(scheduledTimeMs - UNMATCHED_PRUNE_TTL_MS).toISOString();
+      const retentionCutoff = new Date(scheduledTimeMs - UNMATCHED_PRUNE_TTL_MS).toISOString();
       const legacyValues = Array.from(LEGACY_BROAD_EFFICACY_GROUPS);
       const placeholders = legacyValues.map((_, i) => `?${i + 1}`).join(", ");
+      let d1QuotaBlocked = false;
 
-      const [, legacyCleanseRes, staleDrugsRes, staleUnmatchedRes] = await env.PILL_LIGHT_DB.batch([
-        env.PILL_LIGHT_DB.prepare("DELETE FROM scan_quotas WHERE kst_date < ?1").bind(quotaCutoff),
-        env.PILL_LIGHT_DB.prepare(
-          `UPDATE drugs SET efficacy_group = '' WHERE efficacy_group IN (${placeholders})`,
-        ).bind(...legacyValues),
-        env.PILL_LIGHT_DB.prepare("DELETE FROM drugs WHERE updated_at < ?1").bind(drugCutoff),
-        env.PILL_LIGHT_DB.prepare("DELETE FROM unmatched_drugs WHERE last_seen_at < ?1").bind(unmatchedCutoff),
-      ]);
+      try {
+        const [, legacyCleanseRes, staleDrugsRes, staleUnmatchedRes] = await env.PILL_LIGHT_DB.batch([
+          env.PILL_LIGHT_DB.prepare("DELETE FROM scan_quotas WHERE kst_date < ?1").bind(quotaCutoff),
+          env.PILL_LIGHT_DB.prepare(
+            `UPDATE drugs SET efficacy_group = '' WHERE efficacy_group IN (${placeholders})`,
+          ).bind(...legacyValues),
+          env.PILL_LIGHT_DB.prepare("DELETE FROM drugs WHERE updated_at < ?1").bind(drugCutoff),
+          env.PILL_LIGHT_DB.prepare("DELETE FROM unmatched_drugs WHERE last_seen_at < ?1").bind(retentionCutoff),
+        ]);
 
-      console.log(
-        JSON.stringify({
-          event: "cron_db_cleansed",
-          quotaCutoff,
-          drugCutoff,
-          unmatchedCutoff,
-          legacyCleared: legacyCleanseRes.meta?.changes ?? 0,
-          staleDrugsDeleted: staleDrugsRes.meta?.changes ?? 0,
-          staleUnmatchedDeleted: staleUnmatchedRes.meta?.changes ?? 0,
-        }),
-      );
+        console.log(
+          JSON.stringify({
+            event: "cron_db_cleansed",
+            quotaCutoff,
+            drugCutoff,
+            retentionCutoff,
+            legacyCleared: legacyCleanseRes.meta?.changes ?? 0,
+            staleDrugsDeleted: staleDrugsRes.meta?.changes ?? 0,
+            staleUnmatchedDeleted: staleUnmatchedRes.meta?.changes ?? 0,
+          }),
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (QUOTA_ERROR_REGEX.test(msg)) d1QuotaBlocked = true;
+        console.error(
+          JSON.stringify({
+            event: "cron_db_cleanse_error",
+            d1QuotaBlocked,
+            error: msg,
+          }),
+        );
+      }
+
+      if (!d1QuotaBlocked) {
+        try {
+          const staleCorrRes = await env.PILL_LIGHT_DB.prepare(
+            "DELETE FROM ocr_corrections WHERE last_seen_at < ?1",
+          )
+            .bind(retentionCutoff)
+            .run();
+          console.log(
+            JSON.stringify({
+              event: "cron_ocr_corrections_cleansed",
+              retentionCutoff,
+              deleted: staleCorrRes.meta?.changes ?? 0,
+            }),
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (QUOTA_ERROR_REGEX.test(msg)) d1QuotaBlocked = true;
+          console.error(
+            JSON.stringify({
+              event: "cron_ocr_corrections_cleanse_skipped",
+              error: msg,
+            }),
+          );
+        }
+      }
+
+      if (d1QuotaBlocked) {
+        console.log(JSON.stringify({ event: "cron_drug_master_sync_skipped", reason: "d1_quota_exceeded" }));
+        return;
+      }
     }
 
     if (env.MFDS_SERVICE_KEY) {
-      await syncDrugMasterRollingChunk(env);
+      try {
+        await syncDrugMasterRollingChunk(env);
+      } catch (err) {
+        console.error(
+          JSON.stringify({
+            event: "cron_drug_master_sync_error",
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        );
+      }
     }
   },
 } satisfies ExportedHandler<WorkerEnv>;
@@ -301,10 +366,10 @@ async function handleBagParse(
   const devQuotaKey = hasValidDeviceId ? `dev:${await sha256Hex(QUOTA_HASH_SALT + devRaw)}` : null;
   const kstDate = kstDateString(Date.now());
 
-  const consumedKeys: string[] = [];
-  const ipAllowed = await tryConsumeQuota(env.PILL_LIGHT_DB, ipQuotaKey, kstDate, DAILY_IP_SCAN_LIMIT);
-  if (!ipAllowed) {
-    console.log(JSON.stringify({ event: "bag_parse_quota_exceeded", scope: "ip", kstDate }));
+  const consumed: ConsumedQuota[] = [];
+  const ipQuota = await tryConsumeQuota(env.PILL_LIGHT_DB, ipQuotaKey, kstDate, DAILY_IP_SCAN_LIMIT);
+  if (!ipQuota.allowed) {
+    console.log(JSON.stringify({ event: "bag_parse_quota_exceeded", scope: "ip", store: ipQuota.store, kstDate }));
     return jsonResponse(
       {
         error: "daily_quota_exceeded",
@@ -313,13 +378,13 @@ async function handleBagParse(
       429,
     );
   }
-  consumedKeys.push(ipQuotaKey);
+  consumed.push({ key: ipQuotaKey, store: ipQuota.store });
 
   if (devQuotaKey) {
-    const devAllowed = await tryConsumeQuota(env.PILL_LIGHT_DB, devQuotaKey, kstDate, DAILY_SCAN_LIMIT);
-    if (!devAllowed) {
-      ctx.waitUntil(rollbackQuota(env.PILL_LIGHT_DB, [ipQuotaKey], kstDate));
-      console.log(JSON.stringify({ event: "bag_parse_quota_exceeded", scope: "device", kstDate }));
+    const devQuota = await tryConsumeQuota(env.PILL_LIGHT_DB, devQuotaKey, kstDate, DAILY_SCAN_LIMIT);
+    if (!devQuota.allowed) {
+      ctx.waitUntil(rollbackQuota(env.PILL_LIGHT_DB, consumed, kstDate));
+      console.log(JSON.stringify({ event: "bag_parse_quota_exceeded", scope: "device", store: devQuota.store, kstDate }));
       return jsonResponse(
         {
           error: "daily_quota_exceeded",
@@ -328,13 +393,13 @@ async function handleBagParse(
         429,
       );
     }
-    consumedKeys.push(devQuotaKey);
+    consumed.push({ key: devQuotaKey, store: devQuota.store });
   }
 
   const shardSeed = devQuotaKey ?? ipQuotaKey;
   const routeOutcome = await extractWithGeoRouting(request, env, shardSeed, cleanBase64, mimeType);
   if (!routeOutcome.extracted) {
-    ctx.waitUntil(rollbackQuota(env.PILL_LIGHT_DB, consumedKeys, kstDate));
+    ctx.waitUntil(rollbackQuota(env.PILL_LIGHT_DB, consumed, kstDate));
     console.error(
       JSON.stringify({
         event: "bag_parse_gemini_failed",
@@ -414,10 +479,14 @@ async function handleBagParse(
   }
 
   const unmatchedEntries: UnmatchedDrugEntry[] = [];
+  const ocrCorrections: OcrCorrectionEntry[] = [];
   for (let idx = 0; idx < enrichedResults.length; idx += 1) {
     const r = enrichedResults[idx];
     const rawName = (uniqueNames[idx] ?? r.drug.name).trim();
     if (!rawName) continue;
+    if (r.typoCorrection) {
+      ocrCorrections.push(r.typoCorrection);
+    }
     const strippedQuery = stripDosageSuffix(rawName);
     if (r.drug.itemSeq.startsWith("ocr_")) {
       unmatchedEntries.push({
@@ -434,13 +503,20 @@ async function handleBagParse(
     }
   }
 
-  if (drugsToCache.length > 0 || newPairsToCache.length > 0 || unmatchedEntries.length > 0) {
-    ctx.waitUntil(
-      Promise.all([
-        upsertDrugsToD1(env.PILL_LIGHT_DB, drugsToCache),
-        upsertDurRulesToD1(env.PILL_LIGHT_DB, newPairsToCache),
-        recordUnmatchedDrugsToD1(env.PILL_LIGHT_DB, unmatchedEntries),
-      ]),
+  if (drugsToCache.length > 0) {
+    runBackgroundD1Write(ctx, "upsert_drugs", () => upsertDrugsToD1(env.PILL_LIGHT_DB, drugsToCache));
+  }
+  if (newPairsToCache.length > 0) {
+    runBackgroundD1Write(ctx, "upsert_dur_rules", () => upsertDurRulesToD1(env.PILL_LIGHT_DB, newPairsToCache));
+  }
+  if (unmatchedEntries.length > 0) {
+    runBackgroundD1Write(ctx, "record_unmatched_drugs", () =>
+      recordUnmatchedDrugsToD1(env.PILL_LIGHT_DB, unmatchedEntries),
+    );
+  }
+  if (ocrCorrections.length > 0) {
+    runBackgroundD1Write(ctx, "record_ocr_corrections", () =>
+      recordOcrCorrectionsToD1(env.PILL_LIGHT_DB, ocrCorrections),
     );
   }
 
@@ -448,11 +524,21 @@ async function handleBagParse(
     new Set(drugs.map((d) => d.ingredientCode).filter((c) => hasVerifiedDurIngredient(c))),
   );
   if (ingredientCodes.length > 0) {
-    const cachedPairs = await fetchCachedContraindications(env.PILL_LIGHT_DB, ingredientCodes);
-    for (const pair of cachedPairs) {
-      const normalized = normalizePair(pair);
-      const key = `${normalized.codeA}|${normalized.codeB}`;
-      if (!pairMap.has(key)) pairMap.set(key, normalized);
+    try {
+      const cachedPairs = await fetchCachedContraindications(env.PILL_LIGHT_DB, ingredientCodes);
+      for (const pair of cachedPairs) {
+        const normalized = normalizePair(pair);
+        const key = `${normalized.codeA}|${normalized.codeB}`;
+        if (!pairMap.has(key)) pairMap.set(key, normalized);
+      }
+    } catch (err) {
+      console.error(
+        JSON.stringify({
+          event: "d1_read_skipped",
+          op: "bag_parse_dur_rules",
+          error: err instanceof Error ? err.message : String(err),
+        }),
+      );
     }
   }
 
@@ -509,83 +595,90 @@ async function handleDrugSearch(
   env: WorkerEnv,
   ctx: ExecutionContext,
 ): Promise<Response> {
-  const q = (url.searchParams.get("q") ?? "").trim().slice(0, 40);
+  const q = (url.searchParams.get("q") ?? "").normalize("NFC").trim().slice(0, 40);
   if (!q) {
     return jsonResponse({ items: [] }, 200);
   }
+  const cleanedQ = stripDosageSuffix(q).slice(0, 40);
+  const effectiveQ = cleanedQ.length >= 2 ? cleanedQ : q;
+  const compactQ = effectiveQ.replace(/\s+/g, "");
+  // Require at least 2 chars before spending D1 quota writes or broad range scans
+  if (Array.from(compactQ).length < 2) {
+    return jsonResponse({ items: [] }, 200);
+  }
+
   const ipRawForD1 = request.headers.get("CF-Connecting-IP")?.trim() || "unknown-ip";
   const kstDateForD1 = kstDateString(Date.now());
   const searchD1QuotaKey = `search_d1_ip:${await sha256Hex(QUOTA_HASH_SALT + ipRawForD1)}`;
-  const d1Allowed = await tryConsumeQuota(
+  const d1Quota = await tryConsumeQuota(
     env.PILL_LIGHT_DB,
     searchD1QuotaKey,
     kstDateForD1,
     DAILY_IP_SEARCH_TOTAL_LIMIT,
   );
-  if (!d1Allowed) {
-    console.log(JSON.stringify({ event: "drug_search_d1_quota_exceeded", kstDate: kstDateForD1 }));
+  if (!d1Quota.allowed) {
+    console.log(JSON.stringify({ event: "drug_search_d1_quota_exceeded", store: d1Quota.store, kstDate: kstDateForD1 }));
     return jsonResponse({ error: "daily_quota_exceeded", items: [] }, 429);
   }
 
-  const cleanedQ = stripDosageSuffix(q).slice(0, 40);
-  const effectiveQ = cleanedQ.length >= 2 ? cleanedQ : q;
-  const compactQ = effectiveQ.replace(/\s+/g, "");
+  const qBounds = prefixRangeBounds(effectiveQ);
+  const rows: DrugRow[] = [];
+  if (qBounds) {
+    await runD1Read("drugs_search", async () => {
+      const prefixRes = await env.PILL_LIGHT_DB.prepare(
+        `SELECT item_seq, item_name, ingr_code, ingr_name, efficacy_group, one_line_efficacy,
+                caution_tag, pill_image_url, is_extended_release, catalog_revision, updated_at
+         FROM drugs
+         WHERE (item_name >= ?1 AND item_name < ?2)
+            OR (choseong >= ?1 AND choseong < ?2)
+         ORDER BY
+           CASE
+             WHEN item_name >= ?1 AND item_name < ?2 THEN 0
+             ELSE 1
+           END,
+           CASE
+             WHEN ingr_code IS NOT NULL AND ingr_code NOT LIKE 'MFDS_%' AND ingr_code NOT LIKE 'OCR_%' THEN 0
+             ELSE 1
+           END,
+           updated_at DESC,
+           LENGTH(item_name) ASC
+         LIMIT 20`,
+      )
+        .bind(qBounds.lower, qBounds.upper)
+        .all<DrugRow>();
 
-  const escaped = escapeLikePattern(effectiveQ);
-  const escapedCompact = escapeLikePattern(compactQ);
-  const prefixRes = await env.PILL_LIGHT_DB.prepare(
-    `SELECT item_seq, item_name, ingr_code, ingr_name, efficacy_group, one_line_efficacy,
-            caution_tag, pill_image_url, is_extended_release, catalog_revision, updated_at
-     FROM drugs
-     WHERE item_name LIKE ?1 ESCAPE '\\'
-        OR choseong LIKE ?1 ESCAPE '\\'
-        OR REPLACE(item_name, ' ', '') LIKE ?2 ESCAPE '\\'
-        OR ingr_name LIKE ?1 ESCAPE '\\'
-     ORDER BY
-       CASE
-         WHEN item_name LIKE ?1 ESCAPE '\\' OR REPLACE(item_name, ' ', '') LIKE ?2 ESCAPE '\\' THEN 0
-         WHEN choseong LIKE ?1 ESCAPE '\\' THEN 1
-         ELSE 2
-       END,
-       CASE
-         WHEN ingr_code IS NOT NULL AND ingr_code NOT LIKE 'MFDS_%' AND ingr_code NOT LIKE 'OCR_%' THEN 0
-         ELSE 1
-       END,
-       updated_at DESC,
-       LENGTH(item_name) ASC
-     LIMIT 20`,
-  )
-    .bind(`${escaped}%`, `${escapedCompact}%`)
-    .all<DrugRow>();
-
-  const rows: DrugRow[] = [...(prefixRes.results ?? [])];
-  if (rows.length < 5 && effectiveQ.length >= 2) {
-    const containsRes = await env.PILL_LIGHT_DB.prepare(
-      `SELECT item_seq, item_name, ingr_code, ingr_name, efficacy_group, one_line_efficacy,
-              caution_tag, pill_image_url, is_extended_release, catalog_revision, updated_at
-       FROM drugs
-       WHERE item_name LIKE ?1 ESCAPE '\\'
-          OR choseong LIKE ?1 ESCAPE '\\'
-          OR REPLACE(item_name, ' ', '') LIKE ?2 ESCAPE '\\'
-          OR ingr_name LIKE ?1 ESCAPE '\\'
-       ORDER BY
-         CASE
-           WHEN ingr_code IS NOT NULL AND ingr_code NOT LIKE 'MFDS_%' AND ingr_code NOT LIKE 'OCR_%' THEN 0
-           ELSE 1
-         END,
-         updated_at DESC,
-         LENGTH(item_name) ASC
-       LIMIT 20`,
-    )
-      .bind(`%${escaped}%`, `%${escapedCompact}%`)
-      .all<DrugRow>();
-    const seenRowSeq = new Set(rows.map((r) => r.item_seq));
-    for (const r of containsRes.results ?? []) {
-      if (!seenRowSeq.has(r.item_seq)) {
-        seenRowSeq.add(r.item_seq);
-        rows.push(r);
+      rows.push(...(prefixRes.results ?? []));
+      if (rows.length < 5 && effectiveQ.length >= 2) {
+        const escaped = escapeLikePattern(effectiveQ);
+        const escapedCompact = escapeLikePattern(compactQ);
+        const containsRes = await env.PILL_LIGHT_DB.prepare(
+          `SELECT item_seq, item_name, ingr_code, ingr_name, efficacy_group, one_line_efficacy,
+                  caution_tag, pill_image_url, is_extended_release, catalog_revision, updated_at
+           FROM drugs
+           WHERE item_name LIKE ?1 ESCAPE '\\'
+              OR choseong LIKE ?1 ESCAPE '\\'
+              OR REPLACE(item_name, ' ', '') LIKE ?2 ESCAPE '\\'
+              OR ingr_name LIKE ?1 ESCAPE '\\'
+           ORDER BY
+             CASE
+               WHEN ingr_code IS NOT NULL AND ingr_code NOT LIKE 'MFDS_%' AND ingr_code NOT LIKE 'OCR_%' THEN 0
+               ELSE 1
+             END,
+             updated_at DESC,
+             LENGTH(item_name) ASC
+           LIMIT 20`,
+        )
+          .bind(`%${escaped}%`, `%${escapedCompact}%`)
+          .all<DrugRow>();
+        const seenRowSeq = new Set(rows.map((r) => r.item_seq));
+        for (const r of containsRes.results ?? []) {
+          if (!seenRowSeq.has(r.item_seq)) {
+            seenRowSeq.add(r.item_seq);
+            rows.push(r);
+          }
+        }
       }
-    }
+    });
   }
 
   const items: DrugSummaryDto[] = rows.map(rowToDrugDto);
@@ -623,14 +716,14 @@ async function handleDrugSearch(
     const ipRaw = request.headers.get("CF-Connecting-IP")?.trim() || "unknown-ip";
     const searchQuotaKey = `search_ip:${await sha256Hex(QUOTA_HASH_SALT + ipRaw)}`;
     const kstDate = kstDateString(Date.now());
-    const upstreamAllowed = await tryConsumeQuota(
+    const upstreamQuota = await tryConsumeQuota(
       env.PILL_LIGHT_DB,
       searchQuotaKey,
       kstDate,
       DAILY_IP_SEARCH_UPSTREAM_LIMIT,
     );
-    if (!upstreamAllowed) {
-      console.log(JSON.stringify({ event: "drug_search_upstream_quota_exceeded", kstDate }));
+    if (!upstreamQuota.allowed) {
+      console.log(JSON.stringify({ event: "drug_search_upstream_quota_exceeded", store: upstreamQuota.store, kstDate }));
     } else {
       const [mfdsPillItems, mfdsEasyDrugItems, mfdsDurItems, mfdsPermitItems, mfdsHealthFoodItems] =
         await Promise.all([
@@ -653,15 +746,28 @@ async function handleDrugSearch(
         if (i < mergedMedicines.length) combinedRemote.push(mergedMedicines[i]);
       }
       const toCache: DrugSummaryDto[] = [];
+      const newSupplements: DrugSummaryDto[] = [];
+      const newMedicines: DrugSummaryDto[] = [];
       for (const entry of combinedRemote) {
         if (!seenSeq.has(entry.itemSeq)) {
           seenSeq.add(entry.itemSeq);
-          items.push(entry);
           toCache.push(entry);
+          if (entry.itemSeq.startsWith("HTFS_") || entry.efficacyGroup === "영양제") {
+            newSupplements.push(entry);
+          } else {
+            newMedicines.push(entry);
+          }
         }
       }
+      // Keep exact medicine results at the top while reserving trailing slots for newly fetched HTFS_* supplements
+      const mergedFinal =
+        newSupplements.length > 0 && items.length + newSupplements.length > 20
+          ? [...items.slice(0, Math.max(0, 20 - newSupplements.length)), ...newSupplements, ...newMedicines]
+          : [...items, ...newSupplements, ...newMedicines];
+      items.length = 0;
+      items.push(...mergedFinal);
       if (toCache.length > 0) {
-        ctx.waitUntil(upsertDrugsToD1(env.PILL_LIGHT_DB, toCache));
+        runBackgroundD1Write(ctx, "upsert_search_drugs", () => upsertDrugsToD1(env.PILL_LIGHT_DB, toCache));
       }
     }
   }
@@ -700,15 +806,17 @@ async function handleDrugEnrich(
 
   // Fast path: verified fresh row in D1 -> 0 MFDS calls, 0 D1 writes
   if (itemSeq) {
-    const cached = await env.PILL_LIGHT_DB.prepare(
-      `SELECT item_seq, item_name, ingr_code, ingr_name, efficacy_group, one_line_efficacy,
-              caution_tag, pill_image_url, is_extended_release, catalog_revision, updated_at
-       FROM drugs
-       WHERE item_seq = ?1
-       LIMIT 1`,
-    )
-      .bind(itemSeq)
-      .first<DrugRow>();
+    const cached = await runD1Read("enrich_fast_path", () =>
+      env.PILL_LIGHT_DB.prepare(
+        `SELECT item_seq, item_name, ingr_code, ingr_name, efficacy_group, one_line_efficacy,
+                caution_tag, pill_image_url, is_extended_release, catalog_revision, updated_at
+         FROM drugs
+         WHERE item_seq = ?1
+         LIMIT 1`,
+      )
+        .bind(itemSeq)
+        .first<DrugRow>(),
+    );
 
     if (
       cached &&
@@ -717,7 +825,10 @@ async function handleDrugEnrich(
       !isLegacyBroadEfficacyGroup(cached.efficacy_group)
     ) {
       const dto = rowToDrugDto(cached);
-      const cachedPairs = await fetchCachedContraindications(env.PILL_LIGHT_DB, [dto.ingredientCode]);
+      const cachedPairs =
+        (await runD1Read("enrich_fast_path_dur_rules", () =>
+          fetchCachedContraindications(env.PILL_LIGHT_DB, [dto.ingredientCode]),
+        )) ?? [];
       return jsonResponse({ drug: dto, contraindicationPairs: cachedPairs }, 200);
     }
   }
@@ -725,24 +836,32 @@ async function handleDrugEnrich(
   const ipRaw = request.headers.get("CF-Connecting-IP")?.trim() || "unknown-ip";
   const enrichQuotaKey = `enrich_ip:${await sha256Hex(QUOTA_HASH_SALT + ipRaw)}`;
   const kstDate = kstDateString(Date.now());
-  const allowed = await tryConsumeQuota(
+  const enrichQuota = await tryConsumeQuota(
     env.PILL_LIGHT_DB,
     enrichQuotaKey,
     kstDate,
     DAILY_IP_ENRICH_LIMIT,
   );
-  if (!allowed) {
-    console.log(JSON.stringify({ event: "drug_enrich_quota_exceeded", kstDate }));
+  if (!enrichQuota.allowed) {
+    console.log(JSON.stringify({ event: "drug_enrich_quota_exceeded", store: enrichQuota.store, kstDate }));
     return jsonResponse({ error: "daily_quota_exceeded" }, 429);
   }
 
   const enriched = await resolveAndEnrichDrug(name, env);
-  if (enriched.shouldCache || enriched.contraindications.length > 0) {
-    ctx.waitUntil(
-      Promise.all([
-        enriched.shouldCache ? upsertDrugsToD1(env.PILL_LIGHT_DB, [enriched.drug]) : Promise.resolve(),
-        upsertDurRulesToD1(env.PILL_LIGHT_DB, enriched.contraindications),
-      ]),
+  if (enriched.shouldCache) {
+    runBackgroundD1Write(ctx, "upsert_enriched_drug", () =>
+      upsertDrugsToD1(env.PILL_LIGHT_DB, [enriched.drug]),
+    );
+  }
+  if (enriched.contraindications.length > 0) {
+    runBackgroundD1Write(ctx, "upsert_enriched_dur_rules", () =>
+      upsertDurRulesToD1(env.PILL_LIGHT_DB, enriched.contraindications),
+    );
+  }
+  if (enriched.typoCorrection) {
+    const correction = enriched.typoCorrection;
+    runBackgroundD1Write(ctx, "record_ocr_corrections", () =>
+      recordOcrCorrectionsToD1(env.PILL_LIGHT_DB, [correction]),
     );
   }
 
@@ -752,12 +871,22 @@ async function handleDrugEnrich(
     pairMap.set(`${normalized.codeA}|${normalized.codeB}`, normalized);
   }
   if (hasVerifiedDurIngredient(enriched.drug.ingredientCode)) {
-    const cachedPairs = await fetchCachedContraindications(env.PILL_LIGHT_DB, [
-      enriched.drug.ingredientCode,
-    ]);
-    for (const pair of cachedPairs) {
-      const normalized = normalizePair(pair);
-      pairMap.set(`${normalized.codeA}|${normalized.codeB}`, normalized);
+    try {
+      const cachedPairs = await fetchCachedContraindications(env.PILL_LIGHT_DB, [
+        enriched.drug.ingredientCode,
+      ]);
+      for (const pair of cachedPairs) {
+        const normalized = normalizePair(pair);
+        pairMap.set(`${normalized.codeA}|${normalized.codeB}`, normalized);
+      }
+    } catch (err) {
+      console.error(
+        JSON.stringify({
+          event: "d1_read_skipped",
+          op: "enrich_dur_rules",
+          error: err instanceof Error ? err.message : String(err),
+        }),
+      );
     }
   }
 
@@ -770,43 +899,140 @@ async function handleDrugEnrich(
   );
 }
 
+interface ConsumedQuota {
+  key: string;
+  store: "d1" | "memory";
+}
+
+interface QuotaConsumeResult {
+  allowed: boolean;
+  store: "d1" | "memory";
+}
+
+async function runD1Read<T>(op: string, fn: () => Promise<T>): Promise<T | null> {
+  try {
+    return await fn();
+  } catch (err) {
+    console.error(
+      JSON.stringify({
+        event: "d1_read_skipped",
+        op,
+        error: err instanceof Error ? err.message : String(err),
+      }),
+    );
+    return null;
+  }
+}
+
+function tryConsumeMemoryQuota(quotaKey: string, kstDate: string, limit: number): boolean {
+  const memKey = `${kstDate}:${quotaKey}`;
+  const current = memoryQuotaFallback.get(memKey) ?? 0;
+  if (current >= limit) return false;
+  if (!memoryQuotaFallback.has(memKey) && memoryQuotaFallback.size >= MEMORY_QUOTA_MAX_ENTRIES) {
+    for (const k of memoryQuotaFallback.keys()) {
+      if (!k.startsWith(`${kstDate}:`)) {
+        memoryQuotaFallback.delete(k);
+        if (memoryQuotaFallback.size < MEMORY_QUOTA_MAX_ENTRIES) break;
+      }
+    }
+    if (memoryQuotaFallback.size >= MEMORY_QUOTA_MAX_ENTRIES) {
+      const oldest = memoryQuotaFallback.keys().next().value;
+      if (oldest !== undefined) memoryQuotaFallback.delete(oldest);
+    }
+  }
+  memoryQuotaFallback.set(memKey, current + 1);
+  return true;
+}
+
+function runBackgroundD1Write(
+  ctx: ExecutionContext,
+  op: string,
+  fn: () => Promise<void>,
+): void {
+  ctx.waitUntil(
+    fn().catch((err) => {
+      console.error(
+        JSON.stringify({
+          event: "d1_bg_write_skipped",
+          op,
+          error: err instanceof Error ? err.message : String(err),
+        }),
+      );
+    }),
+  );
+}
+
 async function tryConsumeQuota(
   db: D1Database,
   quotaKey: string,
   kstDate: string,
   limit: number,
-): Promise<boolean> {
-  const row = await db
-    .prepare(
-      `INSERT INTO scan_quotas (device_hash, kst_date, scan_count)
-       VALUES (?1, ?2, 1)
-       ON CONFLICT(device_hash, kst_date)
-       DO UPDATE SET scan_count = scan_count + 1
-       WHERE scan_quotas.scan_count < ?3
-       RETURNING scan_count`,
-    )
-    .bind(quotaKey, kstDate, limit)
-    .first<{ scan_count: number }>();
+): Promise<QuotaConsumeResult> {
+  try {
+    const row = await db
+      .prepare(
+        `INSERT INTO scan_quotas (device_hash, kst_date, scan_count)
+         VALUES (?1, ?2, 1)
+         ON CONFLICT(device_hash, kst_date)
+         DO UPDATE SET scan_count = scan_count + 1
+         WHERE scan_quotas.scan_count < ?3
+         RETURNING scan_count`,
+      )
+      .bind(quotaKey, kstDate, limit)
+      .first<{ scan_count: number }>();
 
-  return row != null;
+    return { allowed: row != null, store: "d1" };
+  } catch (err) {
+    console.error(
+      JSON.stringify({
+        event: "d1_quota_fallback_memory",
+        error: err instanceof Error ? err.message : String(err),
+      }),
+    );
+    return { allowed: tryConsumeMemoryQuota(quotaKey, kstDate, limit), store: "memory" };
+  }
 }
 
 async function rollbackQuota(
   db: D1Database,
-  quotaKeys: string[],
+  consumed: ConsumedQuota[],
   kstDate: string,
 ): Promise<void> {
-  if (quotaKeys.length === 0) return;
-  const statements = quotaKeys.map((key) =>
-    db
-      .prepare(
-        `UPDATE scan_quotas
-         SET scan_count = MAX(0, scan_count - 1)
-         WHERE device_hash = ?1 AND kst_date = ?2`,
-      )
-      .bind(key, kstDate),
-  );
-  await db.batch(statements);
+  if (consumed.length === 0) return;
+  const d1Keys: string[] = [];
+  for (const entry of consumed) {
+    if (entry.store === "memory") {
+      const memKey = `${kstDate}:${entry.key}`;
+      const current = memoryQuotaFallback.get(memKey);
+      if (current !== undefined) {
+        if (current <= 1) memoryQuotaFallback.delete(memKey);
+        else memoryQuotaFallback.set(memKey, current - 1);
+      }
+    } else {
+      d1Keys.push(entry.key);
+    }
+  }
+  if (d1Keys.length === 0) return;
+  try {
+    const statements = d1Keys.map((key) =>
+      db
+        .prepare(
+          `UPDATE scan_quotas
+           SET scan_count = MAX(0, scan_count - 1)
+           WHERE device_hash = ?1 AND kst_date = ?2`,
+        )
+        .bind(key, kstDate),
+    );
+    await db.batch(statements);
+  } catch (err) {
+    console.error(
+      JSON.stringify({
+        event: "d1_bg_write_skipped",
+        op: "rollback_quota",
+        error: err instanceof Error ? err.message : String(err),
+      }),
+    );
+  }
 }
 
 async function extractWithGeoRouting(
@@ -1075,19 +1301,33 @@ async function resolveAndEnrichDrug(
   shouldCache: boolean;
   hadMfdsFailure: boolean;
   isNonPill: boolean;
+  typoCorrection: OcrCorrectionEntry | null;
 }> {
   const baseQuery = stripDosageSuffix(rawName);
-  const escapedBase = escapeLikePattern(baseQuery);
-  const cached = await env.PILL_LIGHT_DB.prepare(
-    `SELECT item_seq, item_name, ingr_code, ingr_name, efficacy_group, one_line_efficacy,
-            caution_tag, pill_image_url, is_extended_release, catalog_revision, updated_at
-     FROM drugs
-     WHERE item_name = ?1 OR item_name LIKE ?2 ESCAPE '\\'
-     ORDER BY CASE WHEN item_name = ?1 THEN 0 ELSE 1 END, updated_at DESC
-     LIMIT 1`,
-  )
-    .bind(rawName, `${escapedBase}%`)
-    .first<DrugRow>();
+  const baseBounds = prefixRangeBounds(baseQuery);
+  let cached: DrugRow | null = null;
+  if (baseBounds) {
+    try {
+      cached = await env.PILL_LIGHT_DB.prepare(
+        `SELECT item_seq, item_name, ingr_code, ingr_name, efficacy_group, one_line_efficacy,
+                caution_tag, pill_image_url, is_extended_release, catalog_revision, updated_at
+         FROM drugs
+         WHERE item_name = ?1 OR (item_name >= ?2 AND item_name < ?3)
+         ORDER BY CASE WHEN item_name = ?1 THEN 0 ELSE 1 END, updated_at DESC
+         LIMIT 1`,
+      )
+        .bind(rawName, baseBounds.lower, baseBounds.upper)
+        .first<DrugRow>();
+    } catch (err) {
+      console.error(
+        JSON.stringify({
+          event: "d1_read_skipped",
+          op: "resolve_drugs_cache",
+          error: err instanceof Error ? err.message : String(err),
+        }),
+      );
+    }
+  }
 
   // Only treat cached row as a DUR-complete hit if it has a real MFDS ingredient code and clean efficacy group
   if (
@@ -1104,16 +1344,21 @@ async function resolveAndEnrichDrug(
       shouldCache: false,
       hadMfdsFailure: false,
       isNonPill: isNonPillDosageForm(cached.item_name),
+      typoCorrection: null,
     };
   }
 
   let masterRow: DrugMasterRow | null = null;
+  let masterRecovered = false;
+  let masterVisualCost = 0;
   let effectiveRawName = rawName;
   if (!isRetryAfterRecovery) {
     try {
       const masterMatch = await resolveCanonicalFromDrugMaster(env.PILL_LIGHT_DB, rawName);
       if (masterMatch) {
         masterRow = masterMatch.row;
+        masterRecovered = masterMatch.recovered;
+        masterVisualCost = masterMatch.visualCost;
         effectiveRawName = masterMatch.row.item_name;
         if (masterMatch.recovered) {
           console.log(
@@ -1121,6 +1366,7 @@ async function resolveAndEnrichDrug(
               event: "drug_master_typo_recovered",
               rawLen: rawName.length,
               recoveredSeq: masterMatch.row.item_seq,
+              visualCost: masterMatch.visualCost,
             }),
           );
         }
@@ -1146,6 +1392,14 @@ async function resolveAndEnrichDrug(
         shouldCache: false,
         hadMfdsFailure: false,
         isNonPill: isNonPillDosageForm(masterRow.item_name),
+        typoCorrection: masterRecovered
+          ? {
+              rawName,
+              matchedItemSeq: masterRow.item_seq,
+              matchedName: masterRow.item_name,
+              visualCost: masterVisualCost,
+            }
+          : null,
       };
     }
     return {
@@ -1155,6 +1409,7 @@ async function resolveAndEnrichDrug(
       shouldCache: false,
       hadMfdsFailure: false,
       isNonPill: isNonPillDosageForm(rawName),
+      typoCorrection: null,
     };
   }
 
@@ -1254,6 +1509,7 @@ async function resolveAndEnrichDrug(
       shouldCache: false,
       hadMfdsFailure,
       isNonPill: isNonPillDosageForm(rawName),
+      typoCorrection: null,
     };
   }
 
@@ -1301,10 +1557,10 @@ async function resolveAndEnrichDrug(
   const oneLineEfficacy = drugClass || DEFAULT_EFFICACY_FALLBACK;
 
   const formName = str(pillItem?.FORM_CODE_NAME) || str(durPrdItem?.FORM_CODE_NAME);
-  const isExtendedRelease = itemName.includes("서방") || formName.includes("서방") || masterRow?.is_er === 1;
+  const isExtendedRelease = extractReleaseModifier(itemName, formName) === "ER" || masterRow?.is_er === 1;
   const isNonPill = isNonPillDosageForm(itemName, formName);
 
-  const cautionTag = isExtendedRelease ? "쪼개 먹기 금지" : null;
+  const cautionTag = !isNonPill && isExtendedRelease ? EXTENDED_RELEASE_CAUTION : null;
   const pillImageUrl =
     str(pillItem?.ITEM_IMAGE) ||
     str(permitItem?.BIG_PRDT_IMG_URL) ||
@@ -1348,6 +1604,14 @@ async function resolveAndEnrichDrug(
     shouldCache: !pillFetchFailed && !isMfdsFailed(efcyRes),
     hadMfdsFailure,
     isNonPill,
+    typoCorrection: masterRecovered
+      ? {
+          rawName,
+          matchedItemSeq: itemSeq,
+          matchedName: itemName,
+          visualCost: masterVisualCost,
+        }
+      : null,
   };
 }
 
@@ -1374,20 +1638,28 @@ async function tryRecoverSingleCharOcrTypo(
 
   // 1) Fast local D1 lookup by 2-char prefix first — return early if unique match found (0 MFDS subrequests)
   try {
-    const escapedPrefix = escapeLikePattern(prefix2);
-    const d1Res = await env.PILL_LIGHT_DB.prepare(
-      `SELECT item_name FROM drugs WHERE item_name LIKE ?1 ESCAPE '\\' LIMIT 30`,
-    )
-      .bind(`${escapedPrefix}%`)
-      .all<{ item_name: string }>();
-    for (const row of d1Res.results ?? []) {
-      registerCandidate(row.item_name);
+    const prefixBounds = prefixRangeBounds(prefix2);
+    if (prefixBounds) {
+      const d1Res = await env.PILL_LIGHT_DB.prepare(
+        `SELECT item_name FROM drugs WHERE item_name >= ?1 AND item_name < ?2 LIMIT 30`,
+      )
+        .bind(prefixBounds.lower, prefixBounds.upper)
+        .all<{ item_name: string }>();
+      for (const row of d1Res.results ?? []) {
+        registerCandidate(row.item_name);
+      }
+      if (candidatesByStem.size === 1) {
+        return Array.from(candidatesByStem.values())[0] ?? null;
+      }
     }
-    if (candidatesByStem.size === 1) {
-      return Array.from(candidatesByStem.values())[0] ?? null;
-    }
-  } catch {
-    // Best-effort D1 pre-check
+  } catch (err) {
+    console.error(
+      JSON.stringify({
+        event: "d1_read_skipped",
+        op: "typo_prefix_cache",
+        error: err instanceof Error ? err.message : String(err),
+      }),
+    );
   }
 
   // 2) Parallel MFDS permit lookup with expanded numOfRows=50 (3-char + 2-char + optional ingredient)
@@ -1450,7 +1722,7 @@ async function searchMfdsPillsByName(
     const itemName = str(item.ITEM_NAME);
     if (!itemSeq || !itemName) continue;
     const formName = str(item.FORM_CODE_NAME);
-    const isExtendedRelease = itemName.includes("서방") || formName.includes("서방");
+    const isExtendedRelease = extractReleaseModifier(itemName, formName) === "ER";
     const className = normalizeDrugClassLabel(str(item.CLASS_NAME));
     out.push({
       itemSeq,
@@ -1484,7 +1756,7 @@ async function searchMfdsEasyDrugsByName(
     const itemSeq = str(item.itemSeq) || str(item.ITEM_SEQ);
     const itemName = str(item.itemName) || str(item.ITEM_NAME);
     if (!itemSeq || !itemName) continue;
-    const isExtendedRelease = itemName.includes("서방");
+    const isExtendedRelease = extractReleaseModifier(itemName) === "ER";
     const rawEfficacy = str(item.efcyQesitm) || str(item.EFCY_QESITM);
     out.push({
       itemSeq,
@@ -1519,7 +1791,7 @@ async function searchMfdsDurDrugsByName(
     const itemName = str(item.ITEM_NAME);
     if (!itemSeq || !itemName) continue;
     const formName = str(item.FORM_CODE_NAME);
-    const isExtendedRelease = itemName.includes("서방") || formName.includes("서방");
+    const isExtendedRelease = extractReleaseModifier(itemName, formName) === "ER";
     const primaryIngr = parsePrimaryMaterialName(str(item.MATERIAL_NAME));
     const className = normalizeDrugClassLabel(str(item.CLASS_NAME) || str(item.TYPE_NAME));
     out.push({
@@ -1557,7 +1829,7 @@ async function searchMfdsProductPermitByName(
     const itemSeq = str(item.ITEM_SEQ);
     const itemName = str(item.ITEM_NAME);
     if (!itemSeq || !itemName) continue;
-    const isExtendedRelease = itemName.includes("서방");
+    const isExtendedRelease = extractReleaseModifier(itemName) === "ER";
     const rawIngr = str(item.ITEM_INGR_NAME)
       .split("/")
       .map((s) => s.trim())
@@ -1818,6 +2090,34 @@ async function recordUnmatchedDrugsToD1(
   await db.batch(statements);
 }
 
+async function recordOcrCorrectionsToD1(
+  db: D1Database,
+  entries: OcrCorrectionEntry[],
+): Promise<void> {
+  if (entries.length === 0) return;
+  const nowIso = new Date().toISOString();
+  const statements = entries.slice(0, 16).map((entry) =>
+    db
+      .prepare(
+        `INSERT INTO ocr_corrections (raw_name, matched_item_seq, matched_name, visual_cost, hit_count, last_seen_at)
+         VALUES (?1, ?2, ?3, ?4, 1, ?5)
+         ON CONFLICT(raw_name, matched_item_seq) DO UPDATE SET
+           matched_name = excluded.matched_name,
+           visual_cost = excluded.visual_cost,
+           hit_count = ocr_corrections.hit_count + 1,
+           last_seen_at = excluded.last_seen_at`,
+      )
+      .bind(
+        entry.rawName.slice(0, 80),
+        entry.matchedItemSeq.slice(0, 40),
+        entry.matchedName.slice(0, 120),
+        entry.visualCost,
+        nowIso,
+      ),
+  );
+  await db.batch(statements);
+}
+
 async function fetchCachedContraindications(
   db: D1Database,
   ingredientCodes: string[],
@@ -1858,6 +2158,8 @@ function escapeLikePattern(raw: string): string {
 function buildFallbackDrug(rawName: string): DrugSummaryDto {
   const normalized = rawName.replace(/\s+/g, "").toUpperCase();
   const shortHash = Array.from(normalized).reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) >>> 0, 7);
+  const isEr = extractReleaseModifier(rawName) === "ER";
+  const isNonPill = isNonPillDosageForm(rawName);
   return {
     itemSeq: `ocr_${shortHash.toString(16)}`,
     name: rawName,
@@ -1866,8 +2168,8 @@ function buildFallbackDrug(rawName: string): DrugSummaryDto {
     efficacyGroup: "",
     drugClass: "",
     oneLineEfficacy: DEFAULT_EFFICACY_FALLBACK,
-    cautionTag: rawName.includes("서방") ? "쪼개 먹기 금지" : null,
-    isExtendedRelease: rawName.includes("서방"),
+    cautionTag: !isNonPill && isEr ? EXTENDED_RELEASE_CAUTION : null,
+    isExtendedRelease: isEr,
     pillImageUrl: null,
     catalogRevision: null,
   };
@@ -1915,7 +2217,7 @@ function masterRowToDrugDto(row: DrugMasterRow): DrugSummaryDto {
 async function resolveCanonicalFromDrugMaster(
   db: D1Database,
   rawName: string,
-): Promise<{ row: DrugMasterRow; recovered: boolean } | null> {
+): Promise<{ row: DrugMasterRow; recovered: boolean; visualCost: number } | null> {
   const stem = extractCoreProductStem(rawName);
   const stemLen = Array.from(stem).length;
   if (stemLen < 2) return null;
@@ -1952,7 +2254,7 @@ async function resolveCanonicalFromDrugMaster(
       return s;
     };
     const best = exactCandidates.sort((a, b) => score(b) - score(a))[0];
-    return { row: best, recovered: false };
+    return { row: best, recovered: false, visualCost: 0 };
   }
 
   const formCat = extractDosageFormCategory(rawName);
@@ -1962,8 +2264,7 @@ async function resolveCanonicalFromDrugMaster(
   const dosageKey = extractDosageNumbers(rawName).join("/");
   const minLen = Math.max(2, stemLen - 1);
   const maxLen = stemLen + 1;
-  const firstChar = Array.from(stem)[0] ?? "";
-  const nextChar = firstChar ? String.fromCodePoint((firstChar.codePointAt(0) ?? 0) + 1) : "";
+  const firstCharBounds = prefixRangeBounds(Array.from(stem)[0] ?? "");
 
   const statements: D1PreparedStatement[] = [
     db
@@ -1977,7 +2278,7 @@ async function resolveCanonicalFromDrugMaster(
       .bind(formCat, isEr, stemLen, vowels),
   ];
 
-  if (firstChar && nextChar) {
+  if (firstCharBounds) {
     statements.push(
       db
         .prepare(
@@ -1987,7 +2288,7 @@ async function resolveCanonicalFromDrugMaster(
            WHERE stem >= ?1 AND stem < ?2 AND form_cat = ?3 AND is_er = ?4 AND stem_len BETWEEN ?5 AND ?6
            LIMIT 120`,
         )
-        .bind(firstChar, nextChar, formCat, isEr, minLen, maxLen),
+        .bind(firstCharBounds.lower, firstCharBounds.upper, formCat, isEr, minLen, maxLen),
     );
   }
 
@@ -2023,8 +2324,8 @@ async function resolveCanonicalFromDrugMaster(
     dosageKey: row.dosage_key,
   }));
 
-  const winner = pickBestMasterTypoMatch(rawName, typoCandidates);
-  return winner ? { row: winner.row, recovered: true } : null;
+  const winner = pickBestMasterTypoMatchWithMeta(rawName, typoCandidates);
+  return winner ? { row: winner.candidate.row, recovered: true, visualCost: winner.visualCost } : null;
 }
 
 async function searchDrugMasterRows(
@@ -2032,53 +2333,59 @@ async function searchDrugMasterRows(
   effectiveQ: string,
   compactQ: string,
 ): Promise<DrugMasterRow[]> {
-  const escaped = escapeLikePattern(effectiveQ);
-  const escapedCompact = escapeLikePattern(compactQ);
-  const prefixRes = await db
-    .prepare(
-      `SELECT item_seq, item_name, stem, stem_len, form_cat, is_er, dosage_key,
-              ingr_name, drug_class, pill_image_url, permit_date
-       FROM drug_master
-       WHERE item_name LIKE ?1 ESCAPE '\\'
-          OR choseong LIKE ?1 ESCAPE '\\'
-          OR stem LIKE ?2 ESCAPE '\\'
-          OR ingr_name LIKE ?1 ESCAPE '\\'
-       ORDER BY
-         CASE
-           WHEN item_name LIKE ?1 ESCAPE '\\' OR stem LIKE ?2 ESCAPE '\\' THEN 0
-           WHEN choseong LIKE ?1 ESCAPE '\\' THEN 1
-           ELSE 2
-         END,
-         LENGTH(item_name) ASC
-       LIMIT 20`,
-    )
-    .bind(`${escaped}%`, `${escapedCompact}%`)
-    .all<DrugMasterRow>();
+  const qBounds = prefixRangeBounds(effectiveQ);
+  const stemKey = compactQ.replace(/[^가-힣a-zA-Z0-9]/g, "").toUpperCase();
+  const stemBounds = prefixRangeBounds(stemKey);
+  if (!qBounds) return [];
 
-  const rows: DrugMasterRow[] = [...(prefixRes.results ?? [])];
-  if (rows.length < 5 && effectiveQ.length >= 2) {
-    const containsRes = await db
+  const isChoseongOnly = /^[ㄱ-ㅎ]+$/.test(effectiveQ);
+  if (isChoseongOnly) {
+    const choRes = await db
       .prepare(
         `SELECT item_seq, item_name, stem, stem_len, form_cat, is_er, dosage_key,
                 ingr_name, drug_class, pill_image_url, permit_date
          FROM drug_master
-         WHERE item_name LIKE ?1 ESCAPE '\\'
-            OR choseong LIKE ?1 ESCAPE '\\'
-            OR stem LIKE ?2 ESCAPE '\\'
-            OR ingr_name LIKE ?1 ESCAPE '\\'
-         ORDER BY LENGTH(item_name) ASC
+         WHERE choseong >= ?1 AND choseong < ?2
          LIMIT 20`,
       )
-      .bind(`%${escaped}%`, `%${escapedCompact}%`)
+      .bind(qBounds.lower, qBounds.upper)
       .all<DrugMasterRow>();
+    return choRes.results ?? [];
+  }
+
+  const nameRes = await db
+    .prepare(
+      `SELECT item_seq, item_name, stem, stem_len, form_cat, is_er, dosage_key,
+              ingr_name, drug_class, pill_image_url, permit_date
+       FROM drug_master
+       WHERE item_name >= ?1 AND item_name < ?2
+       LIMIT 20`,
+    )
+    .bind(qBounds.lower, qBounds.upper)
+    .all<DrugMasterRow>();
+
+  const rows: DrugMasterRow[] = [...(nameRes.results ?? [])];
+  if (rows.length < 20 && stemBounds) {
     const seen = new Set(rows.map((r) => r.item_seq));
-    for (const r of containsRes.results ?? []) {
+    const stemRes = await db
+      .prepare(
+        `SELECT item_seq, item_name, stem, stem_len, form_cat, is_er, dosage_key,
+                ingr_name, drug_class, pill_image_url, permit_date
+         FROM drug_master
+         WHERE stem >= ?1 AND stem < ?2
+         LIMIT 20`,
+      )
+      .bind(stemBounds.lower, stemBounds.upper)
+      .all<DrugMasterRow>();
+    for (const r of stemRes.results ?? []) {
       if (!seen.has(r.item_seq)) {
         seen.add(r.item_seq);
         rows.push(r);
+        if (rows.length >= 20) break;
       }
     }
   }
+
   return rows;
 }
 
@@ -2190,7 +2497,7 @@ async function syncDrugMasterRollingChunk(env: WorkerEnv): Promise<void> {
   const svcKey = encodeServiceKey(env.MFDS_SERVICE_KEY);
   const nowIso = new Date().toISOString();
 
-  // 1) Pill metadata chunk (12 pages = 1,200 rows/hour)
+  // 1) Pill metadata chunk (12 pages = 1,200 rows/day)
   const pillCursor = await fetchSyncCursor(db, SYNC_KEY_PILL_CURSOR);
   const pillPageNums = Array.from({ length: ROLLING_PILL_PAGES_PER_TICK }, (_, i) => pillCursor + i);
   const pillResults = await Promise.all(
@@ -2228,8 +2535,8 @@ async function syncDrugMasterRollingChunk(env: WorkerEnv): Promise<void> {
       );
     }
   }
-  if (pillUpdates.length > 0) {
-    await db.batch(pillUpdates);
+  for (let i = 0; i < pillUpdates.length; i += 100) {
+    await db.batch(pillUpdates.slice(i, i + 100));
   }
   const pillMaxPage = pillTotal > 0 ? Math.ceil(pillTotal / 100) : 0;
   const pillAnyFailed = pillResults.some((r) => r.failed);
@@ -2240,7 +2547,7 @@ async function syncDrugMasterRollingChunk(env: WorkerEnv): Promise<void> {
     await saveSyncCursor(db, SYNC_KEY_PILL_CURSOR, nextPillCursor, pillTotal);
   }
 
-  // 2) Product permit chunk (20 pages = 2,000 rows/hour)
+  // 2) Product permit chunk (20 pages = 2,000 rows/day)
   const permitCursor = await fetchSyncCursor(db, SYNC_KEY_PERMIT_CURSOR);
   const permitPageNums = Array.from({ length: ROLLING_PERMIT_PAGES_PER_TICK }, (_, i) => permitCursor + i);
   const permitResults = await Promise.all(

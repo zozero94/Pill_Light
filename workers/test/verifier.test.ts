@@ -6,6 +6,7 @@ import {
   extractDosageFormCategory,
   extractDosageNumbers,
   extractHangulJungseongSkeleton,
+  extractReleaseModifier,
   isLegacyBroadEfficacyGroup,
   isNonPillDosageForm,
   isSingleCharOcrTypoCandidate,
@@ -13,6 +14,8 @@ import {
   normalizeDrugClassLabel,
   parsePrimaryMaterialName,
   pickBestMasterTypoMatch,
+  pickBestMasterTypoMatchWithMeta,
+  prefixRangeBounds,
   sanitizeDrugName,
   sanitizeEfficacyGroup,
   stripDosageSuffix,
@@ -354,4 +357,76 @@ test("pickBestMasterTypoMatch recovers real OCR misreads and blocks unsafe false
   const tieA = { itemSeq: "1", itemName: "가나다사정", ...buildMasterIndexFields("가나다사정") };
   const tieB = { itemSeq: "2", itemName: "가나다카정", ...buildMasterIndexFields("가나다카정") };
   assert.equal(pickBestMasterTypoMatch("가나다라정", [tieA, tieB]), null);
+});
+
+test("2-char stem allows 2 visual jamo typos only when exact non-empty dosage matches", () => {
+  const eltan30 = {
+    itemSeq: "202301694",
+    itemName: "엘탄서방정30밀리그램(묽은이소소르비드일질산염)",
+    ...buildMasterIndexFields("엘탄서방정30밀리그램(묽은이소소르비드일질산염)"),
+  };
+  const eltan60 = {
+    itemSeq: "202301088",
+    itemName: "엘탄서방정60밀리그램(묽은이소소르비드일질산염)",
+    ...buildMasterIndexFields("엘탄서방정60밀리그램(묽은이소소르비드일질산염)"),
+  };
+
+  const matched = pickBestMasterTypoMatchWithMeta("앨단서방정30밀리그램", [eltan30, eltan60]);
+  assert.equal(matched?.candidate.itemSeq, "202301694");
+  assert.equal(matched?.rawJamoDist, 2);
+  assert.ok((matched?.visualCost ?? 99) <= 1.1);
+
+  // Without dosage, with mismatched dosage, or with mismatched unit, 2-jamo drift on 2-char stem must be blocked
+  assert.equal(pickBestMasterTypoMatch("앨단서방정", [eltan30, eltan60]), null);
+  assert.equal(pickBestMasterTypoMatch("앨단서방정30밀리그램", [eltan60]), null);
+  assert.equal(pickBestMasterTypoMatch("앨단서방정30mcg", [eltan30]), null);
+});
+
+test("non-pill regex avoids tablet substring false positives and handles % and 세립", () => {
+  assert.equal(isNonPillDosageForm("베타딘가글정"), false);
+  assert.equal(isNonPillDosageForm("타이레놀세립"), true);
+  assert.equal(extractDosageFormCategory("프루센겔1%"), "TOPICAL");
+  assert.equal(isNonPillDosageForm("프루센겔1%"), true);
+  assert.equal(extractDosageFormCategory("헥사메딘가글액0.12%"), "LIQUID");
+  assert.equal(extractDosageFormCategory("스트렙실트로키제"), "TABLET");
+  assert.equal(extractReleaseModifier("이소트릴지속캡슐30밀리그람"), "ER");
+});
+
+test("vowel folding treats ㅐ/ㅔ and ㅒ/ㅖ equivalently", () => {
+  assert.equal(extractHangulJungseongSkeleton("앨단"), extractHangulJungseongSkeleton("엘탄"));
+  assert.equal(extractHangulJungseongSkeleton("앨단"), "ㅔㅏ");
+  assert.equal(extractHangulJungseongSkeleton("패니라민"), extractHangulJungseongSkeleton("페니라민"));
+  assert.equal(extractHangulJungseongSkeleton("패니라민"), "ㅔㅣㅏㅣ");
+  assert.equal(extractHangulJungseongSkeleton("걔"), extractHangulJungseongSkeleton("계"));
+});
+
+test("expanded MFDS dosage form and 지속정 ER classification work accurately", () => {
+  assert.equal(extractDosageFormCategory("키미테패취(스코폴라민)"), "TOPICAL");
+  assert.equal(extractDosageFormCategory("세가톤트로키(염화세칠피리디늄)"), "TABLET");
+  assert.equal(extractDosageFormCategory("오트리빈점비액"), "LIQUID");
+  assert.equal(isNonPillDosageForm("키미테패취(스코폴라민)"), true);
+  assert.equal(isNonPillDosageForm("오트리빈점비액"), true);
+  assert.equal(isNonPillDosageForm("세가톤트로키(염화세칠피리디늄)"), false);
+
+  const isotril = buildMasterIndexFields("이소트릴지속정30밀리그람(이소소르비드-5-모노니트레이트)");
+  assert.equal(isotril.stem, "이소트릴");
+  assert.equal(isotril.formCat, "TABLET");
+  assert.equal(isotril.isEr, 1);
+  assert.equal(isotril.dosageKey, "30");
+  assert.equal(extractReleaseModifier("이소트릴지속정30밀리그람"), "ER");
+  assert.equal(isNonPillDosageForm("이소트릴지속정30밀리그람"), false);
+});
+
+test("prefixRangeBounds produces tight B-tree upper bounds and handles edge cases", () => {
+  assert.equal(prefixRangeBounds(""), null);
+  assert.equal(prefixRangeBounds("   "), null);
+  assert.deepEqual(prefixRangeBounds("타이"), { lower: "타이", upper: "타익" });
+  assert.deepEqual(prefixRangeBounds("  타이  "), { lower: "타이", upper: "타익" });
+  assert.deepEqual(prefixRangeBounds("ㅋㄹ"), {
+    lower: "ㅋㄹ",
+    upper: `ㅋ${String.fromCodePoint("ㄹ".codePointAt(0)! + 1)}`,
+  });
+  assert.deepEqual(prefixRangeBounds("TYL"), { lower: "TYL", upper: "TYM" });
+  assert.equal(prefixRangeBounds("\uD7FF"), null);
+  assert.equal(prefixRangeBounds(String.fromCodePoint(0x10ffff)), null);
 });

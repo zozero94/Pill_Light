@@ -31,17 +31,17 @@ export const CAUTION_LINE_REGEX =
   /(중복\s*복용|병용\s*금지|함께\s*(복용하지|드시지)|복용하지\s*마|드시지\s*마|타\s*(진통제|해열제|감기약)|다른\s*(진통제|해열제|감기약)|등과\s*함께|등의?\s*(해열|진통|감기)|예\s*[:：]|성분이?\s*포함되어)/;
 
 const DOSAGE_UNIT_REGEX =
-  /(?:(?<![A-Za-z0-9])\d+(?:\.\d+)?(?:\s*\/\s*\d+(?:\.\d+)?)*\s*(?:mg|mcg|g|ml|iu|밀리그램|밀리그람|밀리그|밀리|그램|그람|밀리리터|정|캡슐|포|회)(?:\s*\/\s*\d*(?:\.\d+)?\s*(?:mg|mcg|g|ml|iu|밀리그램|밀리그람|밀리그|밀리|그램|그람|밀리리터|정|캡슐|포)?)?|\d+(?:\.\d+)?(?:\s*\/\s*\d+(?:\.\d+)?)+)/gi;
+  /(?:(?<![A-Za-z0-9])\d+(?:\.\d+)?(?:\s*\/\s*\d+(?:\.\d+)?)*\s*(?:mg|mcg|g|ml|iu|%|밀리그램|밀리그람|밀리그|밀리|그램|그람|밀리리터|정|캡슐|포|회)(?:\s*\/\s*\d*(?:\.\d+)?\s*(?:mg|mcg|g|ml|iu|%|밀리그램|밀리그람|밀리그|밀리|그램|그람|밀리리터|정|캡슐|포)?)?|\d+(?:\.\d+)?(?:\s*\/\s*\d+(?:\.\d+)?)+)/gi;
 const TRAILING_BARE_FORM_DOSAGE_REGEX =
-  /(정|캡슐|캅셀|시럽|현탁액|내복액|과립|세립|연고|크림|액|겔)\s*\d+(?:\.\d+)?(?:\s*\/\s*\d*(?:\.\d+)?)*\s*$/g;
+  /(정|트로키제|트로키|캡슐|캅셀|시럽|현탁액|내복액|점비액|점안액|점안제|점이액|비강분무액|비강분무제|분무액|흡입액|가글액|외용액|주사액|엘릭서|과립|세립|산제|카타플라스마|플라스타|프라스타|연고|크림|패취|패치|좌제|좌약|가글|액|겔)\s*\d+(?:\.\d+)?(?:\s*\/\s*\d*(?:\.\d+)?)*\s*$/g;
 const FORM_SUFFIX_REGEX =
-  /(내복액|현탁액|점안액|점이액|비강분무액|외용액|주사액|건조시럽|시럽|연질캡슐|경질캡슐|연질캅셀|경질캅셀|서방캡슐|장용캡슐|캡슐|캅셀|필름코팅정|구강붕해정|이알서방정|서방정|장용정|츄어블정|발포정|설하정|당의정|나정|츄정|세립|과립|산제|연고|크림|로션|패치|정|액|산|겔)$/;
+  /(내복액|현탁액|점안액|점안제|점이액|점비액|비강분무액|비강분무제|분무액|흡입액|가글액|외용액|주사액|엘릭서|건조시럽|시럽|연질캡슐|경질캡슐|연질캅셀|경질캅셀|서방캡슐|장용캡슐|지속성캡슐|지속캡슐|캡슐|캅셀|필름코팅정|구강붕해정|이알서방정|서방성정|서방정|지속방출정|지속성정|지속정|장용정|츄어블정|발포정|설하정|당의정|나정|츄정|트로키제|트로키|세립|과립|산제|카타플라스마|플라스타|프라스타|연고|크림|로션|패취|패치|좌제|좌약|가글|정|액|산|겔)$/;
 const SALT_HYDRATE_SUFFIX_REGEX =
   /^(나트륨|칼륨|칼슘|마그네슘|일수화물|이수화물|삼수화물|반수화물|수화물|무수물|염산염|말레산염|베실산염|메실산염|타르타르산염|인산염|황산염|시트르산염|푸마르산염|브롬화수소산염|아세테이트|숙시네이트)+$/;
 const NON_PILL_NAME_REGEX =
-  /(건조시럽|시럽|현탁액|과립|연고|크림|점안액|점이액|비강분무액|패치|주사액?|로션|외용액|산제|액$|산$|겔$)/;
+  /(건조시럽|시럽|현탁액|과립|세립|연고|크림|점안액|점안제|점이액|점비액|비강분무액|비강분무제|분무액|흡입액|가글액|엘릭서|카타플라스마|플라스타|프라스타|패취|패치|주사액?|로션|외용액|산제|좌제|좌약|가글|액|산|겔)$/;
 const NON_PILL_FORM_REGEX =
-  /(시럽|현탁|과립|연고|크림|점안|점이|패치|주사|로션|외용|액제|산제|겔)/;
+  /(시럽|현탁|과립|세립|연고|크림|점안|점이|점비|분무|흡입|가글|엘릭서|패취|패치|플라스타|프라스타|카타플라스마|주사|로션|외용|내복액|액제|산제|좌제|좌약|겔)/;
 
 export type DosageFormCategory =
   | "TABLET"
@@ -182,26 +182,26 @@ export function extractDosageFormCategory(name: string, formName: string = ""): 
   const match = FORM_SUFFIX_REGEX.exec(compact);
   if (match) {
     const suffix = match[1] ?? "";
-    if (/(정)$/.test(suffix)) return "TABLET";
+    if (/(정|트로키제|트로키)$/.test(suffix)) return "TABLET";
     if (/(캡슐|캅셀)$/.test(suffix)) return "CAPSULE";
-    if (/(시럽|현탁액|내복액|점안액|점이액|비강분무액|외용액|주사액|액)$/.test(suffix)) return "LIQUID";
+    if (/(시럽|현탁액|내복액|점안액|점안제|점이액|점비액|비강분무액|비강분무제|분무액|흡입액|가글액|외용액|주사액|엘릭서|가글|액)$/.test(suffix)) return "LIQUID";
     if (/(과립|세립|산제|산)$/.test(suffix)) return "GRANULE_POWDER";
-    if (/(연고|크림|로션|패치|겔)$/.test(suffix)) return "TOPICAL";
+    if (/(연고|크림|로션|패치|패취|카타플라스마|플라스타|프라스타|좌제|좌약|겔)$/.test(suffix)) return "TOPICAL";
   }
   const cleanForm = formName.trim();
   if (cleanForm) {
     if (/(캡슐|캅셀)/.test(cleanForm)) return "CAPSULE";
-    if (/(시럽|현탁|내복액|점안|점이|비강분무|외용액|주사|액제)/.test(cleanForm)) return "LIQUID";
+    if (/(시럽|현탁|내복액|점안|점이|점비|비강분무|분무액|흡입액|가글|엘릭서|외용액|주사|액제)/.test(cleanForm)) return "LIQUID";
     if (/(과립|세립|산제)/.test(cleanForm)) return "GRANULE_POWDER";
-    if (/(연고|크림|로션|패치|겔)/.test(cleanForm)) return "TOPICAL";
-    if (/(정)/.test(cleanForm)) return "TABLET";
+    if (/(연고|크림|로션|패치|패취|카타플라스마|플라스타|프라스타|좌제|좌약|겔)/.test(cleanForm)) return "TOPICAL";
+    if (/(정|트로키)/.test(cleanForm)) return "TABLET";
   }
   return null;
 }
 
 export function extractReleaseModifier(name: string, formName: string = ""): "ER" | "IR" {
   const beforeParen = name.split(/[(\[]/)[0] ?? name;
-  return /이알|서방|엑스엘|\b(ER|XR|SR|CR)\b/i.test(beforeParen) || /서방/.test(formName) ? "ER" : "IR";
+  return /이알|서방|지속정|지속성|지속캡슐|지속방출|엑스엘|\b(ER|XR|SR|CR)\b/i.test(beforeParen) || /서방|지속/.test(formName) ? "ER" : "IR";
 }
 
 export function extractChoseong(text: string): string {
@@ -225,12 +225,26 @@ export function extractHangulJungseongSkeleton(stem: string): string {
     if (code >= 0xac00 && code <= 0xd7a3) {
       const offset = code - 0xac00;
       const jung = Math.floor((offset % 588) / 28);
-      out += HANGUL_JUNGSEONG[jung] ?? "";
+      const rawVowel = HANGUL_JUNGSEONG[jung] ?? "";
+      out += rawVowel === "ㅐ" ? "ㅔ" : rawVowel === "ㅒ" ? "ㅖ" : rawVowel;
     } else if (/[a-zA-Z0-9]/.test(ch)) {
       out += ch.toUpperCase();
     }
   }
   return out;
+}
+
+export function prefixRangeBounds(rawPrefix: string): { lower: string; upper: string } | null {
+  const clean = rawPrefix.normalize("NFC").trim();
+  if (!clean) return null;
+  const chars = Array.from(clean);
+  const lastIdx = chars.length - 1;
+  const lastCp = chars[lastIdx]?.codePointAt(0);
+  if (lastCp === undefined || lastCp >= 0x10ffff || (lastCp >= 0xd7ff && lastCp <= 0xdfff)) {
+    return null;
+  }
+  chars[lastIdx] = String.fromCodePoint(lastCp + 1);
+  return { lower: clean, upper: chars.join("") };
 }
 
 export function decomposeHangulJamo(text: string): string {
@@ -299,6 +313,7 @@ const VISUAL_JAMO_PAIRS_055: ReadonlySet<string> = new Set([
   "ㅓ|ㅣ", "ㅣ|ㅓ",
   "ㅗ|ㅜ", "ㅜ|ㅗ",
   "ㅐ|ㅔ", "ㅔ|ㅐ",
+  "ㅒ|ㅖ", "ㅖ|ㅒ",
   "ㅕ|ㅓ", "ㅓ|ㅕ",
   "ㅑ|ㅏ", "ㅏ|ㅑ",
   "ㅡ|ㅜ", "ㅜ|ㅡ",
@@ -353,25 +368,87 @@ export interface MasterTypoCandidate {
   dosageKey?: string;
 }
 
+function isExactDosageMatch(scannedNums: string[], candNums: string[]): boolean {
+  return scannedNums.length === candNums.length && scannedNums.every((n, i) => n === candNums[i]);
+}
+
+function extractPrimaryDosageUnit(name: string): string | null {
+  const beforeParen = name.split(/[(\[]/)[0] ?? name;
+  const match = /\d+(?:\.\d+)?\s*(mcg|mg|밀리그램|밀리그람|밀리|g|그램|그람|ml|밀리리터|iu|%)/i.exec(beforeParen);
+  if (!match) return null;
+  const unit = (match[1] ?? "").toLowerCase();
+  if (unit === "밀리그램" || unit === "밀리그람" || unit === "밀리") return "mg";
+  if (unit === "그램" || unit === "그람") return "g";
+  if (unit === "밀리리터") return "ml";
+  return unit;
+}
+
+function isTypoDistanceAccepted(
+  scannedStemLen: number,
+  candStemLen: number,
+  dist: VisualJamoDistance,
+  scannedNums: string[],
+  dosageExact: boolean,
+  scannedIsEr: boolean,
+  sameVowels: boolean,
+  unitsCompatible: boolean,
+): boolean {
+  if (scannedStemLen === 2) {
+    if (candStemLen !== 2) return false;
+    const oneJamoClose =
+      dist.syllableDist === 1 &&
+      dist.rawJamoDist === 1 &&
+      (scannedNums.length > 0 || scannedIsEr || dist.visualCost <= 0.5);
+    const twoJamoWithExactDosage =
+      scannedNums.length > 0 &&
+      dosageExact &&
+      unitsCompatible &&
+      dist.rawJamoDist === 2 &&
+      dist.visualCost <= 1.05;
+    return oneJamoClose || twoJamoWithExactDosage;
+  }
+  if (scannedStemLen === 3) {
+    return (
+      (dist.syllableDist === 1 && dist.rawJamoDist <= 2) ||
+      (sameVowels && dist.syllableDist <= 2 && dist.visualCost <= 1.0)
+    );
+  }
+  return (
+    (dist.syllableDist === 1 && dist.rawJamoDist <= 3 && dist.visualCost <= 2.0) ||
+    (candStemLen === scannedStemLen && dist.syllableDist === 2 && dist.visualCost <= 1.1)
+  );
+}
+
 function isDosageCompatibleForTypo(
   scannedStemLen: number,
   scannedNums: string[],
   candNums: string[],
 ): boolean {
   if (scannedNums.length === 0) return true;
-  if (scannedNums.length === candNums.length && scannedNums.every((n, i) => n === candNums[i])) {
-    return true;
-  }
+  if (isExactDosageMatch(scannedNums, candNums)) return true;
   if (scannedStemLen >= 4 && scannedNums.length === 1 && candNums.length > 1 && candNums[0] === scannedNums[0]) {
     return true;
   }
   return false;
 }
 
+export interface MasterTypoMatchMeta<T extends MasterTypoCandidate> {
+  candidate: T;
+  visualCost: number;
+  rawJamoDist: number;
+}
+
 export function pickBestMasterTypoMatch<T extends MasterTypoCandidate>(
   scannedRawName: string,
   candidates: T[],
 ): T | null {
+  return pickBestMasterTypoMatchWithMeta(scannedRawName, candidates)?.candidate ?? null;
+}
+
+export function pickBestMasterTypoMatchWithMeta<T extends MasterTypoCandidate>(
+  scannedRawName: string,
+  candidates: T[],
+): MasterTypoMatchMeta<T> | null {
   const scannedStem = extractCoreProductStem(scannedRawName);
   const scannedStemLen = Array.from(scannedStem).length;
   if (scannedStemLen < 2) return null;
@@ -382,6 +459,7 @@ export function pickBestMasterTypoMatch<T extends MasterTypoCandidate>(
   const scannedRelease = extractReleaseModifier(scannedRawName);
   const scannedIsEr = scannedRelease === "ER";
   const scannedNums = extractDosageNumbers(scannedRawName);
+  const scannedUnit = extractPrimaryDosageUnit(scannedRawName);
   const scannedVowels = extractHangulJungseongSkeleton(scannedStem);
 
   interface ScoredCandidate {
@@ -408,7 +486,7 @@ export function pickBestMasterTypoMatch<T extends MasterTypoCandidate>(
     if (candForm !== scannedForm) continue;
 
     const candRelease =
-      cand.isEr !== undefined ? (cand.isEr === 1 ? "ER" : "IR") : extractReleaseModifier(candName);
+      cand.isEr === 1 ? "ER" : extractReleaseModifier(candName);
     if (candRelease !== scannedRelease) continue;
 
     const candNums =
@@ -417,30 +495,25 @@ export function pickBestMasterTypoMatch<T extends MasterTypoCandidate>(
         : extractDosageNumbers(candName);
     if (!isDosageCompatibleForTypo(scannedStemLen, scannedNums, candNums)) continue;
 
+    const dosageExact = isExactDosageMatch(scannedNums, candNums);
+    const candUnit = extractPrimaryDosageUnit(candName);
+    const unitsCompatible = !scannedUnit || !candUnit || scannedUnit === candUnit;
+    const sameVowels =
+      candStemLen === scannedStemLen && scannedVowels === extractHangulJungseongSkeleton(candStem);
     const dist = computeVisualJamoDistance(scannedStem, candStem);
-    let accepted = false;
-    if (scannedStemLen === 2) {
-      accepted =
-        candStemLen === 2 &&
-        dist.syllableDist === 1 &&
-        dist.rawJamoDist === 1 &&
-        (scannedNums.length > 0 || scannedIsEr || dist.visualCost <= 0.5);
-    } else if (scannedStemLen === 3) {
-      const sameVowels =
-        candStemLen === 3 && scannedVowels === extractHangulJungseongSkeleton(candStem);
-      accepted =
-        (dist.syllableDist === 1 && dist.rawJamoDist <= 2) ||
-        (sameVowels && dist.syllableDist <= 2 && dist.visualCost <= 1.0);
-    } else {
-      accepted =
-        (dist.syllableDist === 1 && dist.rawJamoDist <= 3 && dist.visualCost <= 2.0) ||
-        (candStemLen === scannedStemLen && dist.syllableDist === 2 && dist.visualCost <= 1.1);
-    }
+    const accepted = isTypoDistanceAccepted(
+      scannedStemLen,
+      candStemLen,
+      dist,
+      scannedNums,
+      dosageExact,
+      scannedIsEr,
+      sameVowels,
+      unitsCompatible,
+    );
 
     if (!accepted) continue;
 
-    const dosageExact =
-      scannedNums.length === candNums.length && scannedNums.every((n, i) => n === candNums[i]);
     const dosageBonus = dosageExact ? 1 : 0;
 
     const prev = bestByStem.get(candStem);
@@ -469,9 +542,12 @@ export function pickBestMasterTypoMatch<T extends MasterTypoCandidate>(
   });
 
   if (ranked.length === 0) return null;
-  if (ranked.length === 1) return ranked[0].candidate;
-  if (ranked[1].visualCost - ranked[0].visualCost >= 0.45) {
-    return ranked[0].candidate;
+  if (ranked.length === 1 || ranked[1].visualCost - ranked[0].visualCost >= 0.45) {
+    return {
+      candidate: ranked[0].candidate,
+      visualCost: ranked[0].visualCost,
+      rawJamoDist: ranked[0].rawJamoDist,
+    };
   }
   return null;
 }
@@ -575,6 +651,9 @@ export function extractDosageNumbers(name: string): string[] {
 }
 
 export function isNonPillDosageForm(name: string, formName: string = ""): boolean {
+  const formCat = extractDosageFormCategory(name, formName);
+  if (formCat === "TABLET" || formCat === "CAPSULE") return false;
+  if (formCat === "LIQUID" || formCat === "GRANULE_POWDER" || formCat === "TOPICAL") return true;
   const cleanedName = stripDosageSuffix(name);
   return NON_PILL_NAME_REGEX.test(cleanedName) || NON_PILL_FORM_REGEX.test(formName);
 }
