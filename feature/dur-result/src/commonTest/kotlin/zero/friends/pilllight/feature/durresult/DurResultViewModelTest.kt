@@ -389,11 +389,17 @@ class DurResultViewModelTest {
 
         vm.onIntent(DurResultIntent.StartAnalysis)
         advanceUntilIdle()
+        vm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+        assertFalse(vm.state.value.isRouletteSpinning)
         assertEquals(DurSignal.SAFE, vm.state.value.durResult.overallSignal)
+        assertEquals(1, vm.state.value.unverifiedDrugCount)
 
         vm.onIntent(DurResultIntent.ReplaceRecognizedDrug("ocr_keltu", replacement))
         advanceUntilIdle()
 
+        assertTrue(vm.state.value.isRouletteSpinning)
+        assertEquals(1, vm.state.value.durCheckGeneration)
+        assertEquals(0, vm.state.value.unverifiedDrugCount)
         assertEquals(listOf("200704314"), vm.state.value.prescription!!.drugs.map { it.itemSeq })
         assertEquals(DurSignal.DANGER, vm.state.value.durResult.overallSignal)
     }

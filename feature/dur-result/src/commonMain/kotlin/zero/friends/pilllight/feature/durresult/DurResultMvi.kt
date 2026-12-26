@@ -114,6 +114,7 @@ private const val LOTTIE_ASPECT_RATIO = 480f / 220f
 
 data class DurResultUiState(
     val isRouletteSpinning: Boolean = true,
+    val durCheckGeneration: Int = 0,
     val prescription: ScannedPrescription? = null,
     val durResult: DurCheckResult = DurCheckResult(DurSignal.SAFE, emptyList()),
     val recommendation: FirstDoseRecommendation? = null,
@@ -324,6 +325,8 @@ class DurResultViewModel(
         reevaluateJob?.cancel()
         updateState {
             copy(
+                isRouletteSpinning = true,
+                durCheckGeneration = durCheckGeneration + 1,
                 prescription = prescription.copy(drugs = replaced),
                 isTooltipVisible = false,
             )
@@ -334,8 +337,14 @@ class DurResultViewModel(
                 .map { it.drug }
             val latestDrugs = currentState.prescription?.drugs ?: return@launch
             val updatedDur = evaluateDurSignalUseCase(latestDrugs, existing)
+            val rec = currentState.recommendation
             updateState {
-                copy(durResult = updatedDur)
+                copy(
+                    durResult = updatedDur,
+                    isTooltipVisible = updatedDur.alerts.isEmpty() &&
+                        rec?.showProximityTooltip == true &&
+                        !rec.tooltipMessage.isNullOrBlank(),
+                )
             }
         }
     }
@@ -561,6 +570,7 @@ fun DurResultScreen(
                                     onIntent(DurResultIntent.OnRouletteAnimationFinished)
                                 },
                                 modifier = Modifier.fillMaxSize(),
+                                generation = state.durCheckGeneration,
                             )
                         }
                     }

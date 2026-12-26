@@ -87,11 +87,7 @@ class HybridDrugCatalogRepository(
     override suspend fun enrichDrugForRegistration(drug: DrugSummary): DrugSummary {
         val isHealthFood = drug.itemSeq.startsWith("HTFS_")
         val isFallback = drug.itemSeq.startsWith("ocr_")
-        val hasVerifiedIngredient =
-            drug.ingredientCode.isNotBlank() &&
-                !drug.ingredientCode.startsWith("MFDS_") &&
-                !drug.ingredientCode.startsWith("OCR_")
-        if (isHealthFood || isFallback || hasVerifiedIngredient) {
+        if (isHealthFood || isFallback) {
             return drug
         }
 

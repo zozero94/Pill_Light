@@ -33,6 +33,7 @@ fun DurRouletteLottie(
     isSpinning: Boolean,
     onResultAnimationFinished: () -> Unit,
     modifier: Modifier = Modifier,
+    generation: Int = 0,
 ) {
     val currentOnFinished by rememberUpdatedState(onResultAnimationFinished)
     val assetPath = when (phase) {
@@ -42,7 +43,7 @@ fun DurRouletteLottie(
         DurRoulettePhase.DANGER -> "files/dur_roulette_danger.json"
     }
 
-    val compositionResult = rememberLottieComposition(assetPath) {
+    val compositionResult = rememberLottieComposition(assetPath, generation) {
         LottieCompositionSpec.JsonString(
             Res.readBytes(assetPath).decodeToString(),
         )
@@ -55,16 +56,16 @@ fun DurRouletteLottie(
         iterations = iterations,
     )
 
-    var notifiedForPhase by remember(phase) { mutableStateOf(false) }
+    var notifiedForPhase by remember(phase, generation) { mutableStateOf(false) }
 
-    val resultReachedEnd by remember(phase) {
+    val resultReachedEnd by remember(phase, generation) {
         derivedStateOf {
             phase != DurRoulettePhase.LOOP &&
                 (compositionResult.isFailure || progressState.value >= 0.995f)
         }
     }
 
-    LaunchedEffect(phase, isSpinning, resultReachedEnd) {
+    LaunchedEffect(phase, isSpinning, generation, resultReachedEnd) {
         if (isSpinning && phase != DurRoulettePhase.LOOP && resultReachedEnd && !notifiedForPhase) {
             notifiedForPhase = true
             currentOnFinished()
@@ -72,7 +73,7 @@ fun DurRouletteLottie(
     }
 
     // Safety fallback if Lottie fails to advance on a headless/test renderer
-    LaunchedEffect(phase, isSpinning) {
+    LaunchedEffect(phase, isSpinning, generation) {
         if (isSpinning && phase != DurRoulettePhase.LOOP) {
             delay(2_400L)
             if (!notifiedForPhase) {
