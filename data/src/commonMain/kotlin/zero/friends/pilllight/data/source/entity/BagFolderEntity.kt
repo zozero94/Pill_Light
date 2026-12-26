@@ -3,6 +3,8 @@ package zero.friends.pilllight.data.source.entity
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 import zero.friends.pilllight.core.model.BagFolder
+import zero.friends.pilllight.core.model.EpochMinute
+import zero.friends.pilllight.core.model.FolderId
 
 @Entity(tableName = "bag_folder")
 data class BagFolderEntity(
@@ -13,16 +15,16 @@ data class BagFolderEntity(
     val createdAtEpochMinute: Long = 0L,
 ) {
     fun toDomain(): BagFolder = BagFolder(
-        id = id,
+        id = FolderId(id),
         name = name,
         sortOrder = sortOrder,
-        createdAtEpochMinute = createdAtEpochMinute,
+        createdAt = EpochMinute(createdAtEpochMinute),
     )
 }
 
 fun BagFolder.toEntity(): BagFolderEntity = BagFolderEntity(
-    id = id,
+    id = id.value,
     name = name,
     sortOrder = sortOrder,
-    createdAtEpochMinute = createdAtEpochMinute,
+    createdAtEpochMinute = createdAt.value,
 )

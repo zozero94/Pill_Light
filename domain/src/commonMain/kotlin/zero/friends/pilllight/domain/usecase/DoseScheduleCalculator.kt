@@ -2,9 +2,11 @@ package zero.friends.pilllight.domain.usecase
 
 import kotlin.math.floor
 import zero.friends.pilllight.core.model.DoseAlarmPlan
+import zero.friends.pilllight.core.model.EpochMinute
 import zero.friends.pilllight.core.model.FirstDoseOption
 import zero.friends.pilllight.core.model.FirstDoseRecommendation
 import zero.friends.pilllight.core.model.FirstDoseSlot
+import zero.friends.pilllight.core.model.UtcOffsetMinutes
 
 object DoseScheduleCalculator {
     private const val MINUTES_PER_DAY = 24 * 60L
@@ -86,21 +88,21 @@ object DoseScheduleCalculator {
     }
 
     fun computeLocalUtcOffsetMinutes(
-        nowEpochMinute: Long,
+        now: EpochMinute,
         localHourMinute: Pair<Int, Int>,
-    ): Long {
-        val utcMinuteOfDay = ((nowEpochMinute % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY
+    ): UtcOffsetMinutes {
+        val utcMinuteOfDay = ((now.value % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY
         val localMinuteOfDay = (localHourMinute.first * 60L + localHourMinute.second)
             .coerceIn(0L, MINUTES_PER_DAY - 1L)
         var diff = localMinuteOfDay - utcMinuteOfDay
         if (diff > MINUTES_PER_DAY / 2L) diff -= MINUTES_PER_DAY
         if (diff < -MINUTES_PER_DAY / 2L) diff += MINUTES_PER_DAY
-        return diff
+        return UtcOffsetMinutes(diff)
     }
 
     fun buildAlarmPlan(
         firstSlot: FirstDoseSlot,
-        nowEpochMinute: Long,
+        now: EpochMinute,
         dailyCount: Int,
         totalDoses: Int,
         localHourMinute: Pair<Int, Int>? = null,
@@ -109,11 +111,11 @@ object DoseScheduleCalculator {
         val safeTotal = totalDoses.coerceAtLeast(1)
         val localMinuteOfDay = localHourMinute?.let { (h, m) ->
             (h * 60L + m).coerceIn(0L, MINUTES_PER_DAY - 1L)
-        } ?: ((nowEpochMinute % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY
+        } ?: ((now.value % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY
         val dayStart = if (localHourMinute != null) {
-            nowEpochMinute - localMinuteOfDay
+            now - localMinuteOfDay
         } else {
-            (nowEpochMinute / MINUTES_PER_DAY) * MINUTES_PER_DAY
+            EpochMinute((now.value / MINUTES_PER_DAY) * MINUTES_PER_DAY)
         }
 
         val dailyOffsets = when {
@@ -148,12 +150,12 @@ object DoseScheduleCalculator {
             FirstDoseSlot.TOMORROW_MORNING -> Triple(1, 0, "내일 아침(1포)")
         }
 
-        val alarms = mutableListOf<Long>()
+        val alarms = mutableListOf<EpochMinute>()
         var day = startDayOffset
         var idx = startSlotIndex
         repeat(safeTotal) { step ->
             val candidate = if (step == 0 && firstSlot == FirstDoseSlot.IMMEDIATE_CURRENT_MEAL) {
-                nowEpochMinute
+                now
             } else {
                 dayStart + day * MINUTES_PER_DAY + dailyOffsets[idx]
             }
@@ -180,12 +182,12 @@ object DoseScheduleCalculator {
     }
 
     fun formatSlotScheduleLabel(
-        slotEpochMinute: Long,
-        nowEpochMinute: Long,
+        slotAt: EpochMinute,
+        now: EpochMinute,
         localHourMinute: Pair<Int, Int>,
     ): String {
-        val todayStart = nowEpochMinute - (localHourMinute.first * 60L + localHourMinute.second)
-        val local = resolveLocalDayTime(slotEpochMinute, todayStart)
+        val todayStart = now - (localHourMinute.first * 60L + localHourMinute.second)
+        val local = resolveLocalDayTime(slotAt, todayStart)
         val dayPrefix = formatRelativeDayPrefix(local.dayDelta)
         val mealLabel = mealNameForMinute(local.minuteOfDay)
         val clockText = formatKoreanTime((local.minuteOfDay / 60).toInt(), (local.minuteOfDay % 60).toInt())
@@ -193,12 +195,12 @@ object DoseScheduleCalculator {
     }
 
     fun formatTakenTimeLabel(
-        takenEpochMinute: Long,
-        nowEpochMinute: Long,
+        takenAt: EpochMinute,
+        now: EpochMinute,
         localHourMinute: Pair<Int, Int>,
     ): String {
-        val todayStart = nowEpochMinute - (localHourMinute.first * 60L + localHourMinute.second)
-        val local = resolveLocalDayTime(takenEpochMinute, todayStart)
+        val todayStart = now - (localHourMinute.first * 60L + localHourMinute.second)
+        val local = resolveLocalDayTime(takenAt, todayStart)
         val dayPrefix = formatRelativeDayPrefix(local.dayDelta)
         val clockText = formatKoreanTime((local.minuteOfDay / 60).toInt(), (local.minuteOfDay % 60).toInt())
         return "$dayPrefix $clockText 복용 완료"
@@ -217,19 +219,19 @@ object DoseScheduleCalculator {
      * - 1일 1회: minimum 18 hours (1080m)
      */
     fun shiftNextAlarmIfTooClose(
-        takenAtEpochMinute: Long,
-        scheduledNextEpochMinute: Long,
+        takenAt: EpochMinute,
+        scheduledNext: EpochMinute,
         dailyCount: Int,
-    ): Long {
-        val earliestSafeMinute = takenAtEpochMinute + minIntervalMinutesFor(dailyCount)
-        return maxOf(scheduledNextEpochMinute, earliestSafeMinute)
+    ): EpochMinute {
+        val earliestSafeMinute = takenAt + minIntervalMinutesFor(dailyCount)
+        return maxOf(scheduledNext, earliestSafeMinute)
     }
 
     private fun resolveLocalDayTime(
-        targetEpochMinute: Long,
-        todayStartEpochMinute: Long,
+        target: EpochMinute,
+        todayStart: EpochMinute,
     ): LocalDayTime {
-        val offset = targetEpochMinute - todayStartEpochMinute
+        val offset = target - todayStart
         val dayDelta = floor(offset.toDouble() / MINUTES_PER_DAY.toDouble()).toInt()
         val minuteOfDay = ((offset % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY
         return LocalDayTime(dayDelta = dayDelta, minuteOfDay = minuteOfDay)

@@ -1,5 +1,6 @@
 package zero.friends.pilllight.domain.usecase
 
+import zero.friends.pilllight.core.model.EpochMinute
 import zero.friends.pilllight.core.model.FirstDoseSlot
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -114,7 +115,7 @@ class DoseScheduleCalculatorTest {
 
     @Test
     fun switchingFirstDoseSlotRecalculatesCompletionAccurately() {
-        val nowAt1220 = 12 * 60L + 20L
+        val nowAt1220 = EpochMinute(12 * 60L + 20L)
         val lunchPlan = DoseScheduleCalculator.buildAlarmPlan(FirstDoseSlot.IMMEDIATE_CURRENT_MEAL, nowAt1220, 3, 9)
         val dinnerPlan = DoseScheduleCalculator.buildAlarmPlan(FirstDoseSlot.TODAY_DINNER, nowAt1220, 3, 9)
         val tomorrowPlan = DoseScheduleCalculator.buildAlarmPlan(FirstDoseSlot.TOMORROW_MORNING, nowAt1220, 3, 9)
@@ -128,26 +129,26 @@ class DoseScheduleCalculatorTest {
     @Test
     fun shiftsNextAlarmWhenTakenTooCloseToScheduledDose() {
         // 1일 3회 (min 5h = 300m): took lunch late at 15:00 while dinner was 18:30 -> must shift to 20:00
-        val takenAt1500 = 15 * 60L
-        val dinnerAt1830 = 18 * 60L + 30L
+        val takenAt1500 = EpochMinute(15 * 60L)
+        val dinnerAt1830 = EpochMinute(18 * 60L + 30L)
         val shifted = DoseScheduleCalculator.shiftNextAlarmIfTooClose(takenAt1500, dinnerAt1830, dailyCount = 3)
-        assertEquals(20 * 60L, shifted)
+        assertEquals(EpochMinute(20 * 60L), shifted)
 
         // When already >= 5h apart (took at 12:30, dinner 18:30 = 6h apart), keep 18:30 unchanged
-        val kept = DoseScheduleCalculator.shiftNextAlarmIfTooClose(12 * 60L + 30L, dinnerAt1830, dailyCount = 3)
+        val kept = DoseScheduleCalculator.shiftNextAlarmIfTooClose(EpochMinute(12 * 60L + 30L), dinnerAt1830, dailyCount = 3)
         assertEquals(dinnerAt1830, kept)
 
         // 1일 2회 (min 8h = 480m): took at 13:00, dinner 18:30 -> must shift to 21:00
-        val shiftedBid = DoseScheduleCalculator.shiftNextAlarmIfTooClose(13 * 60L, dinnerAt1830, dailyCount = 2)
-        assertEquals(21 * 60L, shiftedBid)
+        val shiftedBid = DoseScheduleCalculator.shiftNextAlarmIfTooClose(EpochMinute(13 * 60L), dinnerAt1830, dailyCount = 2)
+        assertEquals(EpochMinute(21 * 60L), shiftedBid)
     }
 
     @Test
     fun onceDailyWithTodayDinnerSchedulesDinnerTimeAndDailySpacing() {
-        val nowAt1500 = 15 * 60L
+        val nowAt1500 = EpochMinute(15 * 60L)
         val plan = DoseScheduleCalculator.buildAlarmPlan(
             firstSlot = FirstDoseSlot.TODAY_DINNER,
-            nowEpochMinute = nowAt1500,
+            now = nowAt1500,
             dailyCount = 1,
             totalDoses = 3,
             localHourMinute = 15 to 0,
@@ -155,9 +156,9 @@ class DoseScheduleCalculatorTest {
         assertEquals("오늘 저녁(1포)", plan.firstDoseLabel)
         assertEquals(
             listOf(
-                18 * 60L + 30L,
-                24 * 60L + 18 * 60L + 30L,
-                48 * 60L + 18 * 60L + 30L,
+                EpochMinute(18 * 60L + 30L),
+                EpochMinute(24 * 60L + 18 * 60L + 30L),
+                EpochMinute(48 * 60L + 18 * 60L + 30L),
             ),
             plan.alarmEpochMinutes,
         )
@@ -167,10 +168,10 @@ class DoseScheduleCalculatorTest {
     @Test
     fun buildAlarmPlanWithKstLocalHourMinuteAnchorsToLocalMidnight() {
         // UTC 20:00 == KST (UTC+9) next day 05:00 -> dayStart must be now - 5*60
-        val utcNow = 20 * 60L
+        val utcNow = EpochMinute(20 * 60L)
         val plan = DoseScheduleCalculator.buildAlarmPlan(
             firstSlot = FirstDoseSlot.TODAY_DINNER,
-            nowEpochMinute = utcNow,
+            now = utcNow,
             dailyCount = 3,
             totalDoses = 2,
             localHourMinute = 5 to 0,
@@ -182,7 +183,7 @@ class DoseScheduleCalculatorTest {
 
     @Test
     fun formatSlotScheduleLabelAndTakenTimeLabelCoverRelativeDays() {
-        val nowMin = 10_000L
+        val nowMin = EpochMinute(10_000L)
         val localHm = 12 to 30
         val todayStart = nowMin - (12 * 60L + 30L)
 

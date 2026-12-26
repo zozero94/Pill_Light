@@ -8,6 +8,8 @@ import androidx.room.Transaction
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 import zero.friends.pilllight.core.model.DoseScheduleStatus
+import zero.friends.pilllight.core.model.EpochMinute
+import zero.friends.pilllight.core.model.PrescriptionId
 import zero.friends.pilllight.core.model.TakeDoseOutcome
 import zero.friends.pilllight.data.source.entity.ActiveMedicationEntity
 import zero.friends.pilllight.data.source.entity.AppMetaEntity
@@ -146,7 +148,7 @@ interface MedicationDao {
             .flatMap { chunk -> getMedicationsForPrescriptions(chunk) }
             .groupBy { it.prescriptionId.ifBlank { it.id } }
 
-        val shiftedAlarms = LinkedHashMap<String, Long>()
+        val shiftedAlarms = LinkedHashMap<PrescriptionId, EpochMinute>()
         val shiftedScheduleUpdates = mutableListOf<DoseScheduleEntity>()
         val updatedMedications = mutableListOf<ActiveMedicationEntity>()
 
@@ -157,17 +159,17 @@ interface MedicationDao {
 
             remainingPending.forEachIndexed { idx, row ->
                 val adjusted = DoseScheduleCalculator.shiftNextAlarmIfTooClose(
-                    takenAtEpochMinute = prevTime,
-                    scheduledNextEpochMinute = row.scheduledEpochMinute,
+                    takenAt = EpochMinute(prevTime),
+                    scheduledNext = EpochMinute(row.scheduledEpochMinute),
                     dailyCount = row.dailyCount,
-                )
+                ).value
                 if (idx == 0) {
                     nextAlarmMinute = adjusted
                 }
                 if (adjusted > row.scheduledEpochMinute) {
                     shiftedScheduleUpdates += row.copy(scheduledEpochMinute = adjusted)
                     if (idx == 0) {
-                        shiftedAlarms[rxId] = adjusted
+                        shiftedAlarms[PrescriptionId(rxId)] = EpochMinute(adjusted)
                     }
                 }
                 prevTime = adjusted

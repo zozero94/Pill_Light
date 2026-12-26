@@ -2,6 +2,7 @@ package zero.friends.pilllight.domain.usecase
 
 import kotlinx.coroutines.CancellationException
 import zero.friends.pilllight.core.model.DrugSummary
+import zero.friends.pilllight.core.model.ItemSeq
 import zero.friends.pilllight.domain.repository.DrugCatalogRepository
 
 object ChoseongMatcher {
@@ -88,7 +89,7 @@ class SearchDrugsByChoseongUseCase(
         }
 
         if (remoteMatches.isEmpty()) return localMatches
-        val seen = HashSet<String>(localMatches.size + remoteMatches.size)
+        val seen = HashSet<ItemSeq>(localMatches.size + remoteMatches.size)
         return buildList {
             localMatches.forEach { if (seen.add(it.itemSeq)) add(it) }
             remoteMatches.forEach { if (seen.add(it.itemSeq)) add(it) }

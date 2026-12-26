@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import zero.friends.pilllight.core.model.EpochMinute
 
 interface UiState
 interface UiIntent
@@ -42,6 +43,6 @@ abstract class MviViewModel<S : UiState, I : UiIntent, E : UiEffect>(
 }
 
 interface ClockProvider {
-    fun nowEpochMinutes(): Long
+    fun nowEpochMinutes(): EpochMinute
     fun currentHourMinute(): Pair<Int, Int>
 }

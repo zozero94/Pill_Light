@@ -1,15 +1,17 @@
 package zero.friends.pilllight.domain.usecase
 
+import zero.friends.pilllight.core.model.EpochMinute
+
 object CatalogSyncPolicy {
     const val DEFAULT_REFRESH_INTERVAL_MINUTES: Long = 7 * 24 * 60L // 7 days
 
     fun needsRefresh(
-        syncedAtEpochMinute: Long,
-        nowEpochMinute: Long,
+        syncedAt: EpochMinute,
+        now: EpochMinute,
         intervalMinutes: Long = DEFAULT_REFRESH_INTERVAL_MINUTES,
     ): Boolean {
-        if (syncedAtEpochMinute <= 0L || nowEpochMinute < syncedAtEpochMinute) return true
-        return (nowEpochMinute - syncedAtEpochMinute) >= intervalMinutes
+        if (syncedAt.value <= 0L || now < syncedAt) return true
+        return (now - syncedAt) >= intervalMinutes
     }
 
     fun hasRevisionChanged(

@@ -1,54 +1,62 @@
 package zero.friends.pilllight.data
 
+import kotlin.concurrent.Volatile
 import kotlin.random.Random
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withTimeoutOrNull
 import zero.friends.pilllight.core.model.ActiveMedication
 import zero.friends.pilllight.core.model.BagFolder
+import zero.friends.pilllight.core.model.CardGroupId
+import zero.friends.pilllight.core.model.DosageSchedule
 import zero.friends.pilllight.core.model.DoseAlarmPlan
 import zero.friends.pilllight.core.model.DoseScheduleRecord
 import zero.friends.pilllight.core.model.DoseScheduleStatus
 import zero.friends.pilllight.core.model.DoseTimelineSlot
 import zero.friends.pilllight.core.model.DoseTimelineWindow
+import zero.friends.pilllight.core.model.DrugOrigin
 import zero.friends.pilllight.core.model.DrugSummary
+import zero.friends.pilllight.core.model.EpochMinute
+import zero.friends.pilllight.core.model.FolderId
+import zero.friends.pilllight.core.model.IngredientCode
+import zero.friends.pilllight.core.model.ItemSeq
+import zero.friends.pilllight.core.model.PrescriptionId
 import zero.friends.pilllight.core.model.ScanClassificationDiagnostics
 import zero.friends.pilllight.core.model.ScannedPrescription
+import zero.friends.pilllight.core.model.ScheduleId
 import zero.friends.pilllight.core.model.TakeDoseOutcome
+import zero.friends.pilllight.core.model.UtcOffsetMinutes
 import zero.friends.pilllight.data.remote.BagScanException
 import zero.friends.pilllight.data.remote.PillLightEdgeApi
 import zero.friends.pilllight.data.source.dao.MedicationDao
 import zero.friends.pilllight.data.source.entity.ActiveMedicationEntity
-import zero.friends.pilllight.data.source.entity.BagFolderEntity
 import zero.friends.pilllight.data.source.entity.DoseScheduleEntity
 import zero.friends.pilllight.data.source.entity.toEntity
 import zero.friends.pilllight.domain.repository.AlarmScheduler
 import zero.friends.pilllight.domain.repository.BagScannerRepository
 import zero.friends.pilllight.domain.repository.DrugCatalogRepository
 import zero.friends.pilllight.domain.repository.MedicationRepository
-import zero.friends.pilllight.domain.usecase.DoseScheduleCalculator
-import kotlin.concurrent.Volatile
 
 class SeededDrugCatalogRepository : DrugCatalogRepository {
     private val drugs = listOf(
-        DrugSummary("202100001", "타이레놀정 500mg", "INGR_ACET", "아세트아미노펜", "해열진통", "두통·발열 완화", "술 피하기"),
-        DrugSummary("202100002", "타이레놀8시간이알서방정", "INGR_ACET", "아세트아미노펜", "해열진통", "8시간 지속 통증 완화", "쪼개 먹기 금지", isExtendedRelease = true),
-        DrugSummary("202100003", "어린이타이레놀현탁액", "INGR_ACET", "아세트아미노펜", "해열진통", "어린이 해열·진통 시럽", "정량 계량"),
-        DrugSummary("202100004", "록소프로펜나트륨정 60mg", "INGR_LOXO", "록소프로펜", "소염진통", "소염·진통 완화", "술 피하기"),
-        DrugSummary("202100005", "레바미피드정 100mg", "INGR_REBA", "레바미피드", "위장보호", "위 점막 보호", "식후 30분"),
-        DrugSummary("202100006", "이부프로펜정 400mg", "INGR_IBUP", "이부프로펜", "소염진통", "염증·통증 완화", "식후 복용"),
-        DrugSummary("202100007", "아스피린프로텍트정 100mg", "INGR_ASPI", "아스피린", "항혈전", "혈전 생성 예방", "출혈 주의"),
-        DrugSummary("202100008", "코대원정", "INGR_ACET", "아세트아미노펜", "감기·진해", "기침·가래·발열 완화", "졸음 주의"),
-        DrugSummary("202100009", "오메가3", "INGR_OMEGA3", "오메가3", "영양제", "혈행 개선 보조"),
-        DrugSummary("202100010", "비타민D", "INGR_VITD", "비타민D", "영양제", "뼈 건강 보조"),
+        DrugSummary(ItemSeq("202100001"), "타이레놀정 500mg", IngredientCode("INGR_ACET"), "아세트아미노펜", "해열진통", "두통·발열 완화", "술 피하기"),
+        DrugSummary(ItemSeq("202100002"), "타이레놀8시간이알서방정", IngredientCode("INGR_ACET"), "아세트아미노펜", "해열진통", "8시간 지속 통증 완화", "쪼개 먹기 금지", isExtendedRelease = true),
+        DrugSummary(ItemSeq("202100003"), "어린이타이레놀현탁액", IngredientCode("INGR_ACET"), "아세트아미노펜", "해열진통", "어린이 해열·진통 시럽", "정량 계량"),
+        DrugSummary(ItemSeq("202100004"), "록소프로펜나트륨정 60mg", IngredientCode("INGR_LOXO"), "록소프로펜", "소염진통", "소염·진통 완화", "술 피하기"),
+        DrugSummary(ItemSeq("202100005"), "레바미피드정 100mg", IngredientCode("INGR_REBA"), "레바미피드", "위장보호", "위 점막 보호", "식후 30분"),
+        DrugSummary(ItemSeq("202100006"), "이부프로펜정 400mg", IngredientCode("INGR_IBUP"), "이부프로펜", "소염진통", "염증·통증 완화", "식후 복용"),
+        DrugSummary(ItemSeq("202100007"), "아스피린프로텍트정 100mg", IngredientCode("INGR_ASPI"), "아스피린", "항혈전", "혈전 생성 예방", "출혈 주의"),
+        DrugSummary(ItemSeq("202100008"), "코대원정", IngredientCode("INGR_ACET"), "아세트아미노펜", "감기·진해", "기침·가래·발열 완화", "졸음 주의"),
+        DrugSummary(ItemSeq("202100009"), "오메가3", IngredientCode("INGR_OMEGA3"), "오메가3", "영양제", "혈행 개선 보조"),
+        DrugSummary(ItemSeq("202100010"), "비타민D", IngredientCode("INGR_VITD"), "비타민D", "영양제", "뼈 건강 보조"),
     )
 
     private val contraindications = setOf(
-        "INGR_IBUP" to "INGR_ASPI",
+        IngredientCode("INGR_IBUP") to IngredientCode("INGR_ASPI"),
     )
 
     override suspend fun getAllDrugs(): List<DrugSummary> = drugs
-    override suspend fun getContraindicationPairs(): Set<Pair<String, String>> = contraindications
+    override suspend fun getContraindicationPairs(): Set<Pair<IngredientCode, IngredientCode>> = contraindications
 }
 
 class HybridDrugCatalogRepository(
@@ -57,22 +65,22 @@ class HybridDrugCatalogRepository(
 ) : DrugCatalogRepository {
 
     @Volatile
-    private var dynamicContraindications: Set<Pair<String, String>> = emptySet()
+    private var dynamicContraindications: Set<Pair<IngredientCode, IngredientCode>> = emptySet()
 
     @Volatile
-    private var dynamicDrugs: Map<String, DrugSummary> = emptyMap()
+    private var dynamicDrugs: Map<ItemSeq, DrugSummary> = emptyMap()
 
     override suspend fun getAllDrugs(): List<DrugSummary> {
         val base = seeded.getAllDrugs()
         val extra = dynamicDrugs
         if (extra.isEmpty()) return base
-        val merged = LinkedHashMap<String, DrugSummary>(base.size + extra.size)
+        val merged = LinkedHashMap<ItemSeq, DrugSummary>(base.size + extra.size)
         base.forEach { merged[it.itemSeq] = it }
         extra.values.forEach { merged[it.itemSeq] = it }
         return merged.values.toList()
     }
 
-    override suspend fun getContraindicationPairs(): Set<Pair<String, String>> =
+    override suspend fun getContraindicationPairs(): Set<Pair<IngredientCode, IngredientCode>> =
         seeded.getContraindicationPairs() + dynamicContraindications
 
     override suspend fun searchRemoteDrugs(query: String): List<DrugSummary> {
@@ -86,9 +94,7 @@ class HybridDrugCatalogRepository(
     }
 
     override suspend fun enrichDrugForRegistration(drug: DrugSummary): DrugSummary {
-        val isHealthFood = drug.itemSeq.startsWith("HTFS_")
-        val isFallback = drug.itemSeq.startsWith("ocr_")
-        if (isHealthFood || isFallback) {
+        if (drug.origin != DrugOrigin.MfdsVerified) {
             return drug
         }
 
@@ -96,7 +102,7 @@ class HybridDrugCatalogRepository(
             edgeApi.enrichDrug(itemSeq = drug.itemSeq, name = drug.name)
         } ?: return drug
         val nextDrug = enriched.drug
-        if (nextDrug.itemSeq.startsWith("ocr_")) {
+        if (nextDrug.origin == DrugOrigin.UnverifiedOcr) {
             return drug
         }
         if (enriched.contraindicationPairs.isNotEmpty()) {
@@ -113,7 +119,7 @@ class HybridDrugCatalogRepository(
         return nextDrug
     }
 
-    override fun recordContraindicationPairs(pairs: Set<Pair<String, String>>) {
+    override fun recordContraindicationPairs(pairs: Set<Pair<IngredientCode, IngredientCode>>) {
         if (pairs.isEmpty()) return
         dynamicContraindications = dynamicContraindications + pairs
     }
@@ -144,36 +150,33 @@ class RoomMedicationRepository(
     override suspend fun registerPrnMedication(medication: ActiveMedication) {
         val normalized = medication.copy(
             prescriptionId = medication.effectivePrescriptionId,
-            alarmEnabled = false,
-            remainingDoses = 0,
-            totalDoses = 0,
-            dailyCount = 0,
-            completedAtEpochMinute = null,
+            schedule = DosageSchedule.AsNeeded,
+            completedAt = null,
         )
         dao.upsertAll(listOf(normalized.toEntity()))
     }
 
-    override suspend fun recordPrnDoseTaken(prescriptionId: String, takenAtEpochMinute: Long) {
-        val targetMeds = dao.getMedicationsForPrescriptions(listOf(prescriptionId))
+    override suspend fun recordPrnDoseTaken(prescriptionId: PrescriptionId, takenAt: EpochMinute) {
+        val targetMeds = dao.getMedicationsForPrescriptions(listOf(prescriptionId.value))
         if (targetMeds.isEmpty()) return
         dao.updateMedications(
-            targetMeds.map { it.copy(lastTakenAtEpochMinute = takenAtEpochMinute) },
+            targetMeds.map { it.copy(lastTakenAtEpochMinute = takenAt.value) },
         )
     }
 
     override suspend fun createFolder(
         name: String,
-        assignCardGroupIds: List<String>,
-        nowEpochMinute: Long,
+        assignCardGroupIds: List<CardGroupId>,
+        now: EpochMinute,
     ): BagFolder {
         val trimmed = name.trim().take(MAX_FOLDER_NAME_LENGTH).ifBlank { "새 폴더" }
         val existing = dao.getFolders()
         val nextSort = (existing.maxOfOrNull { it.sortOrder } ?: -1) + 1
         val folder = BagFolder(
-            id = "folder-$nowEpochMinute-${Random.nextInt(1000, 10000)}",
+            id = FolderId("folder-$now-${Random.nextInt(1000, 10000)}"),
             name = trimmed,
             sortOrder = nextSort,
-            createdAtEpochMinute = nowEpochMinute,
+            createdAt = now,
         )
         val updates = mutableListOf<ActiveMedicationEntity>()
         if (assignCardGroupIds.isNotEmpty()) {
@@ -186,7 +189,7 @@ class RoomMedicationRepository(
                 val isStandalone = isSinglePrescriptionGroup(meds)
                 meds.forEach { med ->
                     updates += med.copy(
-                        folderId = folder.id,
+                        folderId = folder.id.value,
                         originalFolderId = if (isStandalone) null else med.originalFolderId,
                     )
                 }
@@ -196,19 +199,19 @@ class RoomMedicationRepository(
         return folder
     }
 
-    override suspend fun renameFolder(folderId: String, newName: String) {
+    override suspend fun renameFolder(folderId: FolderId, newName: String) {
         val trimmed = newName.trim().take(MAX_FOLDER_NAME_LENGTH)
         if (trimmed.isBlank()) return
-        dao.renameFolder(folderId, trimmed)
+        dao.renameFolder(folderId.value, trimmed)
     }
 
-    override suspend fun deleteFolder(folderId: String) {
-        dao.deleteFolderSafe(folderId)
+    override suspend fun deleteFolder(folderId: FolderId) {
+        dao.deleteFolderSafe(folderId.value)
     }
 
-    override suspend fun assignCardGroupFolder(cardGroupId: String, folderId: String?) {
+    override suspend fun assignCardGroupFolder(cardGroupId: CardGroupId, folderId: FolderId?) {
         val validatedFolderId = if (folderId != null) {
-            if (dao.getFolders().any { it.id == folderId }) folderId else return
+            if (dao.getFolders().any { it.id == folderId.value }) folderId.value else return
         } else {
             null
         }
@@ -229,9 +232,9 @@ class RoomMedicationRepository(
     }
 
     override suspend fun mergeCardGroups(
-        sourceGroupId: String,
-        targetGroupId: String,
-        localUtcOffsetMinutes: Long,
+        sourceGroupId: CardGroupId,
+        targetGroupId: CardGroupId,
+        localUtcOffset: UtcOffsetMinutes,
     ) {
         if (sourceGroupId == targetGroupId) return
         val activePairs = dao.getAll().map { it to it.toDomain() }.filter { !it.second.isCompleted }
@@ -244,7 +247,7 @@ class RoomMedicationRepository(
         val targetHasAlarm = targetMeds.any { it.alarmEnabled }
         if (sourceHasAlarm != targetHasAlarm) return
 
-        val mergedGroupId = targetMeds.first().toDomain().effectiveCardGroupId
+        val mergedGroupId = targetMeds.first().toDomain().effectiveCardGroupId.value
         val targetFolderId = targetMeds.first().folderId
         val targetSortOrder = targetMeds.minOf { it.sortOrder }
 
@@ -279,7 +282,7 @@ class RoomMedicationRepository(
         }
         val targetSlotByDayMeal = HashMap<Pair<Long, Int>, Long>()
         for (row in targetPending) {
-            val key = localDayMealKey(row.scheduledEpochMinute, localUtcOffsetMinutes)
+            val key = localDayMealKey(row.scheduledEpochMinute, localUtcOffset.value)
             if (key !in targetSlotByDayMeal) {
                 targetSlotByDayMeal[key] = row.scheduledEpochMinute
             }
@@ -298,7 +301,7 @@ class RoomMedicationRepository(
             val pending = sourcePendingByRx[rxId].orEmpty()
             var earliest: Long? = null
             for (row in pending) {
-                val key = localDayMealKey(row.scheduledEpochMinute, localUtcOffsetMinutes)
+                val key = localDayMealKey(row.scheduledEpochMinute, localUtcOffset.value)
                 val targetSlot = targetSlotByDayMeal[key]
                 val finalSlot = targetSlot ?: row.scheduledEpochMinute
                 if (targetSlot != null && targetSlot != row.scheduledEpochMinute) {
@@ -324,7 +327,7 @@ class RoomMedicationRepository(
         )
     }
 
-    override suspend fun unmergeCardGroup(cardGroupId: String) {
+    override suspend fun unmergeCardGroup(cardGroupId: CardGroupId) {
         val validFolderIds = dao.getFolders().map { it.id }.toSet()
         val groupMeds = dao.getAll()
             .map { it to it.toDomain() }
@@ -342,7 +345,7 @@ class RoomMedicationRepository(
         )
     }
 
-    override suspend fun reorderCardGroups(orderedCardGroupIds: List<String>) {
+    override suspend fun reorderCardGroups(orderedCardGroupIds: List<CardGroupId>) {
         if (orderedCardGroupIds.isEmpty()) return
         val orderMap = orderedCardGroupIds.withIndex().associate { (index, groupId) -> groupId to index }
         val activePairs = dao.getAll().map { it to it.toDomain() }.filter { !it.second.isCompleted }
@@ -355,7 +358,7 @@ class RoomMedicationRepository(
         }
     }
 
-    override suspend fun completeCardGroup(cardGroupId: String, completedAtEpochMinute: Long) {
+    override suspend fun completeCardGroup(cardGroupId: CardGroupId, completedAt: EpochMinute) {
         val groupMeds = dao.getAll()
             .map { it to it.toDomain() }
             .filter { !it.second.isCompleted && it.second.effectiveCardGroupId == cardGroupId }
@@ -368,19 +371,19 @@ class RoomMedicationRepository(
                 med.copy(
                     remainingDoses = 0,
                     cardGroupId = "",
-                    completedAtEpochMinute = completedAtEpochMinute,
+                    completedAtEpochMinute = completedAt.value,
                 )
             },
         )
     }
 
     override suspend fun getUpcomingPendingAlarmMinutes(
-        fromEpochMinute: Long,
+        from: EpochMinute,
         limit: Int,
-    ): List<Long> = dao.getUpcomingPendingSlotMinutes(
-        fromMinute = fromEpochMinute,
+    ): List<EpochMinute> = dao.getUpcomingPendingSlotMinutes(
+        fromMinute = from.value,
         limit = limit.coerceIn(1, 60),
-    )
+    ).map(::EpochMinute)
 
     override suspend fun addMedications(medications: List<ActiveMedication>) {
         if (medications.isEmpty()) return
@@ -393,7 +396,7 @@ class RoomMedicationRepository(
 
     override suspend fun registerPrescriptionSchedule(
         medications: List<ActiveMedication>,
-        alarmEpochMinutes: List<Long>,
+        alarmEpochMinutes: List<EpochMinute>,
         mealRelation: String,
     ) {
         if (medications.isEmpty()) return
@@ -406,24 +409,28 @@ class RoomMedicationRepository(
 
         val prescriptionIds = normalizedMeds.map { it.effectivePrescriptionId }.distinct()
         val schedules = mutableListOf<DoseScheduleEntity>()
-        val safeAlarms = alarmEpochMinutes.ifEmpty {
-            listOf(normalizedMeds.first().nextAlarmEpochMinute)
-        }
+        val fallbackAlarm = normalizedMeds.first().scheduledOrNull?.nextAlarmAt ?: EpochMinute(0L)
+        val safeAlarms = alarmEpochMinutes.ifEmpty { listOf(fallbackAlarm) }
         for (rxId in prescriptionIds) {
-            val sample = normalizedMeds.first { it.effectivePrescriptionId == rxId }
-            val completedCount = (sample.totalDoses - sample.remainingDoses).coerceIn(0, safeAlarms.size)
+            val sampleSchedule = normalizedMeds.first { it.effectivePrescriptionId == rxId }.scheduledOrNull
+            val totalDoses = sampleSchedule?.totalDoses ?: 0
+            val remainingDoses = sampleSchedule?.remainingDoses ?: 0
+            val dailyCount = sampleSchedule?.dailyCount ?: 1
+            val completedCount = (totalDoses - remainingDoses).coerceIn(0, safeAlarms.size)
             safeAlarms.forEachIndexed { idx, epochMin ->
                 val isTaken = idx < completedCount
                 schedules += DoseScheduleEntity(
                     id = "$rxId-dose-${idx + 1}",
-                    prescriptionId = rxId,
+                    prescriptionId = rxId.value,
                     doseNumber = idx + 1,
                     totalDoses = safeAlarms.size,
-                    dailyCount = sample.dailyCount,
-                    mealRelation = mealRelation.ifBlank { sample.mealRelation },
-                    scheduledEpochMinute = epochMin,
+                    dailyCount = dailyCount,
+                    mealRelation = mealRelation.ifBlank {
+                        normalizedMeds.first { it.effectivePrescriptionId == rxId }.mealRelation
+                    },
+                    scheduledEpochMinute = epochMin.value,
                     status = if (isTaken) DoseScheduleStatus.TAKEN.name else DoseScheduleStatus.PENDING.name,
-                    takenAtEpochMinute = if (isTaken) epochMin else null,
+                    takenAtEpochMinute = if (isTaken) epochMin.value else null,
                 )
             }
         }
@@ -475,9 +482,9 @@ class RoomMedicationRepository(
         )
     }
 
-    override suspend fun loadOlderTimelinePage(beforeEpochMinute: Long, limit: Int): DoseTimelineWindow {
+    override suspend fun loadOlderTimelinePage(before: EpochMinute, limit: Int): DoseTimelineWindow {
         val safeLimit = limit.coerceIn(1, MAX_TIMELINE_PAGE_SIZE)
-        val probe = dao.queryDistinctSlotMinutesBefore(beforeEpochMinute, safeLimit + 1)
+        val probe = dao.queryDistinctSlotMinutesBefore(before.value, safeLimit + 1)
         if (probe.isEmpty()) {
             return DoseTimelineWindow(emptyList(), hasMoreOlder = false, hasMoreNewer = false)
         }
@@ -490,9 +497,9 @@ class RoomMedicationRepository(
         )
     }
 
-    override suspend fun loadNewerTimelinePage(afterEpochMinute: Long, limit: Int): DoseTimelineWindow {
+    override suspend fun loadNewerTimelinePage(after: EpochMinute, limit: Int): DoseTimelineWindow {
         val safeLimit = limit.coerceIn(1, MAX_TIMELINE_PAGE_SIZE)
-        val probe = dao.queryDistinctSlotMinutesAfter(afterEpochMinute, safeLimit + 1)
+        val probe = dao.queryDistinctSlotMinutesAfter(after.value, safeLimit + 1)
         if (probe.isEmpty()) {
             return DoseTimelineWindow(emptyList(), hasMoreOlder = false, hasMoreNewer = false)
         }
@@ -506,11 +513,11 @@ class RoomMedicationRepository(
     }
 
     override suspend fun takeTimelineSlot(
-        scheduledEpochMinute: Long,
-        takenAtEpochMinute: Long,
+        scheduledAt: EpochMinute,
+        takenAt: EpochMinute,
     ): TakeDoseOutcome = dao.takeTimelineSlotAtomic(
-        scheduledEpochMinute = scheduledEpochMinute,
-        takenAtEpochMinute = takenAtEpochMinute,
+        scheduledEpochMinute = scheduledAt.value,
+        takenAtEpochMinute = takenAt.value,
     )
 
     override suspend fun updateMedication(medication: ActiveMedication) {
@@ -531,14 +538,14 @@ class RoomMedicationRepository(
             .map { it.toDomain() }
         if (schedules.isEmpty()) return emptyList()
 
-        val rxIds = schedules.map { it.prescriptionId }.distinct()
+        val rxIds = schedules.map { it.prescriptionId.value }.distinct()
         val medsByRx = rxIds
             .chunked(SQLITE_IN_CHUNK_SIZE)
             .flatMap { chunk -> dao.getMedicationsForPrescriptions(chunk) }
             .map { it.toDomain() }
             .groupBy { it.effectivePrescriptionId }
 
-        val schedulesByMinute = schedules.groupBy { it.scheduledEpochMinute }
+        val schedulesByMinute = schedules.groupBy { it.scheduledAt.value }
         return slotMinutes.mapNotNull { minute ->
             val slotSchedules = schedulesByMinute[minute].orEmpty()
             if (slotSchedules.isEmpty()) return@mapNotNull null
@@ -555,7 +562,7 @@ class RoomMedicationRepository(
                 }
             }
             DoseTimelineSlot(
-                scheduledEpochMinute = minute,
+                scheduledAt = EpochMinute(minute),
                 schedules = slotSchedules,
                 drugs = drugs,
             )
@@ -569,28 +576,29 @@ class RoomMedicationRepository(
         val result = mutableListOf<DoseScheduleRecord>()
         for ((rxId, group) in grouped) {
             val sample = group.first()
-            val safeTotal = sample.totalDoses.coerceIn(1, MAX_SYNTHESIZED_DOSES)
-            val safeRemaining = sample.remainingDoses.coerceIn(0, safeTotal)
+            val scheduled = sample.scheduledOrNull ?: continue
+            val safeTotal = scheduled.totalDoses.coerceIn(1, MAX_SYNTHESIZED_DOSES)
+            val safeRemaining = scheduled.remainingDoses.coerceIn(0, safeTotal)
             val completedCount = safeTotal - safeRemaining
             val intervalMinutes = when {
-                sample.dailyCount >= 3 -> 360L
-                sample.dailyCount == 2 -> 630L
+                scheduled.dailyCount >= 3 -> 360L
+                scheduled.dailyCount == 2 -> 630L
                 else -> 1440L
             }
             for (i in 0 until safeTotal) {
                 val offsetFromPivot = (i - completedCount).toLong()
-                val slotMinute = sample.nextAlarmEpochMinute + offsetFromPivot * intervalMinutes
+                val slotMinute = scheduled.nextAlarmAt + offsetFromPivot * intervalMinutes
                 val isTaken = i < completedCount
                 result += DoseScheduleRecord(
-                    id = "$rxId-dose-${i + 1}",
+                    id = ScheduleId("$rxId-dose-${i + 1}"),
                     prescriptionId = rxId,
                     doseNumber = i + 1,
                     totalDoses = safeTotal,
-                    dailyCount = sample.dailyCount,
+                    dailyCount = scheduled.dailyCount,
                     mealRelation = sample.mealRelation,
-                    scheduledEpochMinute = slotMinute,
+                    scheduledAt = slotMinute,
                     status = if (isTaken) DoseScheduleStatus.TAKEN else DoseScheduleStatus.PENDING,
-                    takenAtEpochMinute = if (isTaken) slotMinute else null,
+                    takenAt = if (isTaken) slotMinute else null,
                 )
             }
         }
@@ -632,7 +640,9 @@ class LocalDemoBagScannerRepository(
 ) : BagScannerRepository {
     override suspend fun scanLatestCapturedBag(): ScannedPrescription {
         val all = catalog.getAllDrugs()
-        val picked = all.filter { it.itemSeq == "202100004" || it.itemSeq == "202100005" }
+        val picked = all.filter {
+            it.itemSeq == ItemSeq("202100004") || it.itemSeq == ItemSeq("202100005")
+        }
         return ScannedPrescription(
             drugs = picked,
             dailyCount = 3,
@@ -683,9 +693,9 @@ class EdgeBagScannerRepository(
 
         val pairs = parsed.contraindicationPairs
             .mapNotNull { dto ->
-                val a = dto.codeA.trim()
-                val b = dto.codeB.trim()
-                if (a.isNotEmpty() && b.isNotEmpty()) a to b else null
+                val a = dto.codeA.value.trim()
+                val b = dto.codeB.value.trim()
+                if (a.isNotEmpty() && b.isNotEmpty()) IngredientCode(a) to IngredientCode(b) else null
             }
             .toSet()
         if (pairs.isNotEmpty()) {
@@ -736,6 +746,6 @@ class EdgeBagScannerRepository(
 }
 
 class NoOpAlarmScheduler : AlarmScheduler {
-    override suspend fun schedulePlan(prescriptionId: String, plan: DoseAlarmPlan) = Unit
-    override suspend fun rescheduleNextAlarm(prescriptionId: String, newEpochMinute: Long) = Unit
+    override suspend fun schedulePlan(prescriptionId: PrescriptionId, plan: DoseAlarmPlan) = Unit
+    override suspend fun rescheduleNextAlarm(prescriptionId: PrescriptionId, newAlarmAt: EpochMinute) = Unit
 }

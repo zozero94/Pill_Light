@@ -32,6 +32,7 @@ kotlin {
 
     sourceSets {
         commonMain.dependencies {
+            api(project(":core:model"))
             api(libs.kotlin.coroutines.core)
             api(libs.androidx.lifecycle.viewmodel.kmp)
         }

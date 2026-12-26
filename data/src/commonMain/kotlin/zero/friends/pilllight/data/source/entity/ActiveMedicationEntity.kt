@@ -4,7 +4,15 @@ import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
 import zero.friends.pilllight.core.model.ActiveMedication
+import zero.friends.pilllight.core.model.CardGroupId
+import zero.friends.pilllight.core.model.DosageSchedule
 import zero.friends.pilllight.core.model.DrugSummary
+import zero.friends.pilllight.core.model.EpochMinute
+import zero.friends.pilllight.core.model.FolderId
+import zero.friends.pilllight.core.model.IngredientCode
+import zero.friends.pilllight.core.model.ItemSeq
+import zero.friends.pilllight.core.model.MedicationId
+import zero.friends.pilllight.core.model.PrescriptionId
 
 @Entity(
     tableName = "active_medication",
@@ -46,11 +54,11 @@ data class ActiveMedicationEntity(
     val completedAtEpochMinute: Long? = null,
 ) {
     fun toDomain(): ActiveMedication = ActiveMedication(
-        id = id,
+        id = MedicationId(id),
         drug = DrugSummary(
-            itemSeq = itemSeq,
+            itemSeq = ItemSeq(itemSeq),
             name = name,
-            ingredientCode = ingredientCode,
+            ingredientCode = IngredientCode(ingredientCode),
             ingredientName = ingredientName,
             efficacyGroup = efficacyGroup,
             oneLineEfficacy = oneLineEfficacy,
@@ -60,50 +68,58 @@ data class ActiveMedicationEntity(
             catalogRevision = catalogRevision,
             drugClass = drugClass,
         ),
-        remainingDoses = remainingDoses,
-        totalDoses = totalDoses,
-        dailyCount = dailyCount,
-        nextAlarmEpochMinute = nextAlarmEpochMinute,
-        syncedAtEpochMinute = syncedAtEpochMinute,
-        prescriptionId = prescriptionId,
+        schedule = if (alarmEnabled) {
+            DosageSchedule.Scheduled(
+                dailyCount = dailyCount,
+                remainingDoses = remainingDoses,
+                totalDoses = totalDoses,
+                nextAlarmAt = EpochMinute(nextAlarmEpochMinute),
+            )
+        } else {
+            DosageSchedule.AsNeeded
+        },
+        syncedAt = EpochMinute(syncedAtEpochMinute),
+        prescriptionId = PrescriptionId(prescriptionId),
         mealRelation = mealRelation,
         bagTitle = bagTitle,
-        cardGroupId = cardGroupId,
-        folderId = folderId,
-        originalFolderId = originalFolderId,
+        cardGroupId = CardGroupId(cardGroupId),
+        folderId = folderId?.let(::FolderId),
+        originalFolderId = originalFolderId?.let(::FolderId),
         sortOrder = sortOrder,
-        alarmEnabled = alarmEnabled,
-        lastTakenAtEpochMinute = lastTakenAtEpochMinute,
-        completedAtEpochMinute = completedAtEpochMinute,
+        lastTakenAt = lastTakenAtEpochMinute?.let(::EpochMinute),
+        completedAt = completedAtEpochMinute?.let(::EpochMinute),
     )
 }
 
-fun ActiveMedication.toEntity(): ActiveMedicationEntity = ActiveMedicationEntity(
-    id = id,
-    itemSeq = drug.itemSeq,
-    name = drug.name,
-    ingredientCode = drug.ingredientCode,
-    ingredientName = drug.ingredientName,
-    efficacyGroup = drug.efficacyGroup,
-    oneLineEfficacy = drug.oneLineEfficacy,
-    cautionTag = drug.cautionTag,
-    isExtendedRelease = drug.isExtendedRelease,
-    pillImageUrl = drug.pillImageUrl,
-    catalogRevision = drug.catalogRevision,
-    drugClass = drug.drugClass,
-    remainingDoses = remainingDoses,
-    totalDoses = totalDoses,
-    dailyCount = dailyCount,
-    nextAlarmEpochMinute = nextAlarmEpochMinute,
-    syncedAtEpochMinute = syncedAtEpochMinute,
-    prescriptionId = effectivePrescriptionId,
-    mealRelation = mealRelation,
-    bagTitle = bagTitle,
-    cardGroupId = cardGroupId,
-    folderId = folderId,
-    originalFolderId = originalFolderId,
-    sortOrder = sortOrder,
-    alarmEnabled = alarmEnabled,
-    lastTakenAtEpochMinute = lastTakenAtEpochMinute,
-    completedAtEpochMinute = completedAtEpochMinute,
-)
+fun ActiveMedication.toEntity(): ActiveMedicationEntity {
+    val scheduled = scheduledOrNull
+    return ActiveMedicationEntity(
+        id = id.value,
+        itemSeq = drug.itemSeq.value,
+        name = drug.name,
+        ingredientCode = drug.ingredientCode.value,
+        ingredientName = drug.ingredientName,
+        efficacyGroup = drug.efficacyGroup,
+        oneLineEfficacy = drug.oneLineEfficacy,
+        cautionTag = drug.cautionTag,
+        isExtendedRelease = drug.isExtendedRelease,
+        pillImageUrl = drug.pillImageUrl,
+        catalogRevision = drug.catalogRevision,
+        drugClass = drug.drugClass,
+        remainingDoses = scheduled?.remainingDoses ?: 0,
+        totalDoses = scheduled?.totalDoses ?: 0,
+        dailyCount = scheduled?.dailyCount ?: 0,
+        nextAlarmEpochMinute = scheduled?.nextAlarmAt?.value ?: Long.MAX_VALUE,
+        syncedAtEpochMinute = syncedAt.value,
+        prescriptionId = effectivePrescriptionId.value,
+        mealRelation = mealRelation,
+        bagTitle = bagTitle,
+        cardGroupId = cardGroupId.value,
+        folderId = folderId?.value,
+        originalFolderId = originalFolderId?.value,
+        sortOrder = sortOrder,
+        alarmEnabled = scheduled != null,
+        lastTakenAtEpochMinute = lastTakenAt?.value,
+        completedAtEpochMinute = completedAt?.value,
+    )
+}

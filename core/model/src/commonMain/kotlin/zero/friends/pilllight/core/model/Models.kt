@@ -1,12 +1,120 @@
 package zero.friends.pilllight.core.model
 
+import kotlin.jvm.JvmInline
 import kotlinx.serialization.Serializable
 
 @Serializable
+@JvmInline
+value class ItemSeq(val value: String) {
+    fun isBlank(): Boolean = value.isBlank()
+    fun isNotBlank(): Boolean = value.isNotBlank()
+    override fun toString(): String = value
+}
+
+@Serializable
+@JvmInline
+value class IngredientCode(val value: String) {
+    fun isBlank(): Boolean = value.isBlank()
+    fun isNotBlank(): Boolean = value.isNotBlank()
+    override fun toString(): String = value
+}
+
+@Serializable
+@JvmInline
+value class MedicationId(val value: String) {
+    fun isBlank(): Boolean = value.isBlank()
+    fun isNotBlank(): Boolean = value.isNotBlank()
+    override fun toString(): String = value
+}
+
+@Serializable
+@JvmInline
+value class PrescriptionId(val value: String) {
+    fun isBlank(): Boolean = value.isBlank()
+    fun isNotBlank(): Boolean = value.isNotBlank()
+    override fun toString(): String = value
+}
+
+@Serializable
+@JvmInline
+value class CardGroupId(val value: String) {
+    fun isBlank(): Boolean = value.isBlank()
+    fun isNotBlank(): Boolean = value.isNotBlank()
+    override fun toString(): String = value
+}
+
+@Serializable
+@JvmInline
+value class FolderId(val value: String) {
+    fun isBlank(): Boolean = value.isBlank()
+    fun isNotBlank(): Boolean = value.isNotBlank()
+    override fun toString(): String = value
+}
+
+@Serializable
+@JvmInline
+value class ScheduleId(val value: String) {
+    fun isBlank(): Boolean = value.isBlank()
+    fun isNotBlank(): Boolean = value.isNotBlank()
+    override fun toString(): String = value
+}
+
+@Serializable
+@JvmInline
+value class EpochMinute(val value: Long) : Comparable<EpochMinute> {
+    override fun compareTo(other: EpochMinute): Int = value.compareTo(other.value)
+    operator fun plus(minutes: Long): EpochMinute = EpochMinute(value + minutes)
+    operator fun plus(offset: UtcOffsetMinutes): EpochMinute = EpochMinute(value + offset.value)
+    operator fun minus(minutes: Long): EpochMinute = EpochMinute(value - minutes)
+    operator fun minus(other: EpochMinute): Long = value - other.value
+    override fun toString(): String = value.toString()
+}
+
+@Serializable
+@JvmInline
+value class UtcOffsetMinutes(val value: Long) {
+    override fun toString(): String = value.toString()
+}
+
+sealed interface DrugOrigin {
+    data object MfdsVerified : DrugOrigin
+    data object HealthFunctionalFood : DrugOrigin
+    data object UnverifiedOcr : DrugOrigin
+
+    companion object {
+        private const val OCR_FALLBACK_PREFIX = "ocr_"
+        private const val HTFS_PREFIX = "HTFS_"
+
+        fun fromItemSeq(itemSeq: ItemSeq): DrugOrigin {
+            val raw = itemSeq.value
+            return when {
+                raw.isBlank() || raw.startsWith(OCR_FALLBACK_PREFIX) -> UnverifiedOcr
+                raw.startsWith(HTFS_PREFIX) -> HealthFunctionalFood
+                else -> MfdsVerified
+            }
+        }
+    }
+}
+
+@Serializable
+sealed interface DosageSchedule {
+    @Serializable
+    data class Scheduled(
+        val dailyCount: Int,
+        val remainingDoses: Int,
+        val totalDoses: Int,
+        val nextAlarmAt: EpochMinute,
+    ) : DosageSchedule
+
+    @Serializable
+    data object AsNeeded : DosageSchedule
+}
+
+@Serializable
 data class DrugSummary(
-    val itemSeq: String,
+    val itemSeq: ItemSeq,
     val name: String,
-    val ingredientCode: String = "",
+    val ingredientCode: IngredientCode = IngredientCode(""),
     val ingredientName: String = "",
     val efficacyGroup: String = "",
     val oneLineEfficacy: String = "",
@@ -16,8 +124,17 @@ data class DrugSummary(
     val catalogRevision: String? = null,
     val drugClass: String = "",
 ) {
+    val origin: DrugOrigin
+        get() = DrugOrigin.fromItemSeq(itemSeq)
+
     val isMfdsVerified: Boolean
-        get() = itemSeq.isNotBlank() && !itemSeq.startsWith("ocr_")
+        get() = origin != DrugOrigin.UnverifiedOcr
+
+    val isHealthFunctionalFood: Boolean
+        get() = origin == DrugOrigin.HealthFunctionalFood
+
+    val isSupplementCategory: Boolean
+        get() = isHealthFunctionalFood || efficacyGroup == "영양제"
 
     val isNonPillDosageForm: Boolean
         get() {
@@ -64,9 +181,9 @@ data class DurAlert(
     val newDrugName: String,
     val conflictingDrugName: String,
     val reason: String,
-    val newDrugItemSeq: String = "",
+    val newDrugItemSeq: ItemSeq = ItemSeq(""),
     val newDrugIngredientName: String = "",
-    val conflictingDrugItemSeq: String = "",
+    val conflictingDrugItemSeq: ItemSeq = ItemSeq(""),
     val conflictingDrugIngredientName: String = "",
     val isIntraPrescription: Boolean = false,
 )
@@ -105,45 +222,50 @@ data class DoseAlarmPlan(
     val firstSlot: FirstDoseSlot,
     val totalDoses: Int,
     val dailyCount: Int,
-    val alarmEpochMinutes: List<Long>,
+    val alarmEpochMinutes: List<EpochMinute>,
     val firstDoseLabel: String,
     val completionLabel: String,
 )
 
 @Serializable
 data class BagFolder(
-    val id: String,
+    val id: FolderId,
     val name: String,
     val sortOrder: Int = 0,
-    val createdAtEpochMinute: Long = 0L,
+    val createdAt: EpochMinute = EpochMinute(0L),
 )
 
 @Serializable
 data class ActiveMedication(
-    val id: String,
+    val id: MedicationId,
     val drug: DrugSummary,
-    val remainingDoses: Int,
-    val totalDoses: Int,
-    val dailyCount: Int,
-    val nextAlarmEpochMinute: Long,
-    val syncedAtEpochMinute: Long = 0L,
-    val prescriptionId: String = "",
+    val schedule: DosageSchedule,
+    val syncedAt: EpochMinute = EpochMinute(0L),
+    val prescriptionId: PrescriptionId = PrescriptionId(""),
     val mealRelation: String = "식후 30분",
     val bagTitle: String = "",
-    val cardGroupId: String = "",
-    val folderId: String? = null,
-    val originalFolderId: String? = null,
+    val cardGroupId: CardGroupId = CardGroupId(""),
+    val folderId: FolderId? = null,
+    val originalFolderId: FolderId? = null,
     val sortOrder: Int = 0,
-    val alarmEnabled: Boolean = true,
-    val lastTakenAtEpochMinute: Long? = null,
-    val completedAtEpochMinute: Long? = null,
+    val lastTakenAt: EpochMinute? = null,
+    val completedAt: EpochMinute? = null,
 ) {
-    val effectivePrescriptionId: String
-        get() = prescriptionId.ifBlank { id }
-    val effectiveCardGroupId: String
-        get() = cardGroupId.ifBlank { effectivePrescriptionId }
+    val effectivePrescriptionId: PrescriptionId
+        get() = if (prescriptionId.isNotBlank()) prescriptionId else PrescriptionId(id.value)
+
+    val effectiveCardGroupId: CardGroupId
+        get() = if (cardGroupId.isNotBlank()) cardGroupId else CardGroupId(effectivePrescriptionId.value)
+
+    val scheduledOrNull: DosageSchedule.Scheduled?
+        get() = schedule as? DosageSchedule.Scheduled
+
+    val isScheduled: Boolean
+        get() = schedule is DosageSchedule.Scheduled
+
     val isCompleted: Boolean
-        get() = completedAtEpochMinute != null || (alarmEnabled && totalDoses > 0 && remainingDoses <= 0)
+        get() = completedAt != null ||
+            (schedule is DosageSchedule.Scheduled && schedule.totalDoses > 0 && schedule.remainingDoses <= 0)
 }
 
 @Serializable
@@ -154,27 +276,27 @@ enum class DoseScheduleStatus {
 
 @Serializable
 data class DoseScheduleRecord(
-    val id: String,
-    val prescriptionId: String,
+    val id: ScheduleId,
+    val prescriptionId: PrescriptionId,
     val doseNumber: Int,
     val totalDoses: Int,
     val dailyCount: Int,
     val mealRelation: String = "식후 30분",
-    val scheduledEpochMinute: Long,
+    val scheduledAt: EpochMinute,
     val status: DoseScheduleStatus = DoseScheduleStatus.PENDING,
-    val takenAtEpochMinute: Long? = null,
+    val takenAt: EpochMinute? = null,
 )
 
 @Serializable
 data class DoseTimelineSlot(
-    val scheduledEpochMinute: Long,
+    val scheduledAt: EpochMinute,
     val schedules: List<DoseScheduleRecord>,
     val drugs: List<DrugSummary>,
 ) {
     val isAllTaken: Boolean
         get() = schedules.isNotEmpty() && schedules.all { it.status == DoseScheduleStatus.TAKEN }
-    val latestTakenAtEpochMinute: Long?
-        get() = schedules.mapNotNull { it.takenAtEpochMinute }.maxOrNull()
+    val latestTakenAt: EpochMinute?
+        get() = schedules.mapNotNull { it.takenAt }.maxOrNull()
 }
 
 data class DoseTimelineWindow(
@@ -184,7 +306,7 @@ data class DoseTimelineWindow(
 )
 
 data class TakeDoseOutcome(
-    val shiftedAlarms: Map<String, Long> = emptyMap(),
+    val shiftedAlarms: Map<PrescriptionId, EpochMinute> = emptyMap(),
     val takenScheduleCount: Int = 0,
 ) {
     val shiftedAlarm: Boolean

@@ -1,6 +1,8 @@
 package zero.friends.pilllight.data.remote
 
 import kotlinx.coroutines.test.runTest
+import zero.friends.pilllight.core.model.IngredientCode
+import zero.friends.pilllight.core.model.ItemSeq
 import zero.friends.pilllight.data.EdgeBagScannerRepository
 import zero.friends.pilllight.data.HybridDrugCatalogRepository
 import zero.friends.pilllight.data.LocalDemoBagScannerRepository
@@ -90,13 +92,15 @@ class EdgeBagScannerRepositoryTest {
 
         assertEquals(1, transport.postCalls)
         assertEquals(1, scanned.drugs.size)
+        assertEquals(ItemSeq("202000123"), scanned.drugs.first().itemSeq)
+        assertEquals(IngredientCode("M040001"), scanned.drugs.first().ingredientCode)
         assertEquals("이부프로펜정 400mg", scanned.drugs.first().name)
         assertEquals("https://nedrug.mfds.go.kr/pill.jpg", scanned.drugs.first().pillImageUrl)
         assertEquals(1, scanned.diagnostics?.pillImageCount)
         assertEquals(0, scanned.diagnostics?.nonPillFormCount)
         assertEquals(0, scanned.diagnostics?.mfdsTimeoutCount)
         assertEquals(5, scanned.totalDays)
-        assertTrue(("M040001" to "M099999") in catalog.getContraindicationPairs())
+        assertTrue((IngredientCode("M040001") to IngredientCode("M099999")) in catalog.getContraindicationPairs())
 
         // Second call without new staged bytes throws missing_image instead of silently overwriting with demo data
         val missingEx = assertFailsWith<BagScanException> { repo.scanLatestCapturedBag() }

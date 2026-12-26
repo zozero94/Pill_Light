@@ -18,6 +18,8 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import zero.friends.pilllight.core.model.BagScanError
 import zero.friends.pilllight.core.model.DrugSummary
+import zero.friends.pilllight.core.model.IngredientCode
+import zero.friends.pilllight.core.model.ItemSeq
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 
@@ -100,8 +102,8 @@ private data class BagParseRequestPayload(
 
 @Serializable
 data class EdgeContraindicationDto(
-    val codeA: String,
-    val codeB: String,
+    val codeA: IngredientCode,
+    val codeB: IngredientCode,
     val reason: String = "",
 )
 
@@ -138,7 +140,7 @@ private data class EdgeDrugSearchResponse(
 
 @Serializable
 private data class EdgeDrugEnrichRequest(
-    val itemSeq: String,
+    val itemSeq: ItemSeq,
     val name: String,
 )
 
@@ -251,11 +253,11 @@ class PillLightEdgeApi(
         }.getOrDefault(emptyList())
     }
 
-    suspend fun enrichDrug(itemSeq: String, name: String): EdgeDrugEnrichResponse? {
+    suspend fun enrichDrug(itemSeq: ItemSeq, name: String): EdgeDrugEnrichResponse? {
         val trimmedName = name.trim()
         if (trimmedName.length < 2) return null
         val body = json.encodeToString(
-            EdgeDrugEnrichRequest(itemSeq = itemSeq.trim(), name = trimmedName),
+            EdgeDrugEnrichRequest(itemSeq = ItemSeq(itemSeq.value.trim()), name = trimmedName),
         )
         val response = try {
             transport.postJson(

@@ -4,6 +4,8 @@ import kotlinx.coroutines.test.runTest
 import zero.friends.pilllight.core.model.DrugSummary
 import zero.friends.pilllight.core.model.DurAlertType
 import zero.friends.pilllight.core.model.DurSignal
+import zero.friends.pilllight.core.model.IngredientCode
+import zero.friends.pilllight.core.model.ItemSeq
 import zero.friends.pilllight.domain.repository.DrugCatalogRepository
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -13,17 +15,19 @@ class EvaluateDurSignalUseCaseTest {
 
     private val catalog = object : DrugCatalogRepository {
         override suspend fun getAllDrugs() = emptyList<DrugSummary>()
-        override suspend fun getContraindicationPairs() = setOf("INGR_IBUP" to "INGR_ASPI")
+        override suspend fun getContraindicationPairs() = setOf(
+            IngredientCode("INGR_IBUP") to IngredientCode("INGR_ASPI"),
+        )
     }
     private val useCase = EvaluateDurSignalUseCase(catalog)
 
-    private val loxoprofen = DrugSummary("1", "록소프로펜나트륨정 60mg", "INGR_LOXO", "록소프로펜", "소염진통", "소염 완화")
-    private val rebamipide = DrugSummary("2", "레바미피드정 100mg", "INGR_REBA", "레바미피드", "위장보호", "위 보호")
-    private val tylenol = DrugSummary("3", "타이레놀정 500mg", "INGR_ACET", "아세트아미노펜", "해열진통", "해열")
-    private val codewon = DrugSummary("4", "코대원정", "INGR_ACET", "아세트아미노펜", "감기", "기침·발열")
-    private val ibuprofen = DrugSummary("5", "이부프로펜정 400mg", "INGR_IBUP", "이부프로펜", "소염진통", "진통")
-    private val aspirin = DrugSummary("6", "아스피린프로텍트정 100mg", "INGR_ASPI", "아스피린", "항혈전", "혈전 예방")
-    private val omega3 = DrugSummary("7", "오메가3", "INGR_OMEGA3", "오메가3", "영양제", "혈행 개선")
+    private val loxoprofen = DrugSummary(ItemSeq("1"), "록소프로펜나트륨정 60mg", IngredientCode("INGR_LOXO"), "록소프로펜", "소염진통", "소염 완화")
+    private val rebamipide = DrugSummary(ItemSeq("2"), "레바미피드정 100mg", IngredientCode("INGR_REBA"), "레바미피드", "위장보호", "위 보호")
+    private val tylenol = DrugSummary(ItemSeq("3"), "타이레놀정 500mg", IngredientCode("INGR_ACET"), "아세트아미노펜", "해열진통", "해열")
+    private val codewon = DrugSummary(ItemSeq("4"), "코대원정", IngredientCode("INGR_ACET"), "아세트아미노펜", "감기", "기침·발열")
+    private val ibuprofen = DrugSummary(ItemSeq("5"), "이부프로펜정 400mg", IngredientCode("INGR_IBUP"), "이부프로펜", "소염진통", "진통")
+    private val aspirin = DrugSummary(ItemSeq("6"), "아스피린프로텍트정 100mg", IngredientCode("INGR_ASPI"), "아스피린", "항혈전", "혈전 예방")
+    private val omega3 = DrugSummary(ItemSeq("7"), "오메가3", IngredientCode("INGR_OMEGA3"), "오메가3", "영양제", "혈행 개선")
 
     @Test
     fun returnsSafeWhenNoOverlapExists() = runTest {
@@ -57,20 +61,20 @@ class EvaluateDurSignalUseCaseTest {
         assertEquals(2, result.alerts.size)
         assertEquals(DurSignal.DANGER, result.alerts[0].severity)
         assertEquals(DurAlertType.CONTRAINDICATION, result.alerts[0].type)
-        assertEquals("5", result.alerts[0].newDrugItemSeq)
+        assertEquals(ItemSeq("5"), result.alerts[0].newDrugItemSeq)
         assertEquals("이부프로펜", result.alerts[0].newDrugIngredientName)
         assertEquals("아스피린", result.alerts[0].conflictingDrugIngredientName)
         assertEquals(false, result.alerts[0].isIntraPrescription)
         assertEquals(DurSignal.WARN, result.alerts[1].severity)
-        assertEquals("4", result.alerts[1].newDrugItemSeq)
+        assertEquals(ItemSeq("4"), result.alerts[1].newDrugItemSeq)
         assertEquals("아세트아미노펜", result.alerts[1].newDrugIngredientName)
     }
 
     @Test
     fun distinctSubclassesLikeExpectorantAndAntihistamineAreSafeWhileSameSubclassWarns() = runTest {
-        val erdosteine = DrugSummary("10", "엘도신캡슐(에르도스테인)", "INGR_ERDO", "에르도스테인", "", "진해거담제")
-        val levocetirizine = DrugSummary("11", "레보코나진정(레보세티리진염산염)", "INGR_LEVO", "레보세티리진염산염", "항히스타민제", "항히스타민제")
-        val chlorpheniramine = DrugSummary("12", "페니라민정(클로르페니라민말레산염)", "INGR_CHLO", "클로르페니라민말레산염", "항히스타민제", "항히스타민제")
+        val erdosteine = DrugSummary(ItemSeq("10"), "엘도신캡슐(에르도스테인)", IngredientCode("INGR_ERDO"), "에르도스테인", "", "진해거담제")
+        val levocetirizine = DrugSummary(ItemSeq("11"), "레보코나진정(레보세티리진염산염)", IngredientCode("INGR_LEVO"), "레보세티리진염산염", "항히스타민제", "항히스타민제")
+        val chlorpheniramine = DrugSummary(ItemSeq("12"), "페니라민정(클로르페니라민말레산염)", IngredientCode("INGR_CHLO"), "클로르페니라민말레산염", "항히스타민제", "항히스타민제")
 
         val expectorantResult = useCase(
             newDrugs = listOf(erdosteine),
@@ -90,14 +94,14 @@ class EvaluateDurSignalUseCaseTest {
 
     @Test
     fun mucolyticsWithAntitussiveAreSafeUnlessCombinationSharesSameIngredient() = runTest {
-        val copu = DrugSummary("20", "코푸정", "MFDS_20", "덱스트로메토르판브롬화수소산염수화물", "진해거담제", "진해거담제")
-        val muteran = DrugSummary("21", "뮤테란캡슐200밀리그램(아세틸시스테인)", "MFDS_21", "아세틸시스테인", "진해거담제", "진해거담제")
-        val eldoshine = DrugSummary("22", "엘도신캡슐(에르도스테인)", "MFDS_22", "에르도스테인", "진해거담제", "진해거담제")
+        val copu = DrugSummary(ItemSeq("20"), "코푸정", IngredientCode("MFDS_20"), "덱스트로메토르판브롬화수소산염수화물", "진해거담제", "진해거담제")
+        val muteran = DrugSummary(ItemSeq("21"), "뮤테란캡슐200밀리그램(아세틸시스테인)", IngredientCode("MFDS_21"), "아세틸시스테인", "진해거담제", "진해거담제")
+        val eldoshine = DrugSummary(ItemSeq("22"), "엘도신캡슐(에르도스테인)", IngredientCode("MFDS_22"), "에르도스테인", "진해거담제", "진해거담제")
         val comboWithAcetylcysteine = DrugSummary(
-            "23",
+            ItemSeq("23"),
             "복합기침가래정",
-            "MFDS_23",
-            "덱스트로메토르판·아세틸시스테인",
+            IngredientCode("MFDS_23"),
+            "덱스트로메토르판·아세트아미노펜".replace("아세트아미노펜", "아세틸시스테인"),
             "진해거담제",
             "진해거담제",
         )
@@ -121,8 +125,8 @@ class EvaluateDurSignalUseCaseTest {
         assertEquals(DurAlertType.EFFICACY_DUPLICATE, mucolyticPair.alerts.single().type)
 
         // Salt-suffixed ingredient matches base ingredient
-        val ambroxol = DrugSummary("24", "뮤코펙트정", "MFDS_24", "암브록솔염산염", "진해거담제", "진해거담제")
-        val ambroxolBase = DrugSummary("25", "암브록솔정", "MFDS_25", "암브록솔", "진해거담제", "진해거담제")
+        val ambroxol = DrugSummary(ItemSeq("24"), "뮤코펙트정", IngredientCode("MFDS_24"), "암브록솔염산염", "진해거담제", "진해거담제")
+        val ambroxolBase = DrugSummary(ItemSeq("25"), "암브록솔정", IngredientCode("MFDS_25"), "암브록솔", "진해거담제", "진해거담제")
         val saltOverlap = useCase(newDrugs = listOf(ambroxol), existingDrugs = listOf(ambroxolBase))
         assertEquals(DurSignal.WARN, saltOverlap.overallSignal)
         assertEquals(DurAlertType.INGREDIENT_DUPLICATE, saltOverlap.alerts.single().type)
@@ -130,8 +134,8 @@ class EvaluateDurSignalUseCaseTest {
 
     @Test
     fun healthFunctionalFoodsWithSameManufacturerDoNotTriggerIngredientDuplicate() = runTest {
-        val lactofit = DrugSummary("HTFS_1001", "종근당건강 락토핏", "HTFS_1001", "(주)종근당건강", "영양제", "장 건강")
-        val omega3 = DrugSummary("HTFS_1002", "종근당건강 오메가3", "HTFS_1002", "(주)종근당건강", "영양제", "혈행 개선")
+        val lactofit = DrugSummary(ItemSeq("HTFS_1001"), "종근당건강 락토핏", IngredientCode("HTFS_1001"), "(주)종근당건강", "영양제", "장 건강")
+        val omega3 = DrugSummary(ItemSeq("HTFS_1002"), "종근당건강 오메가3", IngredientCode("HTFS_1002"), "(주)종근당건강", "영양제", "혈행 개선")
         val result = useCase(newDrugs = listOf(lactofit), existingDrugs = listOf(omega3))
         assertEquals(DurSignal.SAFE, result.overallSignal)
         assertTrue(result.alerts.isEmpty())

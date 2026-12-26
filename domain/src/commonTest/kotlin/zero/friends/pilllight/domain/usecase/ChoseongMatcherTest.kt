@@ -2,6 +2,8 @@ package zero.friends.pilllight.domain.usecase
 
 import kotlinx.coroutines.test.runTest
 import zero.friends.pilllight.core.model.DrugSummary
+import zero.friends.pilllight.core.model.IngredientCode
+import zero.friends.pilllight.core.model.ItemSeq
 import zero.friends.pilllight.domain.repository.DrugCatalogRepository
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -28,12 +30,12 @@ class ChoseongMatcherTest {
     fun ranksPrefixMatchesAheadOfSubstringMatches() = runTest {
         val repo = object : DrugCatalogRepository {
             override suspend fun getAllDrugs() = listOf(
-                DrugSummary("1", "어린이타이레놀현탁액", "A", "아세트아미노펜", "해열진통", "어린이 해열"),
-                DrugSummary("2", "타이레놀정 500mg", "A", "아세트아미노펜", "해열진통", "두통 완화"),
-                DrugSummary("3", "아목시실린캡슐", "B", "아목시실린", "항생제", "염증 완화"),
+                DrugSummary(ItemSeq("1"), "어린이타이레놀현탁액", IngredientCode("A"), "아세트아미노펜", "해열진통", "어린이 해열"),
+                DrugSummary(ItemSeq("2"), "타이레놀정 500mg", IngredientCode("A"), "아세트아미노펜", "해열진통", "두통 완화"),
+                DrugSummary(ItemSeq("3"), "아목시실린캡슐", IngredientCode("B"), "아목시실린", "항생제", "염증 완화"),
             )
 
-            override suspend fun getContraindicationPairs() = emptySet<Pair<String, String>>()
+            override suspend fun getContraindicationPairs() = emptySet<Pair<IngredientCode, IngredientCode>>()
         }
         val useCase = SearchDrugsByChoseongUseCase(repo)
 

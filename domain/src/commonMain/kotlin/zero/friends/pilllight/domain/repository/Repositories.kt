@@ -4,18 +4,25 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import zero.friends.pilllight.core.model.ActiveMedication
 import zero.friends.pilllight.core.model.BagFolder
+import zero.friends.pilllight.core.model.CardGroupId
+import zero.friends.pilllight.core.model.DosageSchedule
 import zero.friends.pilllight.core.model.DoseAlarmPlan
 import zero.friends.pilllight.core.model.DoseTimelineWindow
 import zero.friends.pilllight.core.model.DrugSummary
+import zero.friends.pilllight.core.model.EpochMinute
+import zero.friends.pilllight.core.model.FolderId
+import zero.friends.pilllight.core.model.IngredientCode
+import zero.friends.pilllight.core.model.PrescriptionId
 import zero.friends.pilllight.core.model.ScannedPrescription
 import zero.friends.pilllight.core.model.TakeDoseOutcome
+import zero.friends.pilllight.core.model.UtcOffsetMinutes
 
 interface DrugCatalogRepository {
     suspend fun getAllDrugs(): List<DrugSummary>
-    suspend fun getContraindicationPairs(): Set<Pair<String, String>>
+    suspend fun getContraindicationPairs(): Set<Pair<IngredientCode, IngredientCode>>
     suspend fun searchRemoteDrugs(query: String): List<DrugSummary> = emptyList()
     suspend fun enrichDrugForRegistration(drug: DrugSummary): DrugSummary = drug
-    fun recordContraindicationPairs(pairs: Set<Pair<String, String>>) = Unit
+    fun recordContraindicationPairs(pairs: Set<Pair<IngredientCode, IngredientCode>>) = Unit
 }
 
 interface MedicationRepository {
@@ -28,43 +35,43 @@ interface MedicationRepository {
     suspend fun addMedications(medications: List<ActiveMedication>)
     suspend fun registerPrescriptionSchedule(
         medications: List<ActiveMedication>,
-        alarmEpochMinutes: List<Long>,
+        alarmEpochMinutes: List<EpochMinute>,
         mealRelation: String = "식후 30분",
     ) {
         addMedications(medications)
     }
 
     suspend fun registerPrnMedication(medication: ActiveMedication) {
-        addMedications(listOf(medication.copy(alarmEnabled = false, remainingDoses = 0, totalDoses = 0, dailyCount = 0)))
+        addMedications(listOf(medication.copy(schedule = DosageSchedule.AsNeeded, completedAt = null)))
     }
 
-    suspend fun recordPrnDoseTaken(prescriptionId: String, takenAtEpochMinute: Long) = Unit
+    suspend fun recordPrnDoseTaken(prescriptionId: PrescriptionId, takenAt: EpochMinute) = Unit
 
     suspend fun createFolder(
         name: String,
-        assignCardGroupIds: List<String>,
-        nowEpochMinute: Long,
-    ): BagFolder = BagFolder(id = "folder-$nowEpochMinute", name = name.trim().take(8), createdAtEpochMinute = nowEpochMinute)
+        assignCardGroupIds: List<CardGroupId>,
+        now: EpochMinute,
+    ): BagFolder = BagFolder(id = FolderId("folder-$now"), name = name.trim().take(8), createdAt = now)
 
-    suspend fun renameFolder(folderId: String, newName: String) = Unit
-    suspend fun deleteFolder(folderId: String) = Unit
-    suspend fun assignCardGroupFolder(cardGroupId: String, folderId: String?) = Unit
+    suspend fun renameFolder(folderId: FolderId, newName: String) = Unit
+    suspend fun deleteFolder(folderId: FolderId) = Unit
+    suspend fun assignCardGroupFolder(cardGroupId: CardGroupId, folderId: FolderId?) = Unit
     suspend fun mergeCardGroups(
-        sourceGroupId: String,
-        targetGroupId: String,
-        localUtcOffsetMinutes: Long = 0L,
+        sourceGroupId: CardGroupId,
+        targetGroupId: CardGroupId,
+        localUtcOffset: UtcOffsetMinutes = UtcOffsetMinutes(0L),
     ) = Unit
-    suspend fun unmergeCardGroup(cardGroupId: String) = Unit
-    suspend fun reorderCardGroups(orderedCardGroupIds: List<String>) = Unit
-    suspend fun completeCardGroup(cardGroupId: String, completedAtEpochMinute: Long) = Unit
-    suspend fun getUpcomingPendingAlarmMinutes(fromEpochMinute: Long, limit: Int = 30): List<Long> = emptyList()
+    suspend fun unmergeCardGroup(cardGroupId: CardGroupId) = Unit
+    suspend fun reorderCardGroups(orderedCardGroupIds: List<CardGroupId>) = Unit
+    suspend fun completeCardGroup(cardGroupId: CardGroupId, completedAt: EpochMinute) = Unit
+    suspend fun getUpcomingPendingAlarmMinutes(from: EpochMinute, limit: Int = 30): List<EpochMinute> = emptyList()
 
     suspend fun loadInitialTimelineWindow(pageSize: Int = 20): DoseTimelineWindow
-    suspend fun loadOlderTimelinePage(beforeEpochMinute: Long, limit: Int = 20): DoseTimelineWindow
-    suspend fun loadNewerTimelinePage(afterEpochMinute: Long, limit: Int = 20): DoseTimelineWindow
+    suspend fun loadOlderTimelinePage(before: EpochMinute, limit: Int = 20): DoseTimelineWindow
+    suspend fun loadNewerTimelinePage(after: EpochMinute, limit: Int = 20): DoseTimelineWindow
     suspend fun takeTimelineSlot(
-        scheduledEpochMinute: Long,
-        takenAtEpochMinute: Long,
+        scheduledAt: EpochMinute,
+        takenAt: EpochMinute,
     ): TakeDoseOutcome
 
     suspend fun updateMedication(medication: ActiveMedication)
@@ -78,7 +85,7 @@ interface BagScannerRepository {
 }
 
 interface AlarmScheduler {
-    suspend fun schedulePlan(prescriptionId: String, plan: DoseAlarmPlan)
-    suspend fun rescheduleNextAlarm(prescriptionId: String, newEpochMinute: Long)
-    suspend fun syncUnifiedSlotAlarms(slotEpochMinutes: List<Long>) = Unit
+    suspend fun schedulePlan(prescriptionId: PrescriptionId, plan: DoseAlarmPlan)
+    suspend fun rescheduleNextAlarm(prescriptionId: PrescriptionId, newAlarmAt: EpochMinute)
+    suspend fun syncUnifiedSlotAlarms(slotMinutes: List<EpochMinute>) = Unit
 }

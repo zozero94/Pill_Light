@@ -5,6 +5,7 @@ import zero.friends.pilllight.core.model.DurAlert
 import zero.friends.pilllight.core.model.DurAlertType
 import zero.friends.pilllight.core.model.DurCheckResult
 import zero.friends.pilllight.core.model.DurSignal
+import zero.friends.pilllight.core.model.IngredientCode
 import zero.friends.pilllight.domain.repository.DrugCatalogRepository
 
 class EvaluateDurSignalUseCase(
@@ -17,7 +18,7 @@ class EvaluateDurSignalUseCase(
         val contraindications = drugCatalogRepository.getContraindicationPairs()
         val alerts = mutableListOf<DurAlert>()
 
-        fun isContraindicated(codeA: String, codeB: String): Boolean =
+        fun isContraindicated(codeA: IngredientCode, codeB: IngredientCode): Boolean =
             (codeA to codeB) in contraindications || (codeB to codeA) in contraindications
 
         // Compare each new drug against existing active medications/supplements
@@ -118,8 +119,8 @@ class EvaluateDurSignalUseCase(
 
     private fun hasOverlappingIngredient(a: DrugSummary, b: DrugSummary): Boolean {
         if (a.ingredientCode == b.ingredientCode) return true
-        // Health functional foods (HTFS_*) store manufacturer name in ingredientName; skip token comparison
-        if (a.itemSeq.startsWith("HTFS_") || b.itemSeq.startsWith("HTFS_")) return false
+        // Health functional foods store manufacturer name in ingredientName; skip token comparison
+        if (a.isHealthFunctionalFood || b.isHealthFunctionalFood) return false
         val tokensA = extractIngredientTokens(a)
         if (tokensA.isEmpty()) return false
         val tokensB = extractIngredientTokens(b)
@@ -128,7 +129,7 @@ class EvaluateDurSignalUseCase(
 
     private fun findOverlappingIngredientName(a: DrugSummary, b: DrugSummary): String? {
         if (a.ingredientCode == b.ingredientCode) return a.ingredientName
-        if (a.itemSeq.startsWith("HTFS_") || b.itemSeq.startsWith("HTFS_")) return null
+        if (a.isHealthFunctionalFood || b.isHealthFunctionalFood) return null
         val tokensB = extractIngredientTokens(b)
         return a.ingredientName
             .split(INGREDIENT_SPLIT_REGEX)

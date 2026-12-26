@@ -5,6 +5,9 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 import zero.friends.pilllight.core.model.DoseScheduleRecord
 import zero.friends.pilllight.core.model.DoseScheduleStatus
+import zero.friends.pilllight.core.model.EpochMinute
+import zero.friends.pilllight.core.model.PrescriptionId
+import zero.friends.pilllight.core.model.ScheduleId
 
 @Entity(
     tableName = "dose_schedule",
@@ -27,30 +30,30 @@ data class DoseScheduleEntity(
     val takenAtEpochMinute: Long? = null,
 ) {
     fun toDomain(): DoseScheduleRecord = DoseScheduleRecord(
-        id = id,
-        prescriptionId = prescriptionId,
+        id = ScheduleId(id),
+        prescriptionId = PrescriptionId(prescriptionId),
         doseNumber = doseNumber,
         totalDoses = totalDoses,
         dailyCount = dailyCount,
         mealRelation = mealRelation,
-        scheduledEpochMinute = scheduledEpochMinute,
+        scheduledAt = EpochMinute(scheduledEpochMinute),
         status = if (status == DoseScheduleStatus.TAKEN.name) {
             DoseScheduleStatus.TAKEN
         } else {
             DoseScheduleStatus.PENDING
         },
-        takenAtEpochMinute = takenAtEpochMinute,
+        takenAt = takenAtEpochMinute?.let(::EpochMinute),
     )
 }
 
 fun DoseScheduleRecord.toEntity(): DoseScheduleEntity = DoseScheduleEntity(
-    id = id,
-    prescriptionId = prescriptionId,
+    id = id.value,
+    prescriptionId = prescriptionId.value,
     doseNumber = doseNumber,
     totalDoses = totalDoses,
     dailyCount = dailyCount,
     mealRelation = mealRelation,
-    scheduledEpochMinute = scheduledEpochMinute,
+    scheduledEpochMinute = scheduledAt.value,
     status = status.name,
-    takenAtEpochMinute = takenAtEpochMinute,
+    takenAtEpochMinute = takenAt?.value,
 )
