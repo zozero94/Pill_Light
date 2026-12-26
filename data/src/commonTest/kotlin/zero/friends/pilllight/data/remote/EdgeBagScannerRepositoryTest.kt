@@ -1,6 +1,7 @@
 package zero.friends.pilllight.data.remote
 
 import kotlinx.coroutines.test.runTest
+import zero.friends.pilllight.core.model.BagScanStage
 import zero.friends.pilllight.core.model.IngredientCode
 import zero.friends.pilllight.core.model.ItemSeq
 import zero.friends.pilllight.data.EdgeBagScannerRepository
@@ -201,5 +202,99 @@ class EdgeBagScannerRepositoryTest {
         assertEquals(2, transport.postCalls)
         assertEquals(original, enriched)
         assertTrue((IngredientCode("M040001") to IngredientCode("M088888")) !in catalog.getContraindicationPairs())
+    }
+
+    @Test
+    fun `ndjson streaming emits deep_scan stage before returning parsed result`() = runTest {
+        val streamTransport = object : EdgeTransport {
+            override suspend fun postJson(
+                path: String,
+                body: String,
+                headers: Map<String, String>,
+            ): EdgeHttpResponse = error("Should use postJsonStream")
+
+            override suspend fun postJsonStream(
+                path: String,
+                body: String,
+                headers: Map<String, String>,
+                onLine: suspend (String) -> Unit,
+            ): EdgeHttpResponse? {
+                assertEquals("/v1/bag/parse", path)
+                assertEquals("application/x-ndjson", headers["Accept"])
+                onLine("""{"type":"status","stage":"initial"}""")
+                onLine("""{"type":"status","stage":"deep_scan"}""")
+                onLine(
+                    """{"type":"result","data":{"drugs":[{"itemSeq":"202301694","name":"엘탄서방정30밀리그램"}],"dailyCount":2,"totalDays":7,"mealRelation":"식후 30분","contraindicationPairs":[]}}""",
+                )
+                return null
+            }
+
+            override suspend fun get(path: String, queryParams: Map<String, String>): EdgeHttpResponse =
+                EdgeHttpResponse(200, """{"items":[]}""")
+        }
+        val api = PillLightEdgeApi(transport = streamTransport, deviceIdProvider = { "test-device-stream" })
+        val stages = mutableListOf<BagScanStage>()
+
+        val parsed = api.parseBagImage(
+            imageBytes = ByteArray(32) { 3 },
+            onStageChanged = { stages += it },
+        )
+
+        assertEquals(listOf(BagScanStage.INITIAL, BagScanStage.DEEP_REANALYSIS), stages)
+        assertEquals(1, parsed.drugs.size)
+        assertEquals(ItemSeq("202301694"), parsed.drugs.first().itemSeq)
+        assertEquals(7, parsed.totalDays)
+    }
+
+    @Test
+    fun `ndjson streaming error events and premature end map to BagScanException`() = runTest {
+        fun streamApi(vararg lines: String): PillLightEdgeApi {
+            val transport = object : EdgeTransport {
+                override suspend fun postJson(
+                    path: String,
+                    body: String,
+                    headers: Map<String, String>,
+                ): EdgeHttpResponse = error("Should use postJsonStream")
+
+                override suspend fun postJsonStream(
+                    path: String,
+                    body: String,
+                    headers: Map<String, String>,
+                    onLine: suspend (String) -> Unit,
+                ): EdgeHttpResponse? {
+                    lines.forEach { onLine(it) }
+                    return null
+                }
+
+                override suspend fun get(path: String, queryParams: Map<String, String>): EdgeHttpResponse =
+                    EdgeHttpResponse(200, """{"items":[]}""")
+            }
+            return PillLightEdgeApi(transport = transport)
+        }
+
+        val err422 = assertFailsWith<BagScanException> {
+            streamApi(
+                """{"type":"status","stage":"initial"}""",
+                """{"type":"status","stage":"deep_scan"}""",
+                """{"type":"error","status":422,"error":"no_drugs_detected","message":"약 이름을 찾지 못했어요."}""",
+            ).parseBagImage(ByteArray(32) { 4 })
+        }
+        assertEquals("no_drugs_detected", err422.errorCode)
+        assertEquals(false, err422.isSystemFailure)
+
+        val err503 = assertFailsWith<BagScanException> {
+            streamApi(
+                """{"type":"status","stage":"initial"}""",
+                """{"type":"error","status":503,"error":"ai_unavailable","message":"잠시 후 다시 촬영해 주세요."}""",
+            ).parseBagImage(ByteArray(32) { 5 })
+        }
+        assertEquals("ai_unavailable", err503.errorCode)
+        assertEquals(true, err503.isSystemFailure)
+
+        val prematureEnd = assertFailsWith<BagScanException> {
+            streamApi("""{"type":"status","stage":"initial"}""").parseBagImage(ByteArray(32) { 6 })
+        }
+        assertEquals("network_error", prematureEnd.errorCode)
+        assertEquals(true, prematureEnd.isSystemFailure)
     }
 }

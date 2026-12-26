@@ -316,6 +316,11 @@ data class TakeDoseOutcome(
         get() = shiftedAlarms.isNotEmpty()
 }
 
+enum class BagScanStage {
+    INITIAL,
+    DEEP_REANALYSIS,
+}
+
 open class BagScanError(
     val errorCode: String,
     val userMessage: String,

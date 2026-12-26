@@ -6,10 +6,14 @@ import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
 import io.ktor.client.request.post
+import io.ktor.client.request.preparePost
 import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsChannel
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
+import io.ktor.utils.io.readUTF8Line
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -17,6 +21,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import zero.friends.pilllight.core.model.BagScanError
+import zero.friends.pilllight.core.model.BagScanStage
 import zero.friends.pilllight.core.model.DrugSummary
 import zero.friends.pilllight.core.model.IngredientCode
 import zero.friends.pilllight.core.model.ItemSeq
@@ -46,6 +51,13 @@ interface EdgeTransport {
         headers: Map<String, String> = emptyMap(),
     ): EdgeHttpResponse
 
+    suspend fun postJsonStream(
+        path: String,
+        body: String,
+        headers: Map<String, String> = emptyMap(),
+        onLine: suspend (String) -> Unit,
+    ): EdgeHttpResponse? = postJson(path, body, headers)
+
     suspend fun get(
         path: String,
         queryParams: Map<String, String> = emptyMap(),
@@ -56,9 +68,9 @@ class KtorEdgeTransport(
     private val baseUrl: String = PillLightEdgeConfig.DEFAULT_BASE_URL,
     private val httpClient: HttpClient = HttpClient {
         install(HttpTimeout) {
-            requestTimeoutMillis = 35_000L
+            requestTimeoutMillis = 40_000L
             connectTimeoutMillis = 8_000L
-            socketTimeoutMillis = 35_000L
+            socketTimeoutMillis = 40_000L
         }
     },
 ) : EdgeTransport {
@@ -78,6 +90,36 @@ class KtorEdgeTransport(
             statusCode = response.status.value,
             body = response.bodyAsText(),
         )
+    }
+
+    override suspend fun postJsonStream(
+        path: String,
+        body: String,
+        headers: Map<String, String>,
+        onLine: suspend (String) -> Unit,
+    ): EdgeHttpResponse? {
+        return httpClient.preparePost("$normalizedBase$path") {
+            contentType(ContentType.Application.Json)
+            headers.forEach { (k, v) -> header(k, v) }
+            setBody(body)
+        }.execute { response ->
+            val contentTypeHeader = response.headers[HttpHeaders.ContentType]
+            val isNdjson = response.status.value in 200..299 &&
+                contentTypeHeader?.contains("application/x-ndjson", ignoreCase = true) == true
+            if (isNdjson) {
+                val channel = response.bodyAsChannel()
+                while (true) {
+                    val line = channel.readUTF8Line() ?: break
+                    if (line.isNotBlank()) onLine(line)
+                }
+                null
+            } else {
+                EdgeHttpResponse(
+                    statusCode = response.status.value,
+                    body = response.bodyAsText(),
+                )
+            }
+        }
     }
 
     override suspend fun get(
@@ -156,6 +198,16 @@ private data class EdgeErrorResponse(
     val message: String? = null,
 )
 
+@Serializable
+private data class BagParseStreamEvent(
+    val type: String = "",
+    val stage: String? = null,
+    val data: EdgeBagParseResponse? = null,
+    val status: Int? = null,
+    val error: String? = null,
+    val message: String? = null,
+)
+
 class PillLightEdgeApi(
     private val transport: EdgeTransport = KtorEdgeTransport(),
     private val deviceIdProvider: () -> String = { getOrCreateInstallDeviceId() },
@@ -166,10 +218,29 @@ class PillLightEdgeApi(
         coerceInputValues = true
     }
 
+    private fun buildHttpErrorException(
+        statusCode: Int,
+        errorCode: String?,
+        errorMessage: String?,
+    ): BagScanException {
+        val fallbackMessage = when (statusCode) {
+            422 -> "약봉투에서 약 이름을 찾지 못했어요. 약 이름이 잘 보이게 다시 찍어주세요."
+            429 -> "오늘 무료 약봉투 스캔 한도를 모두 사용했어요. 내일 다시 이용해 주세요."
+            else -> "약봉투를 분석하지 못했어요. 잠시 후 다시 촬영해 주세요."
+        }
+        val isSystemFailure = statusCode !in setOf(400, 422, 429)
+        return BagScanException(
+            errorCode = errorCode?.takeIf { it.isNotBlank() } ?: "http_$statusCode",
+            userMessage = errorMessage?.takeIf { it.isNotBlank() } ?: fallbackMessage,
+            isSystemFailure = isSystemFailure,
+        )
+    }
+
     @OptIn(ExperimentalEncodingApi::class)
     suspend fun parseBagImage(
         imageBytes: ByteArray,
         mimeType: String = "image/jpeg",
+        onStageChanged: (BagScanStage) -> Unit = {},
     ): EdgeBagParseResponse {
         val requestBody = withContext(Dispatchers.Default) {
             val payload = BagParseRequestPayload(
@@ -178,11 +249,28 @@ class PillLightEdgeApi(
             )
             json.encodeToString(payload)
         }
-        val response = try {
-            transport.postJson(
+        var streamResult: EdgeBagParseResponse? = null
+        var streamError: BagParseStreamEvent? = null
+        val fallbackResponse = try {
+            transport.postJsonStream(
                 path = "/v1/bag/parse",
                 body = requestBody,
-                headers = mapOf("X-Device-Id" to deviceIdProvider()),
+                headers = mapOf(
+                    "X-Device-Id" to deviceIdProvider(),
+                    "Accept" to "application/x-ndjson",
+                ),
+                onLine = { line ->
+                    val event = runCatching { json.decodeFromString<BagParseStreamEvent>(line) }.getOrNull()
+                        ?: return@postJsonStream
+                    when (event.type) {
+                        "status" -> when (event.stage) {
+                            "deep_scan" -> onStageChanged(BagScanStage.DEEP_REANALYSIS)
+                            "initial" -> onStageChanged(BagScanStage.INITIAL)
+                        }
+                        "result" -> streamResult = event.data
+                        "error" -> streamError = event
+                    }
+                },
             )
         } catch (ce: CancellationException) {
             throw ce
@@ -195,32 +283,41 @@ class PillLightEdgeApi(
             )
         }
 
-        if (response.statusCode !in 200..299) {
-            val err = runCatching { json.decodeFromString<EdgeErrorResponse>(response.body) }.getOrNull()
-            val fallbackMessage = when (response.statusCode) {
-                422 -> "약봉투에서 약 이름을 찾지 못했어요. 약 이름이 잘 보이게 다시 찍어주세요."
-                429 -> "오늘 무료 약봉투 스캔 한도를 모두 사용했어요. 내일 다시 이용해 주세요."
-                else -> "약봉투를 분석하지 못했어요. 잠시 후 다시 촬영해 주세요."
+        val parsed = if (fallbackResponse == null) {
+            streamError?.let { err ->
+                throw buildHttpErrorException(
+                    statusCode = err.status ?: 503,
+                    errorCode = err.error,
+                    errorMessage = err.message,
+                )
             }
-            val isSystemFailure = response.statusCode !in setOf(400, 422, 429)
-            throw BagScanException(
-                errorCode = err?.error ?: "http_${response.statusCode}",
-                userMessage = err?.message?.takeIf { it.isNotBlank() } ?: fallbackMessage,
-                isSystemFailure = isSystemFailure,
-            )
-        }
-
-        val parsed = try {
-            withContext(Dispatchers.Default) {
-                json.decodeFromString<EdgeBagParseResponse>(response.body)
-            }
-        } catch (t: Throwable) {
-            throw BagScanException(
-                errorCode = "invalid_response",
-                userMessage = "분석 결과를 읽지 못했어요. 다시 촬영해 주세요.",
+            streamResult ?: throw BagScanException(
+                errorCode = "network_error",
+                userMessage = "네트워크 연결이 불안정해요. 인터넷 연결을 확인한 뒤 다시 촬영해 주세요.",
                 isSystemFailure = true,
-                cause = t,
             )
+        } else {
+            if (fallbackResponse.statusCode !in 200..299) {
+                val err = runCatching { json.decodeFromString<EdgeErrorResponse>(fallbackResponse.body) }.getOrNull()
+                throw buildHttpErrorException(
+                    statusCode = fallbackResponse.statusCode,
+                    errorCode = err?.error,
+                    errorMessage = err?.message,
+                )
+            }
+
+            try {
+                withContext(Dispatchers.Default) {
+                    json.decodeFromString<EdgeBagParseResponse>(fallbackResponse.body)
+                }
+            } catch (t: Throwable) {
+                throw BagScanException(
+                    errorCode = "invalid_response",
+                    userMessage = "분석 결과를 읽지 못했어요. 다시 촬영해 주세요.",
+                    isSystemFailure = true,
+                    cause = t,
+                )
+            }
         }
 
         if (parsed.drugs.isEmpty()) {

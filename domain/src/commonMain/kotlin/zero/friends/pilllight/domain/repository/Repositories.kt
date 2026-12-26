@@ -4,6 +4,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import zero.friends.pilllight.core.model.ActiveMedication
 import zero.friends.pilllight.core.model.BagFolder
+import zero.friends.pilllight.core.model.BagScanStage
 import zero.friends.pilllight.core.model.CardGroupId
 import zero.friends.pilllight.core.model.DosageSchedule
 import zero.friends.pilllight.core.model.DoseAlarmPlan
@@ -81,7 +82,9 @@ interface MedicationRepository {
 
 interface BagScannerRepository {
     fun stageCapturedBag(imageBytes: ByteArray, mimeType: String = "image/jpeg") = Unit
-    suspend fun scanLatestCapturedBag(): ScannedPrescription
+    suspend fun scanLatestCapturedBag(
+        onStageChanged: (BagScanStage) -> Unit = {},
+    ): ScannedPrescription
 }
 
 interface AlarmScheduler {

@@ -411,6 +411,127 @@ async function handleBagParse(
   }
 
   const shardSeed = devQuotaKey ?? ipQuotaKey;
+  const wantsStream = (request.headers.get("accept") ?? "").includes("application/x-ndjson");
+
+  if (!wantsStream) {
+    const outcome = await executeBagParsePipeline({
+      request,
+      env,
+      ctx,
+      startedAt,
+      shardSeed,
+      cleanBase64,
+      mimeType,
+      consumed,
+      kstDate,
+    });
+    if (!outcome.ok) {
+      return jsonResponse({ error: outcome.error, message: outcome.message }, outcome.status);
+    }
+    return jsonResponse(outcome.payload, 200);
+  }
+
+  const encoder = new TextEncoder();
+  const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+  const writer = writable.getWriter();
+  const sendEvent = async (event: Record<string, unknown>): Promise<void> => {
+    try {
+      await writer.write(encoder.encode(`${JSON.stringify(event)}\n`));
+    } catch {
+      // Client disconnected mid-stream; ignore write failures
+    }
+  };
+
+  ctx.waitUntil(
+    (async () => {
+      try {
+        await sendEvent({ type: "status", stage: "initial" });
+        const outcome = await executeBagParsePipeline({
+          request,
+          env,
+          ctx,
+          startedAt,
+          shardSeed,
+          cleanBase64,
+          mimeType,
+          consumed,
+          kstDate,
+          onStatus: async (stage) => {
+            await sendEvent({ type: "status", stage });
+          },
+        });
+        if (!outcome.ok) {
+          await sendEvent({
+            type: "error",
+            status: outcome.status,
+            error: outcome.error,
+            message: outcome.message,
+          });
+          return;
+        }
+        await sendEvent({ type: "result", data: outcome.payload });
+      } catch (err) {
+        console.error(
+          JSON.stringify({
+            event: "bag_parse_stream_error",
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        );
+        await sendEvent({
+          type: "error",
+          status: 500,
+          error: "internal_error",
+          message: "약봉투를 분석하지 못했어요. 잠시 후 다시 촬영해 주세요.",
+        });
+      } finally {
+        await writer.close().catch(() => {});
+      }
+    })(),
+  );
+
+  return new Response(readable, {
+    status: 200,
+    headers: {
+      "Content-Type": "application/x-ndjson; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+}
+
+type BagParsePipelineOutcome =
+  | {
+      ok: true;
+      payload: {
+        drugs: DrugSummaryDto[];
+        dailyCount: number;
+        totalDays: number;
+        mealRelation: string;
+        contraindicationPairs: ContraindicationPairDto[];
+        diagnostics: ParseDiagnosticsDto;
+      };
+    }
+  | {
+      ok: false;
+      status: number;
+      error: string;
+      message: string;
+    };
+
+async function executeBagParsePipeline(params: {
+  request: Request;
+  env: WorkerEnv;
+  ctx: ExecutionContext;
+  startedAt: number;
+  shardSeed: string;
+  cleanBase64: string;
+  mimeType: string;
+  consumed: ConsumedQuota[];
+  kstDate: string;
+  onStatus?: (stage: "deep_scan") => Promise<void>;
+}): Promise<BagParsePipelineOutcome> {
+  const { request, env, ctx, startedAt, shardSeed, cleanBase64, mimeType, consumed, kstDate, onStatus } =
+    params;
   const routeOutcome = await extractWithGeoRouting(
     request,
     env,
@@ -431,13 +552,12 @@ async function handleBagParse(
         latencyMs: Date.now() - startedAt,
       }),
     );
-    return jsonResponse(
-      {
-        error: "ai_unavailable",
-        message: "지금 약봉투 분석 서버가 혼잡해요. 잠시 후 다시 촬영해 주세요.",
-      },
-      503,
-    );
+    return {
+      ok: false,
+      status: 503,
+      error: "ai_unavailable",
+      message: "지금 약봉투 분석 서버가 혼잡해요. 잠시 후 다시 촬영해 주세요.",
+    };
   }
 
   let extracted = routeOutcome.extracted;
@@ -449,6 +569,7 @@ async function handleBagParse(
   // Escalation Trigger 1: 0 drugs detected in fast pass -> retry once with accurate tier
   if (uniqueNames.length === 0 && Date.now() - startedAt < 18_000) {
     alreadyEscalated = true;
+    await onStatus?.("deep_scan");
     const pass2Budget = Math.min(15_000, 30_000 - (Date.now() - startedAt));
     const pass2Route = await extractWithGeoRouting(
       request,
@@ -490,13 +611,12 @@ async function handleBagParse(
         latencyMs: Date.now() - startedAt,
       }),
     );
-    return jsonResponse(
-      {
-        error: "no_drugs_detected",
-        message: "약봉투에서 약 이름을 찾지 못했어요. 약 이름이 잘 보이게 다시 찍어주세요.",
-      },
-      422,
-    );
+    return {
+      ok: false,
+      status: 422,
+      error: "no_drugs_detected",
+      message: "약봉투에서 약 이름을 찾지 못했어요. 약 이름이 잘 보이게 다시 찍어주세요.",
+    };
   }
 
   const typoBudget: TypoBudget = { remaining: 2 };
@@ -511,6 +631,7 @@ async function handleBagParse(
   const pass1UnmatchedCount = enrichedResults.length - pass1MatchedCount;
   if (pass1UnmatchedCount > 0 && !alreadyEscalated && Date.now() - startedAt < 18_000) {
     alreadyEscalated = true;
+    await onStatus?.("deep_scan");
     const pass2Budget = Math.min(15_000, 30_000 - (Date.now() - startedAt));
     const pass2Route = await extractWithGeoRouting(
       request,
@@ -703,8 +824,9 @@ async function handleBagParse(
     }),
   );
 
-  return jsonResponse(
-    {
+  return {
+    ok: true,
+    payload: {
       drugs,
       dailyCount,
       totalDays,
@@ -712,8 +834,7 @@ async function handleBagParse(
       contraindicationPairs: Array.from(pairMap.values()),
       diagnostics,
     },
-    200,
-  );
+  };
 }
 
 async function handleDrugSearch(

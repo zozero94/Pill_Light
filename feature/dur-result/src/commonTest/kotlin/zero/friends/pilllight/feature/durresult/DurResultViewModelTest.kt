@@ -11,6 +11,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import zero.friends.pilllight.core.model.ActiveMedication
+import zero.friends.pilllight.core.model.BagScanStage
 import zero.friends.pilllight.core.model.DosageSchedule
 import zero.friends.pilllight.core.model.DrugSummary
 import zero.friends.pilllight.core.model.DurSignal
@@ -137,7 +138,9 @@ class DurResultViewModelTest {
     @Test
     fun scanFailureStopsRouletteShowsErrorAndRetryResetsPhaseToIdle() = runTest(dispatcher) {
         val failingScanner = object : BagScannerRepository {
-            override suspend fun scanLatestCapturedBag(): ScannedPrescription {
+            override suspend fun scanLatestCapturedBag(
+                onStageChanged: (BagScanStage) -> Unit,
+            ): ScannedPrescription {
                 throw IllegalStateException("약봉투에서 약 이름을 찾지 못했어요.")
             }
         }
@@ -284,7 +287,9 @@ class DurResultViewModelTest {
         val drugB = DrugSummary(ItemSeq("2"), "약B", IngredientCode("INGR_B"), "성분B", "효능B", "설명B")
         val drugC = DrugSummary(ItemSeq("3"), "약C", IngredientCode("INGR_C"), "성분C", "효능C", "설명C")
         val countingScanner = object : BagScannerRepository {
-            override suspend fun scanLatestCapturedBag(): ScannedPrescription {
+            override suspend fun scanLatestCapturedBag(
+                onStageChanged: (BagScanStage) -> Unit,
+            ): ScannedPrescription {
                 scanCalls += 1
                 return ScannedPrescription(listOf(drugA, drugB, drugC), dailyCount = 3, totalDays = 3)
             }
@@ -524,7 +529,9 @@ class DurResultViewModelTest {
     fun retryCaptureCancelsInFlightScanWithoutOverwritingPhase() = runTest(dispatcher) {
         val gate = kotlinx.coroutines.CompletableDeferred<ScannedPrescription>()
         val slowScanner = object : BagScannerRepository {
-            override suspend fun scanLatestCapturedBag(): ScannedPrescription = gate.await()
+            override suspend fun scanLatestCapturedBag(
+                onStageChanged: (BagScanStage) -> Unit,
+            ): ScannedPrescription = gate.await()
         }
         val vm = DurResultViewModel(
             bagScannerRepository = slowScanner,
@@ -558,7 +565,9 @@ class DurResultViewModelTest {
     fun retryCaptureIgnoresLateScanFailure() = runTest(dispatcher) {
         val gate = kotlinx.coroutines.CompletableDeferred<ScannedPrescription>()
         val slowScanner = object : BagScannerRepository {
-            override suspend fun scanLatestCapturedBag(): ScannedPrescription = gate.await()
+            override suspend fun scanLatestCapturedBag(
+                onStageChanged: (BagScanStage) -> Unit,
+            ): ScannedPrescription = gate.await()
         }
         val vm = DurResultViewModel(
             bagScannerRepository = slowScanner,
@@ -582,5 +591,43 @@ class DurResultViewModelTest {
 
         assertTrue(vm.state.value.phase is DurAnalysisPhase.Exiting)
         assertEquals(listOf<DurResultEffect>(DurResultEffect.NavigateBackToCamera), effects)
+    }
+
+    @Test
+    fun deepReanalysisStageUpdatesWhileScanningAndIsIgnoredAfterRetry() = runTest(dispatcher) {
+        val gate = kotlinx.coroutines.CompletableDeferred<ScannedPrescription>()
+        var capturedStageCallback: ((BagScanStage) -> Unit)? = null
+        val stagedScanner = object : BagScannerRepository {
+            override suspend fun scanLatestCapturedBag(
+                onStageChanged: (BagScanStage) -> Unit,
+            ): ScannedPrescription {
+                capturedStageCallback = onStageChanged
+                return gate.await()
+            }
+        }
+        val vm = DurResultViewModel(
+            bagScannerRepository = stagedScanner,
+            medicationRepository = FakeMedicationRepository(),
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(),
+        )
+
+        vm.onIntent(DurResultIntent.StartAnalysis)
+        testScheduler.runCurrent()
+        assertEquals(BagScanStage.INITIAL, vm.state.value.scanningStage)
+
+        capturedStageCallback?.invoke(BagScanStage.DEEP_REANALYSIS)
+        assertEquals(BagScanStage.DEEP_REANALYSIS, vm.state.value.scanningStage)
+
+        vm.onIntent(DurResultIntent.RetryCapture)
+        testScheduler.runCurrent()
+        capturedStageCallback?.invoke(BagScanStage.DEEP_REANALYSIS)
+        assertTrue(vm.state.value.phase is DurAnalysisPhase.Exiting)
+        assertEquals(BagScanStage.INITIAL, vm.state.value.scanningStage)
+
+        gate.complete(ScannedPrescription(listOf(DrugSummary(ItemSeq("1"), "약")), dailyCount = 3, totalDays = 3))
+        advanceUntilIdle()
+        assertTrue(vm.state.value.phase is DurAnalysisPhase.Exiting)
     }
 }

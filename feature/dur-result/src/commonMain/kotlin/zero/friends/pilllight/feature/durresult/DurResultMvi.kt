@@ -1,5 +1,6 @@
 package zero.friends.pilllight.feature.durresult
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -12,6 +13,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -91,6 +93,7 @@ import zero.friends.pilllight.core.designsystem.YakTestTags
 import zero.friends.pilllight.core.designsystem.YakTrafficLightEmblem
 import zero.friends.pilllight.core.model.ActiveMedication
 import zero.friends.pilllight.core.model.BagScanError
+import zero.friends.pilllight.core.model.BagScanStage
 import zero.friends.pilllight.core.model.DosageSchedule
 import zero.friends.pilllight.core.model.DoseAlarmPlan
 import zero.friends.pilllight.core.model.DrugSummary
@@ -177,7 +180,10 @@ data class DurEvaluatedContent(
 
 sealed interface DurAnalysisPhase {
     data object Idle : DurAnalysisPhase
-    data class Scanning(val generation: Int = 0) : DurAnalysisPhase
+    data class Scanning(
+        val generation: Int = 0,
+        val stage: BagScanStage = BagScanStage.INITIAL,
+    ) : DurAnalysisPhase
     data class Reevaluating(val content: DurEvaluatedContent, val generation: Int) : DurAnalysisPhase
     data class SpinningToResult(val content: DurEvaluatedContent, val generation: Int) : DurAnalysisPhase
     data class Settled(
@@ -211,6 +217,9 @@ data class DurResultUiState(
             phase is DurAnalysisPhase.Scanning ||
             phase is DurAnalysisPhase.Reevaluating ||
             phase is DurAnalysisPhase.SpinningToResult
+
+    val scanningStage: BagScanStage
+        get() = (phase as? DurAnalysisPhase.Scanning)?.stage ?: BagScanStage.INITIAL
 
     val isReevaluating: Boolean
         get() = phase is DurAnalysisPhase.Reevaluating
@@ -357,7 +366,18 @@ class DurResultViewModel(
         updateState { copy(phase = DurAnalysisPhase.Scanning(generation = generation)) }
         analyzeJob = viewModelScope.launch {
             try {
-                val scanned = bagScannerRepository.scanLatestCapturedBag()
+                val scanned = bagScannerRepository.scanLatestCapturedBag(
+                    onStageChanged = { stage ->
+                        updateState {
+                            val current = phase
+                            if (current is DurAnalysisPhase.Scanning && current.stage != stage) {
+                                copy(phase = current.copy(stage = stage))
+                            } else {
+                                this
+                            }
+                        }
+                    },
+                )
                 val existing = medicationRepository.getActiveMedications()
                     .filter { !it.isCompleted }
                     .map { it.drug }
@@ -774,7 +794,7 @@ fun DurResultScreen(
                     enter = fadeIn(tween(220)),
                     exit = fadeOut(tween(140)) + shrinkVertically(tween(200)),
                 ) {
-                    DurAnalyzingCopy()
+                    DurAnalyzingCopy(stage = state.scanningStage)
                 }
 
                 // Phase 2 & 3: Error retry card OR Settled Headline + Fade-In Result Cards
@@ -975,7 +995,9 @@ private fun GlowingLamp(color: Color) {
 }
 
 @Composable
-private fun DurAnalyzingCopy() {
+private fun DurAnalyzingCopy(
+    stage: BagScanStage = BagScanStage.INITIAL,
+) {
     val pulseTransition = rememberInfiniteTransition(label = "dur_pulse_dot")
     val dotScale by pulseTransition.animateFloat(
         initialValue = 1f,
@@ -996,47 +1018,69 @@ private fun DurAnalyzingCopy() {
         label = "dur_pulse_alpha",
     )
 
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Text(
-            text = "신호등을 돌려 안전한지\n확인하고 있어요",
-            fontSize = 24.sp,
-            fontWeight = FontWeight.ExtraBold,
-            color = YakColors.TextPrimary,
-            lineHeight = 32.sp,
-            textAlign = TextAlign.Center,
-        )
-        Spacer(modifier = Modifier.height(10.dp))
-        Text(
-            text = "먹고 있는 상비약·영양제와 성분 충돌 대조 중...",
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Medium,
-            color = YakColors.TextSecondary,
-            textAlign = TextAlign.Center,
-        )
-        Spacer(modifier = Modifier.height(24.dp))
-        Row(
-            modifier = Modifier
-                .background(DurBadgeBg, RoundedCornerShape(999.dp))
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+    AnimatedContent(
+        targetState = stage,
+        transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(160)) },
+        label = "dur_analyzing_copy",
+    ) { currentStage ->
+        val isDeepScan = currentStage == BagScanStage.DEEP_REANALYSIS
+        val headline = if (isDeepScan) {
+            "흐린 글씨가 있어\n더 꼼꼼히 다시 읽고 있어요"
+        } else {
+            "신호등을 돌려 안전한지\n확인하고 있어요"
+        }
+        val subtitle = if (isDeepScan) {
+            "정확한 확인을 위해 조금 더 걸려요 (약 10초)"
+        } else {
+            "먹고 있는 상비약·영양제와 성분 충돌 대조 중..."
+        }
+        val badgeText = if (isDeepScan) "정밀 재확인 중" else "식약처 DUR 실시간 검사 중"
+        val badgeBg = if (isDeepScan) YakColors.WarnYellowTint else DurBadgeBg
+        val badgeInk = if (isDeepScan) YakColors.OnWarnYellowTint else DurBadgeText
+        val badgeDot = if (isDeepScan) YakColors.DotYellow else YakColors.SafeGreenDark
+
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .scale(dotScale)
-                    .alpha(dotAlpha)
-                    .background(YakColors.SafeGreenDark, CircleShape),
-            )
             Text(
-                text = "식약처 DUR 실시간 검사 중",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                color = DurBadgeText,
+                text = headline,
+                fontSize = 24.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = YakColors.TextPrimary,
+                lineHeight = 32.sp,
+                textAlign = TextAlign.Center,
             )
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = subtitle,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                color = YakColors.TextSecondary,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(modifier = Modifier.height(24.dp))
+            Row(
+                modifier = Modifier
+                    .background(badgeBg, RoundedCornerShape(999.dp))
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .scale(dotScale)
+                        .alpha(dotAlpha)
+                        .background(badgeDot, CircleShape),
+                )
+                Text(
+                    text = badgeText,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = badgeInk,
+                )
+            }
         }
     }
 }

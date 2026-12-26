@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import zero.friends.pilllight.core.model.ActiveMedication
 import zero.friends.pilllight.core.model.BagFolder
+import zero.friends.pilllight.core.model.BagScanStage
 import zero.friends.pilllight.core.model.CardGroupId
 import zero.friends.pilllight.core.model.DosageSchedule
 import zero.friends.pilllight.core.model.DoseAlarmPlan
@@ -657,6 +658,12 @@ class FakeMedicationRepository(
 
 class FakeBagScannerRepository(
     var nextResult: ScannedPrescription,
+    var stagesToEmit: List<BagScanStage> = emptyList(),
 ) : BagScannerRepository {
-    override suspend fun scanLatestCapturedBag(): ScannedPrescription = nextResult
+    override suspend fun scanLatestCapturedBag(
+        onStageChanged: (BagScanStage) -> Unit,
+    ): ScannedPrescription {
+        stagesToEmit.forEach(onStageChanged)
+        return nextResult
+    }
 }

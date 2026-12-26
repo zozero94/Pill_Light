@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withTimeoutOrNull
 import zero.friends.pilllight.core.model.ActiveMedication
 import zero.friends.pilllight.core.model.BagFolder
+import zero.friends.pilllight.core.model.BagScanStage
 import zero.friends.pilllight.core.model.CardGroupId
 import zero.friends.pilllight.core.model.DosageSchedule
 import zero.friends.pilllight.core.model.DoseAlarmPlan
@@ -638,7 +639,9 @@ class RoomMedicationRepository(
 class LocalDemoBagScannerRepository(
     private val catalog: DrugCatalogRepository,
 ) : BagScannerRepository {
-    override suspend fun scanLatestCapturedBag(): ScannedPrescription {
+    override suspend fun scanLatestCapturedBag(
+        onStageChanged: (BagScanStage) -> Unit,
+    ): ScannedPrescription {
         val all = catalog.getAllDrugs()
         val picked = all.filter {
             it.itemSeq == ItemSeq("202100004") || it.itemSeq == ItemSeq("202100005")
@@ -670,7 +673,9 @@ class EdgeBagScannerRepository(
         stagedCapture = StagedCapture(bytes = imageBytes, mimeType = mimeType)
     }
 
-    override suspend fun scanLatestCapturedBag(): ScannedPrescription {
+    override suspend fun scanLatestCapturedBag(
+        onStageChanged: (BagScanStage) -> Unit,
+    ): ScannedPrescription {
         // Consume and immediately clear staged bytes so prescription images never linger in RAM
         val capture = stagedCapture
         stagedCapture = null
@@ -683,12 +688,13 @@ class EdgeBagScannerRepository(
             )
         }
         if (isNoOpPreviewMarker(capture.bytes)) {
-            return demoFallback.scanLatestCapturedBag()
+            return demoFallback.scanLatestCapturedBag(onStageChanged)
         }
 
         val parsed = edgeApi.parseBagImage(
             imageBytes = capture.bytes,
             mimeType = capture.mimeType,
+            onStageChanged = onStageChanged,
         )
 
         val pairs = parsed.contraindicationPairs
