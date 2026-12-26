@@ -245,6 +245,7 @@ object YakTestTags {
     const val DUR_REMOVE_DRUG_BTN_PREFIX = "dur_remove_drug_btn_"
     const val DUR_EDIT_DRUG_BTN_PREFIX = "dur_edit_drug_btn_"
     const val DUR_UNVERIFIED_BADGE_PREFIX = "dur_unverified_badge_"
+    const val DUR_DRUG_CLASS_CHIP_PREFIX = "dur_drug_class_chip_"
     const val DUR_RETRY_CAPTURE_BTN = "dur_retry_capture_btn"
     const val DUR_DISMISS_WITHOUT_ALARM_BTN = "dur_dismiss_without_alarm_btn"
     const val DUR_QUICK_ADD_BTN = "dur_quick_add_btn"

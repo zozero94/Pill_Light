@@ -374,7 +374,27 @@ fun MedicineSearchScreen(
                         cornerRadius = 10.dp,
                         enableZoomOnClick = false,
                     )
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        val normalizedClass = drug.drugClass.trim()
+                        if (normalizedClass.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .background(YakColors.SoftSurfaceChip, RoundedCornerShape(999.dp))
+                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = normalizedClass,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = YakColors.TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                         Text(
                             text = drug.name,
                             fontSize = 15.sp,
@@ -383,13 +403,23 @@ fun MedicineSearchScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Text(
-                            text = "${drug.ingredientName} · ${drug.oneLineEfficacy}",
-                            fontSize = 12.sp,
-                            color = YakColors.TextSecondary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        val detailText = if (drug.oneLineEfficacy.trim() == normalizedClass) {
+                            drug.ingredientName
+                        } else {
+                            listOf(drug.ingredientName, drug.oneLineEfficacy)
+                                .map { it.trim() }
+                                .filter { it.isNotBlank() }
+                                .joinToString(" · ")
+                        }
+                        if (detailText.isNotBlank()) {
+                            Text(
+                                text = detailText,
+                                fontSize = 12.sp,
+                                color = YakColors.TextSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                     Box(
                         modifier = Modifier

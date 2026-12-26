@@ -20,7 +20,7 @@ import zero.friends.pilllight.data.source.entity.DoseScheduleEntity
         AppMetaEntity::class,
         BagFolderEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 @ConstructedBy(PillLightDatabaseConstructor::class)

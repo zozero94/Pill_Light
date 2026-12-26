@@ -1513,12 +1513,14 @@ private fun ScannedDrugCard(
     onRemoveClick: () -> Unit,
 ) {
     val isUnverified = !drug.isMfdsVerified
+    val normalizedClass = drug.drugClass.trim()
     val subtitleText = when {
         isUnverified && (
             drug.oneLineEfficacy.isBlank() ||
                 drug.oneLineEfficacy.startsWith("처방약 (약봉투")
             ) -> "봉투에 적힌 약 이름과 같은지 확인해 주세요"
-        else -> drug.oneLineEfficacy
+        drug.oneLineEfficacy.trim() == normalizedClass -> ""
+        else -> drug.oneLineEfficacy.trim()
     }
 
     Row(
@@ -1575,6 +1577,23 @@ private fun ScannedDrugCard(
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         color = YakColors.OnYellowDark,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            } else if (normalizedClass.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .padding(bottom = 2.dp)
+                        .background(YakColors.SoftSurfaceChip, RoundedCornerShape(999.dp))
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                        .testTag("${YakTestTags.DUR_DRUG_CLASS_CHIP_PREFIX}${drug.itemSeq}"),
+                ) {
+                    Text(
+                        text = normalizedClass,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = YakColors.TextSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )

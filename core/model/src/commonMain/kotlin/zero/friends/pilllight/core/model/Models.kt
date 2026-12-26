@@ -14,6 +14,7 @@ data class DrugSummary(
     val isExtendedRelease: Boolean = false,
     val pillImageUrl: String? = null,
     val catalogRevision: String? = null,
+    val drugClass: String = "",
 ) {
     val isMfdsVerified: Boolean
         get() = itemSeq.isNotBlank() && !itemSeq.startsWith("ocr_")
@@ -22,14 +23,18 @@ data class DrugSummary(
         get() {
             val base = name.substringBefore('(').substringBefore('[')
                 .replace(DOSAGE_SUFFIX_REGEX, "")
+                .replace(TRAILING_BARE_FORM_DOSAGE_REGEX, "$1")
                 .trim()
             return NON_PILL_FORM_REGEX.containsMatchIn(base)
         }
 
     private companion object {
         val DOSAGE_SUFFIX_REGEX = Regex(
-            "(?:\\d+(?:\\.\\d+)?(?:\\s*/\\s*\\d+(?:\\.\\d+)?)?\\s*(?:mg|mcg|g|ml|iu|밀리그램|밀리그람|밀리그|밀리|그램|그람|밀리리터|정|캡슐|포|회)(?:\\s*/\\s*\\d*(?:\\.\\d+)?\\s*(?:mg|mcg|g|ml|iu|밀리그램|밀리그람|밀리그|밀리|그램|그람|밀리리터|정|캡슐|포)?)?|\\d+(?:\\.\\d+)?\\s*/\\s*\\d+(?:\\.\\d+)?)",
+            "(?:(?<![A-Za-z])\\d+(?:\\.\\d+)?(?:\\s*/\\s*\\d+(?:\\.\\d+)?)*\\s*(?:mg|mcg|g|ml|iu|밀리그램|밀리그람|밀리그|밀리|그램|그람|밀리리터|정|캡슐|포|회)(?:\\s*/\\s*\\d*(?:\\.\\d+)?\\s*(?:mg|mcg|g|ml|iu|밀리그램|밀리그람|밀리그|밀리|그램|그람|밀리리터|정|캡슐|포)?)?|\\d+(?:\\.\\d+)?(?:\\s*/\\s*\\d+(?:\\.\\d+)?)+)",
             RegexOption.IGNORE_CASE,
+        )
+        val TRAILING_BARE_FORM_DOSAGE_REGEX = Regex(
+            "(정|캡슐|캅셀|시럽|현탁액|내복액|과립|세립|연고|크림|액|겔)\\s*\\d+(?:\\.\\d+)?(?:\\s*/\\s*\\d*(?:\\.\\d+)?)*\\s*$",
         )
         val NON_PILL_FORM_REGEX = Regex(
             "(건조시럽|시럽|현탁액|과립|연고|크림|점안액|점이액|비강분무액|패치|주사액?|로션|외용액|산제|액$|산$|겔$)",
