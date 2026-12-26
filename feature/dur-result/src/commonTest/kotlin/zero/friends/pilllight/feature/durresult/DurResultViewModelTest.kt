@@ -353,4 +353,18 @@ class DurResultViewModelTest {
         assertTrue("엘도신캡슐" in savedNames)
         assertEquals(DurResultEffect.AlarmsRegistered(6), vm.effect.first())
     }
+
+    @Test
+    fun mfdsVerifiedFlagAndCompoundDosageNonPillCheck() {
+        val verified = DrugSummary("201602206", "로이코비에스액")
+        val unverified = DrugSummary("ocr_ab12cd", "페니리민정 2mg")
+        val lipstar = DrugSummary("202000123", "립스타플러스정10/5밀리")
+        val syrup = DrugSummary("202000124", "코푸시럽200mg/5mL")
+
+        assertTrue(verified.isMfdsVerified)
+        assertFalse(unverified.isMfdsVerified)
+        assertFalse(lipstar.isNonPillDosageForm)
+        assertTrue(verified.isNonPillDosageForm)
+        assertTrue(syrup.isNonPillDosageForm)
+    }
 }

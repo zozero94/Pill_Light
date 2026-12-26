@@ -1464,11 +1464,24 @@ private fun ScannedDrugCard(
     drug: DrugSummary,
     onRemoveClick: () -> Unit,
 ) {
+    val isUnverified = !drug.isMfdsVerified
+    val subtitleText = when {
+        isUnverified && (
+            drug.oneLineEfficacy.isBlank() ||
+                drug.oneLineEfficacy.startsWith("처방약 (약봉투")
+            ) -> "봉투에 적힌 약 이름과 같은지 확인해 주세요"
+        else -> drug.oneLineEfficacy
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(YakColors.CardWhite, RoundedCornerShape(20.dp))
-            .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(20.dp))
+            .border(
+                width = if (isUnverified) 1.5.dp else 1.dp,
+                color = if (isUnverified) YakColors.WarnYellow else YakColors.BorderSubtle,
+                shape = RoundedCornerShape(20.dp),
+            )
             .padding(16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1477,14 +1490,48 @@ private fun ScannedDrugCard(
             imageUrl = drug.pillImageUrl,
             contentDescription = drug.name,
             drugName = drug.name,
-            containerColor = YakColors.SafeGreenTintSoft,
-            modifier = Modifier.size(52.dp),
+            containerColor = if (isUnverified) YakColors.WarnYellowTint else YakColors.SafeGreenTintSoft,
+            modifier = Modifier
+                .size(52.dp)
+                .then(
+                    if (isUnverified) {
+                        Modifier.border(1.dp, YakColors.WarnYellow, RoundedCornerShape(14.dp))
+                    } else {
+                        Modifier
+                    },
+                ),
             cornerRadius = 14.dp,
         )
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
+            if (isUnverified) {
+                Row(
+                    modifier = Modifier
+                        .padding(bottom = 2.dp)
+                        .background(YakColors.WarnYellow, RoundedCornerShape(999.dp))
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                        .testTag("${YakTestTags.DUR_UNVERIFIED_BADGE_PREFIX}${drug.itemSeq}"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = "⚠",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = YakColors.OnYellowDark,
+                    )
+                    Text(
+                        text = "식약처 미확인",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = YakColors.OnYellowDark,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
             Text(
                 text = drug.name,
                 fontSize = 16.sp,
@@ -1493,9 +1540,9 @@ private fun ScannedDrugCard(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (drug.oneLineEfficacy.isNotBlank()) {
+            if (subtitleText.isNotBlank()) {
                 Text(
-                    text = drug.oneLineEfficacy,
+                    text = subtitleText,
                     fontSize = 13.sp,
                     color = YakColors.TextSecondary,
                     maxLines = 2,

@@ -28,7 +28,7 @@ data class DrugSummary(
 
     private companion object {
         val DOSAGE_SUFFIX_REGEX = Regex(
-            "\\d+(\\.\\d+)?\\s*(mg|mcg|g|ml|iu|밀리그램|밀리그람|그램|밀리리터|정|캡슐|포|회)(\\s*/\\s*\\d*(\\.\\d+)?\\s*(mg|mcg|g|ml|iu|밀리그램|밀리그람|그램|밀리리터|정|캡슐|포))?",
+            "(?:\\d+(?:\\.\\d+)?(?:\\s*/\\s*\\d+(?:\\.\\d+)?)?\\s*(?:mg|mcg|g|ml|iu|밀리그램|밀리그람|밀리그|밀리|그램|그람|밀리리터|정|캡슐|포|회)(?:\\s*/\\s*\\d*(?:\\.\\d+)?\\s*(?:mg|mcg|g|ml|iu|밀리그램|밀리그람|밀리그|밀리|그램|그람|밀리리터|정|캡슐|포)?)?|\\d+(?:\\.\\d+)?\\s*/\\s*\\d+(?:\\.\\d+)?)",
             RegexOption.IGNORE_CASE,
         )
         val NON_PILL_FORM_REGEX = Regex(

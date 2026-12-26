@@ -243,6 +243,7 @@ object YakTestTags {
     const val DUR_REGISTER_ALARMS_BTN = "dur_register_alarms_btn"
     const val DUR_CONFLICT_CARD_PREFIX = "dur_conflict_card_"
     const val DUR_REMOVE_DRUG_BTN_PREFIX = "dur_remove_drug_btn_"
+    const val DUR_UNVERIFIED_BADGE_PREFIX = "dur_unverified_badge_"
     const val DUR_RETRY_CAPTURE_BTN = "dur_retry_capture_btn"
     const val DUR_DISMISS_WITHOUT_ALARM_BTN = "dur_dismiss_without_alarm_btn"
     const val DUR_QUICK_ADD_BTN = "dur_quick_add_btn"
