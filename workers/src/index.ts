@@ -171,7 +171,7 @@ const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const DRUG_PRUNE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const UNMATCHED_PRUNE_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 const GEMINI_TOTAL_BUDGET_MS = 20_000;
-const GEMINI_PER_MODEL_TIMEOUT_MS = 9_500;
+const GEMINI_PER_MODEL_TIMEOUT_MS = 15_000;
 const DEFAULT_EFFICACY_FALLBACK = "처방약 (약봉투 복약안내 확인)";
 const EXTENDED_RELEASE_CAUTION = "쪼개 먹기 금지";
 const QUOTA_ERROR_REGEX = /free tier daily row (write|read) limit/i;
@@ -418,7 +418,7 @@ async function handleBagParse(
     cleanBase64,
     mimeType,
     "fast",
-    14_000,
+    18_000,
   );
   if (!routeOutcome.extracted) {
     ctx.waitUntil(rollbackQuota(env.PILL_LIGHT_DB, consumed, kstDate));
@@ -447,9 +447,9 @@ async function handleBagParse(
   let modelUsedLabel = extracted.model;
 
   // Escalation Trigger 1: 0 drugs detected in fast pass -> retry once with accurate tier
-  if (uniqueNames.length === 0 && Date.now() - startedAt < 12_000) {
+  if (uniqueNames.length === 0 && Date.now() - startedAt < 18_000) {
     alreadyEscalated = true;
-    const pass2Budget = Math.min(12_000, 26_000 - (Date.now() - startedAt));
+    const pass2Budget = Math.min(15_000, 30_000 - (Date.now() - startedAt));
     const pass2Route = await extractWithGeoRouting(
       request,
       env,
@@ -509,9 +509,9 @@ async function handleBagParse(
   // Escalation Trigger 2: >=1 unmatched ocr_* drug -> retry once with accurate tier, reusing matched Pass 1 results
   const pass1MatchedCount = enrichedResults.filter((r) => !r.drug.itemSeq.startsWith("ocr_")).length;
   const pass1UnmatchedCount = enrichedResults.length - pass1MatchedCount;
-  if (pass1UnmatchedCount > 0 && !alreadyEscalated && Date.now() - startedAt < 16_000) {
+  if (pass1UnmatchedCount > 0 && !alreadyEscalated && Date.now() - startedAt < 18_000) {
     alreadyEscalated = true;
-    const pass2Budget = Math.min(12_000, 26_000 - (Date.now() - startedAt));
+    const pass2Budget = Math.min(15_000, 30_000 - (Date.now() - startedAt));
     const pass2Route = await extractWithGeoRouting(
       request,
       env,
@@ -1291,6 +1291,7 @@ async function extractPrescriptionWithGemini(
   };
 
   const models = tier === "accurate" ? GEMINI_ACCURATE_MODELS : GEMINI_FAST_MODELS;
+  const resolution = tier === "accurate" ? "ultra_high" : "high";
   const deadlineAt = Date.now() + totalBudgetMs;
   let lastHttpStatus = 0;
   let isGeoBlocked = false;
@@ -1298,7 +1299,7 @@ async function extractPrescriptionWithGemini(
   for (const model of models) {
     const remainingMs = deadlineAt - Date.now();
     if (remainingMs < 3_000) break;
-    const timeoutMs = Math.min(tier === "accurate" ? 11_000 : GEMINI_PER_MODEL_TIMEOUT_MS, remainingMs);
+    const timeoutMs = Math.min(GEMINI_PER_MODEL_TIMEOUT_MS, remainingMs);
     const generationConfig = buildGeminiGenerationConfig(model);
 
     try {
@@ -1308,7 +1309,7 @@ async function extractPrescriptionWithGemini(
         system_instruction: systemInstruction,
         input: [
           { type: "text", text: prompt },
-          { type: "image", data: cleanBase64, mime_type: mimeType, resolution: "ultra_high" },
+          { type: "image", data: cleanBase64, mime_type: mimeType, resolution },
         ],
         response_format: responseFormat,
       };
@@ -1337,6 +1338,8 @@ async function extractPrescriptionWithGemini(
           JSON.stringify({
             event: "gemini_http_error",
             model,
+            tier,
+            resolution,
             status: resp.status,
             isGeoBlocked,
           }),
@@ -1374,6 +1377,8 @@ async function extractPrescriptionWithGemini(
         JSON.stringify({
           event: "gemini_fetch_error",
           model,
+          tier,
+          resolution,
           error: err instanceof Error ? err.message : String(err),
         }),
       );
