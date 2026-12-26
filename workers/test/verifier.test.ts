@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   buildMasterIndexFields,
   computeVisualJamoDistance,
+  extractCoreProductStem,
   extractDosageFormCategory,
   extractDosageNumbers,
   extractHangulJungseongSkeleton,
@@ -429,4 +430,68 @@ test("prefixRangeBounds produces tight B-tree upper bounds and handles edge case
   assert.deepEqual(prefixRangeBounds("TYL"), { lower: "TYL", upper: "TYM" });
   assert.equal(prefixRangeBounds("\uD7FF"), null);
   assert.equal(prefixRangeBounds(String.fromCodePoint(0x10ffff)), null);
+});
+
+test("exact-choseong vowel OCR recovery matches 마운자르프로필드펜주5밀 even with stale D1 index fields", () => {
+  const fullName = "마운자로프리필드펜주5밀리그램/0.5밀리리터(터제파타이드)";
+  assert.equal(extractCoreProductStem(fullName), "마운자로프리필드펜");
+  assert.equal(extractDosageFormCategory(fullName), "LIQUID");
+  assert.equal(isNonPillDosageForm(fullName), true);
+
+  assert.equal(extractCoreProductStem("마운자르프로필드펜주5밀"), "마운자르프로필드펜");
+  assert.equal(extractDosageFormCategory("마운자르프로필드펜주5밀"), "LIQUID");
+
+  const staleTarget = {
+    itemSeq: "202301984",
+    itemName: fullName,
+    stem: "마운자로프리필드펜주리터",
+    formCat: "OTHER",
+    isEr: 0,
+    dosageKey: "5/0.5",
+  };
+  const distractors = [
+    {
+      itemSeq: "202301983",
+      itemName: "마운자로프리필드펜주2.5밀리그램/0.5밀리리터(터제파타이드)",
+      stem: "마운자로프리필드펜주리터",
+      formCat: "OTHER",
+      isEr: 0,
+      dosageKey: "2.5/0.5",
+    },
+    {
+      itemSeq: "202301985",
+      itemName: "마운자로프리필드펜주7.5밀리그램/0.5밀리리터(터제파타이드)",
+      stem: "마운자로프리필드펜주리터",
+      formCat: "OTHER",
+      isEr: 0,
+      dosageKey: "7.5/0.5",
+    },
+    {
+      itemSeq: "202400101",
+      itemName: "마운자로퀵펜주5밀리그램/0.6밀리리터(터제파타이드)",
+      ...buildMasterIndexFields("마운자로퀵펜주5밀리그램/0.6밀리리터(터제파타이드)"),
+    },
+  ];
+
+  const matched = pickBestMasterTypoMatch("마운자르프로필드펜주5밀", [staleTarget, ...distractors]);
+  assert.equal(matched?.itemSeq, "202301984");
+
+  // Negative: mismatched dosage must be blocked
+  assert.equal(pickBestMasterTypoMatch("마운자르프로필드펜주10밀", [staleTarget]), null);
+
+  // Negative: mismatched form category must be blocked
+  assert.equal(pickBestMasterTypoMatch("마운자르프로필드펜정5밀", [staleTarget]), null);
+
+  // Negative: ambiguous 6+ char same-choseong pair must be blocked
+  const ambigA = {
+    itemSeq: "1001",
+    itemName: "대한이부프로펜정",
+    ...buildMasterIndexFields("대한이부프로펜정"),
+  };
+  const ambigB = {
+    itemSeq: "1002",
+    itemName: "대혼이부프로펜정",
+    ...buildMasterIndexFields("대혼이부프로펜정"),
+  };
+  assert.equal(pickBestMasterTypoMatch("대훈이부프로펜정", [ambigA, ambigB]), null);
 });

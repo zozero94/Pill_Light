@@ -2669,6 +2669,23 @@ async function resolveCanonicalFromDrugMaster(
     );
   }
 
+  if (stemLen >= 6) {
+    const stemChoseongBounds = prefixRangeBounds(extractChoseong(stem));
+    if (stemChoseongBounds) {
+      statements.push(
+        db
+          .prepare(
+            `SELECT item_seq, item_name, stem, stem_len, form_cat, is_er, dosage_key,
+                    ingr_name, drug_class, pill_image_url, permit_date
+             FROM drug_master
+             WHERE choseong >= ?1 AND choseong < ?2
+             LIMIT 40`,
+          )
+          .bind(stemChoseongBounds.lower, stemChoseongBounds.upper),
+      );
+    }
+  }
+
   const batchResults = await db.batch<DrugMasterRow>(statements);
   const bySeq = new Map<string, DrugMasterRow>();
   for (const res of batchResults) {
