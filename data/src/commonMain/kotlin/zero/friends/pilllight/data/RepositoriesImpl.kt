@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withTimeoutOrNull
 import zero.friends.pilllight.core.model.ActiveMedication
+import zero.friends.pilllight.core.model.AddDrugToBagOutcome
 import zero.friends.pilllight.core.model.BagDetailTarget
 import zero.friends.pilllight.core.model.BagFolder
 import zero.friends.pilllight.core.model.BagScanStage
@@ -81,6 +82,9 @@ class HybridDrugCatalogRepository(
     @Volatile
     private var dynamicDrugs: Map<ItemSeq, DrugSummary> = emptyMap()
 
+    @Volatile
+    private var enrichedByItemSeq: Map<ItemSeq, DrugSummary> = emptyMap()
+
     override suspend fun getAllDrugs(): List<DrugSummary> {
         val base = seeded.getAllDrugs()
         val extra = dynamicDrugs
@@ -108,6 +112,9 @@ class HybridDrugCatalogRepository(
         if (!drug.isMfdsVerified) {
             return drug
         }
+        enrichedByItemSeq[drug.itemSeq]?.let { cached ->
+            return cached
+        }
 
         val enriched = withTimeoutOrNull(ENRICH_TIMEOUT) {
             edgeApi.enrichDrug(itemSeq = drug.itemSeq, name = drug.name)
@@ -127,6 +134,10 @@ class HybridDrugCatalogRepository(
         val updated = LinkedHashMap(dynamicDrugs)
         updated[nextDrug.itemSeq] = nextDrug
         dynamicDrugs = updated
+        val updatedEnriched = LinkedHashMap(enrichedByItemSeq)
+        updatedEnriched[drug.itemSeq] = nextDrug
+        updatedEnriched[nextDrug.itemSeq] = nextDrug
+        enrichedByItemSeq = updatedEnriched
         return nextDrug
     }
 
@@ -678,39 +689,10 @@ class RoomMedicationRepository(
     override suspend fun addDrugToCardGroup(
         cardGroupId: CardGroupId,
         drug: DrugSummary,
-    ): Boolean {
-        val groupMeds = dao.getAll()
-            .map { it to it.toDomain() }
-            .filter { !it.second.isCompleted && it.second.effectiveCardGroupId == cardGroupId }
-        if (groupMeds.isEmpty()) return false
-
-        val normalizedName = drug.name.trim().lowercase()
-        val isDuplicate = groupMeds.any { (_, domain) ->
-            (drug.itemSeq.isNotBlank() && domain.drug.itemSeq == drug.itemSeq) ||
-                domain.drug.name.trim().lowercase() == normalizedName
-        }
-        if (isDuplicate) return false
-
-        val anchor = groupMeds.firstOrNull { it.first.alarmEnabled }?.first ?: groupMeds.first().first
-        val anchorRxId = anchor.prescriptionId.ifBlank { anchor.id }
-        val newEntity = anchor.copy(
-            id = "$anchorRxId-added-${drug.itemSeq.value.ifBlank { "drug" }}-${++addedMedicationSeq}-${Random.nextInt(1000, 10000)}",
-            itemSeq = drug.itemSeq.value,
-            name = drug.name,
-            ingredientCode = drug.ingredientCode.value,
-            ingredientName = drug.ingredientName,
-            efficacyGroup = drug.efficacyGroup,
-            oneLineEfficacy = drug.oneLineEfficacy,
-            cautionTag = drug.cautionTag,
-            isExtendedRelease = drug.isExtendedRelease,
-            pillImageUrl = drug.pillImageUrl,
-            catalogRevision = drug.catalogRevision,
-            drugClass = drug.drugClass,
-            prescriptionId = anchorRxId,
-        )
-        dao.upsertAll(listOf(newEntity))
-        return true
-    }
+    ): AddDrugToBagOutcome = dao.addDrugToCardGroupAtomic(
+        cardGroupId = cardGroupId.value,
+        drug = drug,
+    )
 
     override suspend fun getStreakDays(): Int =
         dao.getStreakDays() ?: 0
@@ -828,9 +810,6 @@ class RoomMedicationRepository(
 
         @Volatile
         var customScheduleRevisionSeq: Long = 0L
-
-        @Volatile
-        var addedMedicationSeq: Long = 0L
     }
 }
 

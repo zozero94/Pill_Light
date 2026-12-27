@@ -3,6 +3,7 @@ package zero.friends.pilllight.domain.repository
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import zero.friends.pilllight.core.model.ActiveMedication
+import zero.friends.pilllight.core.model.AddDrugToBagOutcome
 import zero.friends.pilllight.core.model.BagDetailTarget
 import zero.friends.pilllight.core.model.BagFolder
 import zero.friends.pilllight.core.model.BagScanStage
@@ -104,7 +105,10 @@ interface MedicationRepository {
     ): TakeDoseOutcome
 
     suspend fun updateMedication(medication: ActiveMedication)
-    suspend fun addDrugToCardGroup(cardGroupId: CardGroupId, drug: DrugSummary): Boolean = false
+    suspend fun addDrugToCardGroup(
+        cardGroupId: CardGroupId,
+        drug: DrugSummary,
+    ): AddDrugToBagOutcome = AddDrugToBagOutcome.BagNotFound
     suspend fun getStreakDays(): Int
     suspend fun incrementStreakDays(): Int
 }

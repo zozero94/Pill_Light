@@ -6,8 +6,11 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Update
+import kotlin.random.Random
 import kotlinx.coroutines.flow.Flow
+import zero.friends.pilllight.core.model.AddDrugToBagOutcome
 import zero.friends.pilllight.core.model.DoseScheduleStatus
+import zero.friends.pilllight.core.model.DrugSummary
 import zero.friends.pilllight.core.model.EpochMinute
 import zero.friends.pilllight.core.model.PrescriptionId
 import zero.friends.pilllight.core.model.TakeDoseOutcome
@@ -392,6 +395,64 @@ interface MedicationDao {
     suspend fun incrementAndGetStreak(): Int {
         incrementStreakAtomic()
         return getStreakDays() ?: 1
+    }
+
+    @Query(
+        "SELECT * FROM active_medication " +
+            "WHERE completedAtEpochMinute IS NULL " +
+            "AND (cardGroupId = :cardGroupId " +
+            "OR (cardGroupId = '' AND (prescriptionId = :cardGroupId OR (prescriptionId = '' AND id = :cardGroupId)))) " +
+            "ORDER BY alarmEnabled DESC, sortOrder ASC, nextAlarmEpochMinute ASC, prescriptionId ASC, id ASC",
+    )
+    suspend fun getActiveMedicationsInCardGroup(cardGroupId: String): List<ActiveMedicationEntity>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM active_medication WHERE id = :id)")
+    suspend fun existsMedicationId(id: String): Boolean
+
+    @Transaction
+    suspend fun addDrugToCardGroupAtomic(
+        cardGroupId: String,
+        drug: DrugSummary,
+    ): AddDrugToBagOutcome {
+        if (drug.name.isBlank()) return AddDrugToBagOutcome.BagNotFound
+        val groupMeds = getActiveMedicationsInCardGroup(cardGroupId)
+        if (groupMeds.isEmpty()) return AddDrugToBagOutcome.BagNotFound
+
+        val normalizedName = drug.name.trim().lowercase()
+        val drugItemSeq = drug.itemSeq.value.trim()
+        val isDuplicate = groupMeds.any { existing ->
+            (drugItemSeq.isNotEmpty() && existing.itemSeq.trim() == drugItemSeq) ||
+                existing.name.trim().lowercase() == normalizedName
+        }
+        if (isDuplicate) return AddDrugToBagOutcome.AlreadyExists
+
+        val anchor = groupMeds.first()
+        val anchorRxId = anchor.prescriptionId.ifBlank { anchor.id }
+        val existingIds = groupMeds.map { it.id }.toSet()
+        val itemToken = drugItemSeq.ifBlank { "drug" }
+        var newId: String
+        do {
+            val randomToken = Random.nextLong(0L, Long.MAX_VALUE).toString(36)
+            newId = "$anchorRxId-added-$itemToken-$randomToken"
+        } while (newId in existingIds || existsMedicationId(newId))
+
+        val newEntity = anchor.copy(
+            id = newId,
+            itemSeq = drug.itemSeq.value,
+            name = drug.name,
+            ingredientCode = drug.ingredientCode.value,
+            ingredientName = drug.ingredientName,
+            efficacyGroup = drug.efficacyGroup,
+            oneLineEfficacy = drug.oneLineEfficacy,
+            cautionTag = drug.cautionTag,
+            isExtendedRelease = drug.isExtendedRelease,
+            pillImageUrl = drug.pillImageUrl,
+            catalogRevision = drug.catalogRevision,
+            drugClass = drug.drugClass,
+            prescriptionId = anchorRxId,
+        )
+        upsertAll(listOf(newEntity))
+        return AddDrugToBagOutcome.Added
     }
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)

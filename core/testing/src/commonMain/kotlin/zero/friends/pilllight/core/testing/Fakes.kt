@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import zero.friends.pilllight.core.model.ActiveMedication
+import zero.friends.pilllight.core.model.AddDrugToBagOutcome
 import zero.friends.pilllight.core.model.BagDetailTarget
 import zero.friends.pilllight.core.model.BagFolder
 import zero.friends.pilllight.core.model.BagScanStage
@@ -38,6 +39,7 @@ import zero.friends.pilllight.domain.repository.BagScannerRepository
 import zero.friends.pilllight.domain.repository.DrugCatalogRepository
 import zero.friends.pilllight.domain.repository.MedicationRepository
 import zero.friends.pilllight.domain.usecase.DoseScheduleCalculator
+import zero.friends.pilllight.domain.usecase.isDuplicateDrugInBag
 
 class FakeClockProvider(
     var epochMinutes: EpochMinute = EpochMinute(clockTime(12, 20).inWholeMinutes),
@@ -732,18 +734,24 @@ class FakeMedicationRepository(
     override suspend fun addDrugToCardGroup(
         cardGroupId: CardGroupId,
         drug: DrugSummary,
-    ): Boolean {
-        val groupMeds = flow.value.filter { !it.isCompleted && it.effectiveCardGroupId == cardGroupId }
-        if (groupMeds.isEmpty()) return false
+    ): AddDrugToBagOutcome {
+        if (drug.name.isBlank()) return AddDrugToBagOutcome.BagNotFound
+        val groupMeds = flow.value
+            .filter { !it.isCompleted && it.effectiveCardGroupId == cardGroupId }
+            .sortedWith(
+                compareByDescending<ActiveMedication> { it.isScheduled }
+                    .thenBy { it.sortOrder }
+                    .thenBy { it.scheduledOrNull?.nextAlarmAt?.value ?: Long.MAX_VALUE }
+                    .thenBy { it.effectivePrescriptionId.value }
+                    .thenBy { it.id.value },
+            )
+        if (groupMeds.isEmpty()) return AddDrugToBagOutcome.BagNotFound
 
-        val normalizedName = drug.name.trim().lowercase()
-        val isDuplicate = groupMeds.any { med ->
-            (drug.itemSeq.isNotBlank() && med.drug.itemSeq == drug.itemSeq) ||
-                med.drug.name.trim().lowercase() == normalizedName
+        if (isDuplicateDrugInBag(groupMeds.map { it.drug }, drug)) {
+            return AddDrugToBagOutcome.AlreadyExists
         }
-        if (isDuplicate) return false
 
-        val anchor = groupMeds.firstOrNull { it.isScheduled } ?: groupMeds.first()
+        val anchor = groupMeds.first()
         val anchorRxId = anchor.effectivePrescriptionId
         val newMed = anchor.copy(
             id = MedicationId("${anchorRxId.value}-added-${drug.itemSeq.value.ifBlank { "drug" }}-${++addedMedSeq}"),
@@ -751,8 +759,7 @@ class FakeMedicationRepository(
             prescriptionId = anchorRxId,
         )
         flow.update { list -> (list + newMed).sortedWith(alarmOrder) }
-        timelineVersionFlow.update { it + 1 }
-        return true
+        return AddDrugToBagOutcome.Added
     }
 
     override suspend fun getStreakDays(): Int = streakFlow.value

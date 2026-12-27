@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.runTest
 import zero.friends.pilllight.core.model.ActiveMedication
+import zero.friends.pilllight.core.model.AddDrugToBagOutcome
 import zero.friends.pilllight.core.model.BagDetailTarget
 import zero.friends.pilllight.core.model.CardGroupId
 import zero.friends.pilllight.core.model.CustomScheduleSpec
@@ -256,6 +257,29 @@ class RoomMedicationRepositoryTest {
                 current.filterValues { it.id !in idSet }
             }
         }
+
+        override suspend fun getActiveMedicationsInCardGroup(cardGroupId: String): List<ActiveMedicationEntity> =
+            items.value.values
+                .filter { med ->
+                    med.completedAtEpochMinute == null && (
+                        med.cardGroupId == cardGroupId ||
+                            (
+                                med.cardGroupId.isEmpty() && (
+                                    med.prescriptionId == cardGroupId ||
+                                        (med.prescriptionId.isEmpty() && med.id == cardGroupId)
+                                    )
+                                )
+                        )
+                }
+                .sortedWith(
+                    compareByDescending<ActiveMedicationEntity> { it.alarmEnabled }
+                        .thenBy { it.sortOrder }
+                        .thenBy { it.nextAlarmEpochMinute }
+                        .thenBy { it.prescriptionId }
+                        .thenBy { it.id },
+                )
+
+        override suspend fun existsMedicationId(id: String): Boolean = id in items.value
     }
 
     @Test
@@ -807,10 +831,15 @@ class RoomMedicationRepositoryTest {
             alarmEpochMinutes = listOf(slot),
         )
 
-        assertTrue(repo.addDrugToCardGroup(CardGroupId("grp-base"), addedDrug))
+        assertEquals(AddDrugToBagOutcome.Added, repo.addDrugToCardGroup(CardGroupId("grp-base"), addedDrug))
         // Duplicate by itemSeq or normalized name must be rejected
-        assertFalse(repo.addDrugToCardGroup(CardGroupId("grp-base"), addedDrug))
-        assertFalse(repo.addDrugToCardGroup(CardGroupId("grp-base"), DrugSummary(ItemSeq("999"), "  위장약  ")))
+        assertEquals(AddDrugToBagOutcome.AlreadyExists, repo.addDrugToCardGroup(CardGroupId("grp-base"), addedDrug))
+        assertEquals(
+            AddDrugToBagOutcome.AlreadyExists,
+            repo.addDrugToCardGroup(CardGroupId("grp-base"), DrugSummary(ItemSeq("999"), "  위장약  ")),
+        )
+        // Missing or blank drug returns BagNotFound
+        assertEquals(AddDrugToBagOutcome.BagNotFound, repo.addDrugToCardGroup(CardGroupId("missing"), addedDrug))
 
         val allMeds = repo.getActiveMedications()
         assertEquals(2, allMeds.size)
@@ -823,5 +852,78 @@ class RoomMedicationRepositoryTest {
 
         val window = repo.loadInitialTimelineWindow(pageSize = 20)
         assertEquals(setOf("감기약", "위장약"), window.slots.single().drugs.map { it.name }.toSet())
+
+        // Completed group rejects additions with BagNotFound
+        repo.completeCardGroup(CardGroupId("grp-base"), completedAt = EpochMinute(2000L))
+        assertEquals(
+            AddDrugToBagOutcome.BagNotFound,
+            repo.addDrugToCardGroup(CardGroupId("grp-base"), DrugSummary(ItemSeq("3"), "추가약")),
+        )
+    }
+
+    @Test
+    fun addDrugToCardGroupHandlesEnglishCaseDuplicatesBlankItemSeqPrnAndMergedAnchorDeterministically() = runTest {
+        val dao = FakeMedicationDao()
+        val repo = RoomMedicationRepository(dao)
+
+        // PRN group with English name
+        repo.registerPrnMedication(
+            ActiveMedication(
+                id = MedicationId("rx-prn"),
+                prescriptionId = PrescriptionId("rx-prn"),
+                drug = DrugSummary(ItemSeq("10"), "Tylenol"),
+                schedule = DosageSchedule.AsNeeded,
+                cardGroupId = CardGroupId("grp-prn"),
+            ),
+        )
+        assertEquals(
+            AddDrugToBagOutcome.AlreadyExists,
+            repo.addDrugToCardGroup(CardGroupId("grp-prn"), DrugSummary(ItemSeq("99"), "  tylenol ")),
+        )
+        // Two drugs with blank itemSeq must both be inserted with distinct PKs
+        assertEquals(
+            AddDrugToBagOutcome.Added,
+            repo.addDrugToCardGroup(CardGroupId("grp-prn"), DrugSummary(ItemSeq(""), "CustomAlpha")),
+        )
+        assertEquals(
+            AddDrugToBagOutcome.Added,
+            repo.addDrugToCardGroup(CardGroupId("grp-prn"), DrugSummary(ItemSeq(""), "CustomBeta")),
+        )
+        assertEquals(3, repo.getActiveMedications().size)
+
+        // Merged card picks anchor deterministically (sortOrder -> nextAlarm -> prescriptionId -> id)
+        val sameSlot = EpochMinute(8 * 60L)
+        repo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("rx-b"),
+                    prescriptionId = PrescriptionId("rx-b"),
+                    drug = DrugSummary(ItemSeq("21"), "처방B"),
+                    schedule = DosageSchedule.Scheduled(1, 5, 5, sameSlot),
+                    cardGroupId = CardGroupId("grp-merged"),
+                    sortOrder = 2,
+                ),
+            ),
+            alarmEpochMinutes = listOf(sameSlot),
+        )
+        repo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("rx-a"),
+                    prescriptionId = PrescriptionId("rx-a"),
+                    drug = DrugSummary(ItemSeq("20"), "처방A"),
+                    schedule = DosageSchedule.Scheduled(1, 10, 10, sameSlot),
+                    cardGroupId = CardGroupId("grp-merged"),
+                    sortOrder = 1,
+                ),
+            ),
+            alarmEpochMinutes = listOf(sameSlot),
+        )
+        assertEquals(
+            AddDrugToBagOutcome.Added,
+            repo.addDrugToCardGroup(CardGroupId("grp-merged"), DrugSummary(ItemSeq("22"), "추가약")),
+        )
+        val mergedAdded = repo.getActiveMedications().first { it.drug.itemSeq == ItemSeq("22") }
+        assertEquals(PrescriptionId("rx-a"), mergedAdded.prescriptionId)
     }
 }

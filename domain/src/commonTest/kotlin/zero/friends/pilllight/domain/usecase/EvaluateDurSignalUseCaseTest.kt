@@ -157,4 +157,21 @@ class EvaluateDurSignalUseCaseTest {
         assertEquals(DurAlertType.INGREDIENT_DUPLICATE, warnResult.alerts.single().type)
         assertTrue(warnResult.alerts.single().reason.contains("아세트아미노펜"))
     }
+
+    @Test
+    fun intraBagDuplicateIngredientWarnsWhileDistinctSameEfficacyStaysSafe() = runTest {
+        val dupResult = useCase(newDrugs = listOf(tylenol, codewon), existingDrugs = emptyList())
+        assertEquals(DurSignal.WARN, dupResult.overallSignal)
+        assertEquals(1, dupResult.alerts.size)
+        val alert = dupResult.alerts.single()
+        assertEquals(DurAlertType.INGREDIENT_DUPLICATE, alert.type)
+        assertTrue(alert.isIntraPrescription)
+        assertTrue(alert.reason.contains("아세트아미노펜"))
+
+        val levocetirizine = DrugSummary(ItemSeq("11"), "레보코나진정", IngredientCode("INGR_LEVO"), "레보세티리진", "항히스타민제", "항히스타민제")
+        val chlorpheniramine = DrugSummary(ItemSeq("12"), "페니라민정", IngredientCode("INGR_CHLO"), "클로르페니라민", "항히스타민제", "항히스타민제")
+        val sameClassResult = useCase(newDrugs = listOf(levocetirizine, chlorpheniramine), existingDrugs = emptyList())
+        assertEquals(DurSignal.SAFE, sameClassResult.overallSignal)
+        assertTrue(sameClassResult.alerts.isEmpty())
+    }
 }

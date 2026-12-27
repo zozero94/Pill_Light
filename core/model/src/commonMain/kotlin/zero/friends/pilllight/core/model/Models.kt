@@ -202,6 +202,12 @@ data class DurAlert(
     val isIntraPrescription: Boolean = false,
 )
 
+sealed interface AddDrugToBagOutcome {
+    data object Added : AddDrugToBagOutcome
+    data object AlreadyExists : AddDrugToBagOutcome
+    data object BagNotFound : AddDrugToBagOutcome
+}
+
 @Serializable
 data class DurCheckResult(
     val overallSignal: DurSignal,

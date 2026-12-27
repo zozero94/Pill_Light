@@ -79,7 +79,7 @@ class EvaluateDurSignalUseCase(
             }
         }
 
-        // Also check within the newly scanned bag itself
+        // Also check within the newly scanned/single bag itself (contraindications & exact ingredient duplicates; skip broad efficacy duplicates)
         for (i in newDrugs.indices) {
             for (j in i + 1 until newDrugs.size) {
                 val a = newDrugs[i]
@@ -91,6 +91,20 @@ class EvaluateDurSignalUseCase(
                         newDrugName = a.name,
                         conflictingDrugName = b.name,
                         reason = "처방전 내 병용금기 조합이 감지되었어요",
+                        newDrugItemSeq = a.itemSeq,
+                        newDrugIngredientName = a.ingredientName,
+                        conflictingDrugItemSeq = b.itemSeq,
+                        conflictingDrugIngredientName = b.ingredientName,
+                        isIntraPrescription = true,
+                    )
+                } else if (hasOverlappingIngredient(a, b)) {
+                    val overlappedIngredient = findOverlappingIngredientName(a, b) ?: a.ingredientName
+                    alerts += DurAlert(
+                        type = DurAlertType.INGREDIENT_DUPLICATE,
+                        severity = DurSignal.WARN,
+                        newDrugName = a.name,
+                        conflictingDrugName = b.name,
+                        reason = "$overlappedIngredient 성분이 겹쳐요. 같은 성분의 약이 한 봉투에 들어 있지 않은지 확인해 주세요",
                         newDrugItemSeq = a.itemSeq,
                         newDrugIngredientName = a.ingredientName,
                         conflictingDrugItemSeq = b.itemSeq,
