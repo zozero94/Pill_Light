@@ -2,8 +2,10 @@ appId: ${APP_ID}
 ---
 - launchApp:
     clearState: true
-- tapOn:
-    id: "permission_allow_btn"
+- extendedWaitUntil:
+    visible:
+      id: "home_open_monthly_calendar_btn"
+    timeout: 20000
 - tapOn:
     id: "home_open_monthly_calendar_btn"
 - assertVisible:
