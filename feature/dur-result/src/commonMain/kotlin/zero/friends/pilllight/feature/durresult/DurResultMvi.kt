@@ -1163,7 +1163,7 @@ private fun DurAnalyzingCopy(
             "신호등을 돌려 안전한지\n확인하고 있어요"
         }
         val subtitle = if (isDeepScan) {
-            "정확한 확인을 위해 조금 더 걸려요 (약 10초)"
+            "정확한 확인을 위해 조금 더 걸려요"
         } else {
             "먹고 있는 상비약·영양제와 성분 충돌 대조 중..."
         }
