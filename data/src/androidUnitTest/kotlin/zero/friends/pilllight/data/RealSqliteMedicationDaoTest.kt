@@ -20,6 +20,7 @@ import zero.friends.pilllight.core.model.IngredientCode
 import zero.friends.pilllight.core.model.ItemSeq
 import zero.friends.pilllight.core.model.MedicationId
 import zero.friends.pilllight.core.model.PrescriptionId
+import zero.friends.pilllight.core.model.RestoreBagSchedule
 import zero.friends.pilllight.core.model.UtcOffsetMinutes
 import zero.friends.pilllight.data.source.MIGRATION_3_4
 import zero.friends.pilllight.data.source.PillLightDatabase
@@ -239,6 +240,82 @@ class RealSqliteMedicationDaoTest {
         repo.deleteBagTargetPermanently(BagDetailTarget.CompletedBag(PrescriptionId("rx-cal")))
         assertTrue(repo.getActiveMedications().isEmpty())
         assertTrue(repo.loadTimelineSlotsInRange(kstDayStart, kstDayStart + 2.days).isEmpty())
+    }
+
+    @Test
+    fun restoreCompletedBagUsesRandomIdsPreservesTakenHistoryAndSyncsDenominators() = runTest {
+        val slot1 = kstDayStart + 8.hours
+        val slot2 = kstDayStart + 12.hours + 30.minutes
+        val slot3 = kstDayStart + 18.hours + 30.minutes
+        val med = ActiveMedication(
+            id = MedicationId("rx-hist-0"),
+            prescriptionId = PrescriptionId("rx-hist"),
+            drug = DrugSummary(ItemSeq("55"), "항생제"),
+            schedule = DosageSchedule.Scheduled(dailyCount = 3, remainingDoses = 3, totalDoses = 3, nextAlarmAt = slot1),
+            cardGroupId = CardGroupId("grp-hist"),
+        )
+        repo.registerPrescriptionSchedule(listOf(med), listOf(slot1, slot2, slot3))
+
+        // Take 1st dose -> complete
+        repo.takeTimelineSlot(slot1, slot1 + 5.minutes)
+        assertEquals(1, repo.countTakenSchedules(PrescriptionId("rx-hist")))
+        repo.completeCardGroup(CardGroupId("grp-hist"), completedAt = slot1 + 1.hours)
+
+        // Simulate app restart with a fresh repository instance on the same SQLite DB
+        val restartedRepo = RoomMedicationRepository(db.medicationDao())
+        restartedRepo.restoreCompletedBag(
+            prescriptionId = PrescriptionId("rx-hist"),
+            schedule = RestoreBagSchedule.Scheduled(
+                alarmEpochMinutes = listOf(slot2, slot3),
+                dailyCount = 3,
+                totalDoses = 3,
+                startingDoseNumber = 2,
+                mealRelation = "식후 30분",
+            ),
+        )
+        // Take restored slot2 early, then simulate another restart and restore at exact same minute/doseNumber
+        restartedRepo.takeTimelineSlot(slot2, slot2 - 10.minutes)
+        assertEquals(2, restartedRepo.countTakenSchedules(PrescriptionId("rx-hist")))
+        val afterFirstRestoreGroup = restartedRepo.getActiveMedications().single().effectiveCardGroupId
+        restartedRepo.completeCardGroup(afterFirstRestoreGroup, completedAt = slot2)
+        assertTrue(restartedRepo.getActiveMedications().single().isCompleted)
+
+        val secondRestartRepo = RoomMedicationRepository(db.medicationDao())
+        secondRestartRepo.restoreCompletedBag(
+            prescriptionId = PrescriptionId("rx-hist"),
+            schedule = RestoreBagSchedule.Scheduled(
+                alarmEpochMinutes = listOf(slot2, slot3),
+                dailyCount = 3,
+                totalDoses = 4,
+                startingDoseNumber = 2,
+                mealRelation = "식후 30분",
+            ),
+        )
+        // Existing TAKEN row at slot2 must NOT be overwritten by REPLACE PK collision
+        assertEquals(2, secondRestartRepo.countTakenSchedules(PrescriptionId("rx-hist")))
+
+        // Complete again and do full-cycle restore (startingDoseNumber = 4, totalDoses = 6) -> syncs TAKEN denominators
+        secondRestartRepo.takeTimelineSlot(slot3, slot3 + 1.minutes)
+        assertEquals(3, secondRestartRepo.countTakenSchedules(PrescriptionId("rx-hist")))
+        val afterSecondRestoreGroup = secondRestartRepo.getActiveMedications().single().effectiveCardGroupId
+        secondRestartRepo.completeCardGroup(afterSecondRestoreGroup, completedAt = slot3 + 10.minutes)
+        assertTrue(secondRestartRepo.getActiveMedications().single().isCompleted)
+        val next1 = kstDayStart + 1.days + 8.hours
+        val next2 = kstDayStart + 1.days + 12.hours + 30.minutes
+        val next3 = kstDayStart + 1.days + 18.hours + 30.minutes
+        secondRestartRepo.restoreCompletedBag(
+            prescriptionId = PrescriptionId("rx-hist"),
+            schedule = RestoreBagSchedule.Scheduled(
+                alarmEpochMinutes = listOf(next1, next2, next3),
+                dailyCount = 3,
+                totalDoses = 6,
+                startingDoseNumber = 4,
+                mealRelation = "식후 30분",
+            ),
+        )
+        val takenRows = db.medicationDao().getTakenSchedulesForPrescriptions(listOf("rx-hist"))
+        assertEquals(3, takenRows.size)
+        assertTrue(takenRows.all { it.totalDoses == 6 })
     }
 
     @Test

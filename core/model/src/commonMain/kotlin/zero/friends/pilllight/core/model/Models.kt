@@ -259,6 +259,25 @@ sealed interface BagDetailTarget {
     }
 }
 
+sealed interface RestoreBagSchedule {
+    val mealRelation: String
+    val scheduleSpec: CustomScheduleSpec?
+
+    data class AsNeeded(
+        override val mealRelation: String = "필요시 복용",
+        override val scheduleSpec: CustomScheduleSpec? = null,
+    ) : RestoreBagSchedule
+
+    data class Scheduled(
+        val alarmEpochMinutes: List<EpochMinute>,
+        val dailyCount: Int,
+        val totalDoses: Int,
+        val startingDoseNumber: Int = 1,
+        override val mealRelation: String = "식후 30분",
+        override val scheduleSpec: CustomScheduleSpec? = null,
+    ) : RestoreBagSchedule
+}
+
 @Serializable
 sealed interface DoseRecurrence {
     @Serializable

@@ -19,6 +19,7 @@ import zero.friends.pilllight.core.model.EpochMinute
 import zero.friends.pilllight.core.model.FolderId
 import zero.friends.pilllight.core.model.IngredientCode
 import zero.friends.pilllight.core.model.PrescriptionId
+import zero.friends.pilllight.core.model.RestoreBagSchedule
 import zero.friends.pilllight.core.model.ScannedPrescription
 import zero.friends.pilllight.core.model.TakeDoseOutcome
 import zero.friends.pilllight.core.model.UtcOffsetMinutes
@@ -50,8 +51,6 @@ interface MedicationRepository {
     suspend fun registerPrnMedication(medication: ActiveMedication) {
         addMedications(listOf(medication.copy(schedule = DosageSchedule.AsNeeded, completedAt = null)))
     }
-
-    suspend fun recordPrnDoseTaken(prescriptionId: PrescriptionId, takenAt: EpochMinute) = Unit
 
     suspend fun createFolder(
         name: String,
@@ -89,13 +88,7 @@ interface MedicationRepository {
     suspend fun countTakenSchedules(prescriptionId: PrescriptionId): Int = 0
     suspend fun restoreCompletedBag(
         prescriptionId: PrescriptionId,
-        alarmEnabled: Boolean,
-        alarmEpochMinutes: List<EpochMinute>,
-        dailyCount: Int,
-        totalDoses: Int,
-        startingDoseNumber: Int = 1,
-        mealRelation: String,
-        scheduleSpec: CustomScheduleSpec? = null,
+        schedule: RestoreBagSchedule,
     ) = Unit
     suspend fun deleteCardGroupPermanently(cardGroupId: CardGroupId) = Unit
     suspend fun deleteBagTargetPermanently(target: BagDetailTarget) {

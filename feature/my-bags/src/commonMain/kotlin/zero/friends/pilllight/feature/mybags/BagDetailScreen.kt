@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -48,8 +49,8 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -91,7 +92,7 @@ fun BagDetailScreen(
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .then(
-                    if (state.sheetState !is BagDetailSheetState.Hidden) {
+                    if (state.isSheetVisible) {
                         Modifier.clearAndSetSemantics { hideFromAccessibility() }
                     } else {
                         Modifier
@@ -379,8 +380,13 @@ fun BagDetailScreen(
                                 }
                             }
                         } else {
+                            val hasPreviousSchedule = state.savedScheduleSpec != null || state.totalDoses > 0
                             Text(
-                                text = "알람이 꺼져 있어요 · 스위치를 켜면 일정을 다시 이어가요",
+                                text = if (hasPreviousSchedule) {
+                                    "알람이 꺼져 있어요 · 스위치를 켜면 일정을 다시 이어가요"
+                                } else {
+                                    "알람이 꺼져 있어요 · 스위치를 켜면 복용 일정을 시작해요"
+                                },
                                 fontSize = 13.sp,
                                 color = YakColors.TextSecondary,
                             )
@@ -464,18 +470,22 @@ fun BagDetailScreen(
             ) {
                 if (state.isCompleted) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Min),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Box(
                             modifier = Modifier
                                 .weight(1f)
+                                .fillMaxHeight()
                                 .heightIn(min = 52.dp)
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(YakColors.DangerRedTint)
                                 .clickable(enabled = !state.isMutating, role = Role.Button) {
                                     onIntent(BagDetailIntent.OpenDeleteConfirm)
                                 }
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
                                 .testTag(YakTestTags.BAG_DETAIL_DELETE_BTN),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -484,17 +494,22 @@ fun BagDetailScreen(
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = YakColors.OnDangerRedTint,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                         Box(
                             modifier = Modifier
                                 .weight(1.35f)
+                                .fillMaxHeight()
                                 .heightIn(min = 52.dp)
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(YakColors.SafeGreen)
                                 .clickable(enabled = !state.isMutating, role = Role.Button) {
                                     onIntent(BagDetailIntent.RestoreCompletedBag)
                                 }
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
                                 .testTag(YakTestTags.BAG_DETAIL_RESTORE_BTN),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -503,6 +518,9 @@ fun BagDetailScreen(
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -531,9 +549,7 @@ fun BagDetailScreen(
         }
 
         // Animated Modal Bottom Sheets (Rename / SelectFolder / ConfirmDelete)
-        val activeBottomSheet = state.sheetState.takeUnless {
-            it is BagDetailSheetState.Hidden || it is BagDetailSheetState.EditSchedule
-        }
+        val activeBottomSheet = state.sheetState as? BagDetailSheetState.ModalSheet
         YakAnimatedBottomSheet(
             sheetData = activeBottomSheet,
             onDismiss = { onIntent(BagDetailIntent.DismissSheet) },
@@ -563,10 +579,6 @@ fun BagDetailScreen(
                         onDismiss = { onIntent(BagDetailIntent.DismissSheet) },
                     )
                 }
-
-                BagDetailSheetState.Hidden,
-                BagDetailSheetState.EditSchedule,
-                -> Unit
             }
         }
 

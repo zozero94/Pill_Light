@@ -457,4 +457,182 @@ class BagDetailViewModelTest {
         assertEquals(DosageSchedule.AsNeeded, restoredPrn.schedule)
         assertTrue(prnScheduler.syncedUnifiedSlots.single().isEmpty())
     }
+
+    @Test
+    fun restoreCompletedBagHandlesFullCompletionZeroTakenActiveGuardMinIntervalAndShortWeeklySpec() = runTest(dispatcher) {
+        // 1. Full completion (9/9) -> restore -> take 2 -> complete -> restore again
+        val fullRepo = FakeMedicationRepository()
+        val fullScheduler = FakeAlarmScheduler()
+        val alarms = (0 until 9).map { idx -> EpochMinute((idx + 1) * 8 * 60L) }
+        fullRepo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("rx-full-0"),
+                    prescriptionId = PrescriptionId("rx-full"),
+                    drug = DrugSummary(ItemSeq("1"), "항생제"),
+                    schedule = DosageSchedule.Scheduled(3, 9, 9, alarms.first()),
+                    cardGroupId = CardGroupId("g-full"),
+                ),
+            ),
+            alarmEpochMinutes = alarms,
+        )
+        alarms.forEach { slot -> fullRepo.takeTimelineSlot(slot, slot + 1L) }
+        assertEquals(9, fullRepo.countTakenSchedules(PrescriptionId("rx-full")))
+        assertTrue(fullRepo.getActiveMedications().single().isCompleted)
+
+        val fullVm = BagDetailViewModel(
+            target = BagDetailTarget.CompletedBag(PrescriptionId("rx-full")),
+            medicationRepository = fullRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(100 * 60L), hour = 4, minute = 0),
+            alarmScheduler = fullScheduler,
+            durDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+        fullVm.onIntent(BagDetailIntent.RestoreCompletedBag)
+        advanceUntilIdle()
+
+        val firstRestore = fullRepo.getActiveMedications().single().scheduledOrNull!!
+        assertEquals(9, firstRestore.remainingDoses)
+        assertEquals(18, firstRestore.totalDoses)
+        val firstPending = fullRepo.getPendingAlarmMinutesForPrescriptions(listOf(PrescriptionId("rx-full")))
+        assertEquals(9, firstPending.size)
+        // Take 2 more doses (re-querying live next slot because 08:01 + 5h shifts 12:30 -> 13:01)
+        val slotA = fullRepo.getFirstPendingSlotMinute()!!
+        fullRepo.takeTimelineSlot(slotA, slotA + 1L)
+        val slotB = fullRepo.getFirstPendingSlotMinute()!!
+        fullRepo.takeTimelineSlot(slotB, slotB + 1L)
+        fullRepo.completeCardGroup(fullRepo.getActiveMedications().single().effectiveCardGroupId, slotB + 10L)
+        assertTrue(fullRepo.getActiveMedications().single().isCompleted)
+
+        val secondVm = BagDetailViewModel(
+            target = BagDetailTarget.CompletedBag(PrescriptionId("rx-full")),
+            medicationRepository = fullRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            clockProvider = FakeClockProvider(epochMinutes = slotB + 12 * 60L, hour = 1, minute = 0),
+            alarmScheduler = fullScheduler,
+            durDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+        secondVm.onIntent(BagDetailIntent.RestoreCompletedBag)
+        advanceUntilIdle()
+        val secondRestore = fullRepo.getActiveMedications().single().scheduledOrNull!!
+        assertEquals(7, secondRestore.remainingDoses)
+        assertEquals(18, secondRestore.totalDoses)
+
+        // 2. Zero taken completed bag restores starting from dose 1 with all scheduled alarms
+        val zeroRepo = FakeMedicationRepository()
+        val start = EpochMinute(10 * 24 * 60L + 8 * 60L)
+        zeroRepo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("rx-zero-0"),
+                    prescriptionId = PrescriptionId("rx-zero"),
+                    drug = DrugSummary(ItemSeq("2"), "위장약"),
+                    schedule = DosageSchedule.Scheduled(2, 4, 4, start),
+                    cardGroupId = CardGroupId("g-zero"),
+                ),
+            ),
+            alarmEpochMinutes = listOf(start, start + 600L, start + 1440L, start + 2040L),
+        )
+        zeroRepo.completeCardGroup(CardGroupId("g-zero"), start + 10L)
+        val zeroVm = BagDetailViewModel(
+            target = BagDetailTarget.CompletedBag(PrescriptionId("rx-zero")),
+            medicationRepository = zeroRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            clockProvider = FakeClockProvider(epochMinutes = start + 20L, hour = 8, minute = 20),
+            durDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+        zeroVm.onIntent(BagDetailIntent.RestoreCompletedBag)
+        advanceUntilIdle()
+        val zeroRestored = zeroRepo.getActiveMedications().single().scheduledOrNull!!
+        assertEquals(4, zeroRestored.remainingDoses)
+        assertEquals(4, zeroRestored.totalDoses)
+
+        // 3. Active bag ignores RestoreCompletedBag
+        val activeVm = BagDetailViewModel(
+            target = BagDetailTarget.ActiveGroup(CardGroupId("g-zero")),
+            medicationRepository = zeroRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            clockProvider = FakeClockProvider(epochMinutes = start + 25L, hour = 8, minute = 25),
+            durDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+        val beforeActive = zeroRepo.getActiveMedications().single()
+        activeVm.onIntent(BagDetailIntent.RestoreCompletedBag)
+        advanceUntilIdle()
+        assertEquals(beforeActive, zeroRepo.getActiveMedications().single())
+
+        // 4. Recent lastTakenAt skips slots closer than minIntervalFor(dailyCount = 3 -> 5h)
+        val gapRepo = FakeMedicationRepository()
+        val day0 = EpochMinute(20_813L * 24 * 60L)
+        val morning = day0 + 8 * 60L
+        val lunch = day0 + 12 * 60L + 30L
+        val dinner = day0 + 18 * 60L + 30L
+        gapRepo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("rx-gap-0"),
+                    prescriptionId = PrescriptionId("rx-gap"),
+                    drug = DrugSummary(ItemSeq("3"), "감기약"),
+                    schedule = DosageSchedule.Scheduled(3, 3, 3, morning),
+                    cardGroupId = CardGroupId("g-gap"),
+                    lastTakenAt = morning,
+                ),
+            ),
+            alarmEpochMinutes = listOf(morning, lunch, dinner),
+        )
+        gapRepo.takeTimelineSlot(morning, morning + 60L) // taken at 09:00 -> min 5h gap = 14:00 (skips 12:30 lunch)
+        gapRepo.completeCardGroup(CardGroupId("g-gap"), morning + 70L)
+        val gapVm = BagDetailViewModel(
+            target = BagDetailTarget.CompletedBag(PrescriptionId("rx-gap")),
+            medicationRepository = gapRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            clockProvider = FakeClockProvider(epochMinutes = morning + 90L, hour = 9, minute = 30),
+            durDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+        gapVm.onIntent(BagDetailIntent.RestoreCompletedBag)
+        advanceUntilIdle()
+        val gapPending = gapRepo.getPendingAlarmMinutesForPrescriptions(listOf(PrescriptionId("rx-gap")))
+        assertEquals(2, gapPending.size)
+        assertTrue(gapPending.first() >= (morning + 60L + 5 * 60L))
+
+        // 5. Short Weekly spec yields fewer alarms than needed -> taken + remaining == total invariant preserved
+        val weeklyRepo = FakeMedicationRepository()
+        val weeklySpec = zero.friends.pilllight.core.model.CustomScheduleSpec(
+            startDayOffset = 0,
+            dailyTimesMinuteOfDay = listOf(8 * 60),
+            totalDays = 2,
+            recurrence = zero.friends.pilllight.core.model.DoseRecurrence.Weekly(setOf(0)),
+        )
+        weeklyRepo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("rx-week-0"),
+                    prescriptionId = PrescriptionId("rx-week"),
+                    drug = DrugSummary(ItemSeq("4"), "주간약"),
+                    schedule = DosageSchedule.Scheduled(1, 5, 5, morning),
+                    cardGroupId = CardGroupId("g-week"),
+                    customScheduleSpec = weeklySpec,
+                ),
+            ),
+            alarmEpochMinutes = listOf(morning, morning + 7 * 1440L, morning + 14 * 1440L, morning + 21 * 1440L, morning + 28 * 1440L),
+        )
+        weeklyRepo.takeTimelineSlot(morning, morning)
+        weeklyRepo.completeCardGroup(CardGroupId("g-week"), morning + 10L)
+        val weeklyVm = BagDetailViewModel(
+            target = BagDetailTarget.CompletedBag(PrescriptionId("rx-week")),
+            medicationRepository = weeklyRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            clockProvider = FakeClockProvider(epochMinutes = day0 + 1440L + 7 * 60L, hour = 7, minute = 0),
+            durDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+        weeklyVm.onIntent(BagDetailIntent.RestoreCompletedBag)
+        advanceUntilIdle()
+        val weeklyRestored = weeklyRepo.getActiveMedications().single().scheduledOrNull!!
+        assertEquals(1 + weeklyRestored.remainingDoses, weeklyRestored.totalDoses)
+    }
 }

@@ -1,6 +1,7 @@
 package zero.friends.pilllight.core.testing
 
 import kotlin.math.abs
+import kotlin.random.Random
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
@@ -28,6 +29,7 @@ import zero.friends.pilllight.core.model.FolderId
 import zero.friends.pilllight.core.model.IngredientCode
 import zero.friends.pilllight.core.model.MedicationId
 import zero.friends.pilllight.core.model.PrescriptionId
+import zero.friends.pilllight.core.model.RestoreBagSchedule
 import zero.friends.pilllight.core.model.ScannedPrescription
 import zero.friends.pilllight.core.model.ScheduleId
 import zero.friends.pilllight.core.model.TakeDoseOutcome
@@ -93,7 +95,6 @@ class FakeMedicationRepository(
     private val timelineVersionFlow = MutableStateFlow(0L)
     private val streakFlow = MutableStateFlow(streak)
     private var folderSeq = 0
-    private var customRevSeq = 0L
     private var addedMedSeq = 0L
 
     override fun observeActiveMedications(): Flow<List<ActiveMedication>> = flow.asStateFlow()
@@ -114,18 +115,6 @@ class FakeMedicationRepository(
             existing.forEach { byId[it.id] = it }
             byId[normalized.id] = normalized
             byId.values.sortedWith(alarmOrder)
-        }
-    }
-
-    override suspend fun recordPrnDoseTaken(prescriptionId: PrescriptionId, takenAt: EpochMinute) {
-        flow.update { list ->
-            list.map { med ->
-                if (med.effectivePrescriptionId == prescriptionId) {
-                    med.copy(lastTakenAt = takenAt)
-                } else {
-                    med
-                }
-            }
         }
     }
 
@@ -370,74 +359,90 @@ class FakeMedicationRepository(
 
     override suspend fun restoreCompletedBag(
         prescriptionId: PrescriptionId,
-        alarmEnabled: Boolean,
-        alarmEpochMinutes: List<EpochMinute>,
-        dailyCount: Int,
-        totalDoses: Int,
-        startingDoseNumber: Int,
-        mealRelation: String,
-        scheduleSpec: CustomScheduleSpec?,
+        schedule: RestoreBagSchedule,
     ) {
         val target = BagDetailTarget.CompletedBag(prescriptionId)
         val targetMeds = flow.value.filter { target.matches(it) }
         if (targetMeds.isEmpty()) return
         val rxIds = targetMeds.map { it.effectivePrescriptionId }.toSet()
-        val safeAlarms = alarmEpochMinutes.distinct().sorted()
-        val shouldSchedule = alarmEnabled && safeAlarms.isNotEmpty()
-        val safeDaily = dailyCount.coerceIn(1, CustomScheduleSpec.MAX_DAILY_COUNT)
-        val safeStart = startingDoseNumber.coerceAtLeast(1)
-        val safeTotal = totalDoses.coerceAtLeast(safeStart - 1 + safeAlarms.size).coerceAtLeast(1)
-        val rev = ++customRevSeq
+        val validFolderIds = foldersFlow.value.map { it.id }.toSet()
 
-        schedulesFlow.update { existing ->
-            val kept = existing.filterNot { it.prescriptionId in rxIds && it.status == DoseScheduleStatus.PENDING }
-            if (!shouldSchedule) {
-                kept
-            } else {
-                val added = rxIds.flatMap { rxId ->
-                    safeAlarms.mapIndexed { idx, min ->
-                        val doseNum = safeStart + idx
-                        DoseScheduleRecord(
-                            id = ScheduleId("$rxId-restore-r$rev-${min.value}-$doseNum"),
-                            prescriptionId = rxId,
-                            doseNumber = doseNum,
-                            totalDoses = safeTotal,
-                            dailyCount = safeDaily,
-                            mealRelation = mealRelation.ifBlank { "식후 30분" },
-                            scheduledAt = min,
-                            status = DoseScheduleStatus.PENDING,
-                        )
+        when {
+            schedule is RestoreBagSchedule.AsNeeded ||
+                (schedule is RestoreBagSchedule.Scheduled && schedule.alarmEpochMinutes.isEmpty()) -> {
+                schedulesFlow.update { existing ->
+                    existing.filterNot { it.prescriptionId in rxIds && it.status == DoseScheduleStatus.PENDING }
+                }
+                flow.update { list ->
+                    list.map { med ->
+                        if (!target.matches(med)) {
+                            med
+                        } else {
+                            med.copy(
+                                completedAt = null,
+                                cardGroupId = CardGroupId(""),
+                                folderId = (med.originalFolderId ?: med.folderId)?.takeIf { it in validFolderIds },
+                                originalFolderId = null,
+                                schedule = DosageSchedule.AsNeeded,
+                                mealRelation = schedule.mealRelation.ifBlank { "필요시 복용" },
+                                customScheduleSpec = schedule.scheduleSpec ?: med.customScheduleSpec,
+                            )
+                        }
                     }
                 }
-                kept + added
             }
-        }
 
-        flow.update { list ->
-            list.map { med ->
-                if (!target.matches(med)) {
-                    med
-                } else if (!shouldSchedule) {
-                    med.copy(
-                        completedAt = null,
-                        cardGroupId = CardGroupId(""),
-                        schedule = DosageSchedule.AsNeeded,
-                        mealRelation = mealRelation.ifBlank { "필요시 복용" },
-                        customScheduleSpec = scheduleSpec ?: med.customScheduleSpec,
-                    )
-                } else {
-                    med.copy(
-                        completedAt = null,
-                        cardGroupId = CardGroupId(""),
-                        schedule = DosageSchedule.Scheduled(
-                            dailyCount = safeDaily,
-                            remainingDoses = safeAlarms.size,
-                            totalDoses = safeTotal,
-                            nextAlarmAt = safeAlarms.first(),
-                        ),
-                        mealRelation = mealRelation.ifBlank { "식후 30분" },
-                        customScheduleSpec = scheduleSpec ?: med.customScheduleSpec,
-                    )
+            schedule is RestoreBagSchedule.Scheduled -> {
+                val safeAlarms = schedule.alarmEpochMinutes.distinct().sorted()
+                val safeDaily = schedule.dailyCount.coerceIn(1, CustomScheduleSpec.MAX_DAILY_COUNT)
+                val safeStart = schedule.startingDoseNumber.coerceAtLeast(1)
+                val safeTotal = (safeStart - 1 + safeAlarms.size).coerceAtLeast(1)
+                val resolvedMeal = schedule.mealRelation.ifBlank { "식후 30분" }
+                val added = buildPendingScheduleRecords(
+                    rxIds = rxIds,
+                    alarmEpochMinutes = safeAlarms,
+                    dailyCount = safeDaily,
+                    totalDoses = safeTotal,
+                    startingDoseNumber = safeStart,
+                    mealRelation = resolvedMeal,
+                    idPrefix = "restore",
+                )
+                schedulesFlow.update { existing ->
+                    val kept = existing
+                        .filterNot { it.prescriptionId in rxIds && it.status == DoseScheduleStatus.PENDING }
+                        .map { row ->
+                            if (row.prescriptionId in rxIds &&
+                                row.status == DoseScheduleStatus.TAKEN &&
+                                row.totalDoses != safeTotal
+                            ) {
+                                row.copy(totalDoses = safeTotal)
+                            } else {
+                                row
+                            }
+                        }
+                    kept + added
+                }
+                flow.update { list ->
+                    list.map { med ->
+                        if (!target.matches(med)) {
+                            med
+                        } else {
+                            med.copy(
+                                completedAt = null,
+                                cardGroupId = CardGroupId(""),
+                                folderId = (med.originalFolderId ?: med.folderId)?.takeIf { it in validFolderIds },
+                                originalFolderId = null,
+                                schedule = DosageSchedule.Scheduled(
+                                    dailyCount = safeDaily,
+                                    remainingDoses = safeAlarms.size,
+                                    totalDoses = safeTotal,
+                                    nextAlarmAt = safeAlarms.first(),
+                                ),
+                                mealRelation = resolvedMeal,
+                                customScheduleSpec = schedule.scheduleSpec ?: med.customScheduleSpec,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -476,28 +481,21 @@ class FakeMedicationRepository(
         val safeDaily = dailyCount.coerceIn(1, CustomScheduleSpec.MAX_DAILY_COUNT)
         val safeAlarms = alarmEpochMinutes.distinct().sorted()
         val safeTotal = totalDoses.coerceAtLeast(safeAlarms.size).coerceAtLeast(1)
-        val rev = ++customRevSeq
+        val resolvedMeal = mealRelation.ifBlank { "식후 30분" }
         schedulesFlow.update { existing ->
             val kept = existing.filterNot { it.prescriptionId in rxIds && it.status == DoseScheduleStatus.PENDING }
             if (!alarmEnabled) {
                 kept
             } else {
-                val added = rxIds.flatMap { rxId ->
-                    safeAlarms.mapIndexed { idx, min ->
-                        val doseNum = idx + 1
-                        DoseScheduleRecord(
-                            id = ScheduleId("$rxId-custom-r$rev-${min.value}-$doseNum"),
-                            prescriptionId = rxId,
-                            doseNumber = doseNum,
-                            totalDoses = safeTotal,
-                            dailyCount = safeDaily,
-                            mealRelation = mealRelation.ifBlank { "식후 30분" },
-                            scheduledAt = min,
-                            status = DoseScheduleStatus.PENDING,
-                        )
-                    }
-                }
-                kept + added
+                kept + buildPendingScheduleRecords(
+                    rxIds = rxIds,
+                    alarmEpochMinutes = safeAlarms,
+                    dailyCount = safeDaily,
+                    totalDoses = safeTotal,
+                    startingDoseNumber = 1,
+                    mealRelation = resolvedMeal,
+                    idPrefix = "custom",
+                )
             }
         }
         flow.update { list ->
@@ -517,7 +515,7 @@ class FakeMedicationRepository(
                                 totalDoses = safeTotal,
                                 nextAlarmAt = safeAlarms.firstOrNull() ?: EpochMinute(0L),
                             ),
-                            mealRelation = mealRelation.ifBlank { "식후 30분" },
+                            mealRelation = resolvedMeal,
                             customScheduleSpec = scheduleSpec ?: med.customScheduleSpec,
                         )
                     }
@@ -527,6 +525,33 @@ class FakeMedicationRepository(
             }
         }
         timelineVersionFlow.update { it + 1 }
+    }
+
+    private fun buildPendingScheduleRecords(
+        rxIds: Set<PrescriptionId>,
+        alarmEpochMinutes: List<EpochMinute>,
+        dailyCount: Int,
+        totalDoses: Int,
+        startingDoseNumber: Int,
+        mealRelation: String,
+        idPrefix: String,
+    ): List<DoseScheduleRecord> {
+        val batchToken = Random.nextLong(0L, Long.MAX_VALUE).toString(36)
+        return rxIds.flatMap { rxId ->
+            alarmEpochMinutes.mapIndexed { idx, min ->
+                val doseNum = startingDoseNumber + idx
+                DoseScheduleRecord(
+                    id = ScheduleId("$rxId-$idPrefix-$batchToken-${min.value}-$doseNum"),
+                    prescriptionId = rxId,
+                    doseNumber = doseNum,
+                    totalDoses = totalDoses,
+                    dailyCount = dailyCount,
+                    mealRelation = mealRelation,
+                    scheduledAt = min,
+                    status = DoseScheduleStatus.PENDING,
+                )
+            }
+        }
     }
 
     override suspend fun deleteCardGroupPermanently(cardGroupId: CardGroupId) {

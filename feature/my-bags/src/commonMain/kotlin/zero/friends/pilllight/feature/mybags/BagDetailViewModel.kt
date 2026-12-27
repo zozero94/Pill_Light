@@ -4,6 +4,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
@@ -15,6 +16,7 @@ import zero.friends.pilllight.core.model.CardGroupId
 import zero.friends.pilllight.core.model.CustomScheduleSpec
 import zero.friends.pilllight.core.model.DurAlert
 import zero.friends.pilllight.core.model.EpochMinute
+import zero.friends.pilllight.core.model.RestoreBagSchedule
 import zero.friends.pilllight.core.mvi.ClockProvider
 import zero.friends.pilllight.core.mvi.MviViewModel
 import zero.friends.pilllight.domain.repository.AlarmScheduler
@@ -152,75 +154,7 @@ class BagDetailViewModel(
                 }
             }
 
-            BagDetailIntent.RestoreCompletedBag -> {
-                val completedBag = target as? BagDetailTarget.CompletedBag ?: return
-                if (!currentState.isCompleted) return
-                launchMutation {
-                    val nowMin = clockProvider.nowEpochMinutes()
-                    val wasScheduled = currentState.medications.any { it.isScheduled }
-                    if (!wasScheduled) {
-                        medicationRepository.restoreCompletedBag(
-                            prescriptionId = completedBag.prescriptionId,
-                            alarmEnabled = false,
-                            alarmEpochMinutes = emptyList(),
-                            dailyCount = currentState.dailyCount,
-                            totalDoses = 0,
-                            mealRelation = "필요시 복용",
-                            scheduleSpec = currentState.savedScheduleSpec ?: lastKnownScheduleSpec,
-                        )
-                    } else {
-                        val fallbackDaily = currentState.dailyCount.coerceIn(1, CustomScheduleSpec.MAX_DAILY_COUNT)
-                        val originalTotal = currentState.totalDoses.coerceAtLeast(0)
-                        val fallbackDays = if (originalTotal > 0) {
-                            ((originalTotal + fallbackDaily - 1) / fallbackDaily).coerceIn(1, CustomScheduleSpec.MAX_TOTAL_DAYS)
-                        } else {
-                            3
-                        }
-                        val restoreSpec = (currentState.savedScheduleSpec ?: lastKnownScheduleSpec)
-                            ?.copy(startDayOffset = 0)
-                            ?: CustomScheduleSpec(
-                                startDayOffset = 0,
-                                dailyTimesMinuteOfDay = DoseScheduleCalculator.defaultTimesForDailyCount(fallbackDaily),
-                                totalDays = fallbackDays,
-                            )
-                        val plan = DoseScheduleCalculator.buildCustomAlarmPlan(
-                            spec = restoreSpec,
-                            now = nowMin,
-                            localHourMinute = clockProvider.currentHourMinute(),
-                        )
-                        val takenCount = medicationRepository.countTakenSchedules(completedBag.prescriptionId)
-                        val (restoredAlarms, restoredTotal, startingDoseNumber) =
-                            if (takenCount in 1 until originalTotal) {
-                                val needed = (originalTotal - takenCount).coerceAtLeast(1)
-                                val alarms = plan.alarmEpochMinutes.take(needed)
-                                Triple(
-                                    alarms,
-                                    (takenCount + alarms.size).coerceAtLeast(originalTotal),
-                                    takenCount + 1,
-                                )
-                            } else {
-                                val alarms = plan.alarmEpochMinutes
-                                Triple(alarms, alarms.size.coerceAtLeast(1), 1)
-                            }
-                        val resolvedMeal = currentState.mealRelation
-                            .ifBlank { "식후 30분" }
-                            .let { if (it == "필요시 복용") "식후 30분" else it }
-                        medicationRepository.restoreCompletedBag(
-                            prescriptionId = completedBag.prescriptionId,
-                            alarmEnabled = true,
-                            alarmEpochMinutes = restoredAlarms,
-                            dailyCount = plan.dailyCount,
-                            totalDoses = restoredTotal,
-                            startingDoseNumber = startingDoseNumber,
-                            mealRelation = resolvedMeal,
-                            scheduleSpec = restoreSpec,
-                        )
-                    }
-                    syncUpcomingAlarms(nowMin)
-                    sendEffect(BagDetailEffect.ShowToast("복용 중 목록으로 되돌렸어요"))
-                    sendEffect(BagDetailEffect.NavigateBack)
-                }
-            }
+            BagDetailIntent.RestoreCompletedBag -> restoreCompletedBag()
 
             BagDetailIntent.OpenDeleteConfirm -> {
                 if (currentState.isMutating) return
@@ -258,6 +192,86 @@ class BagDetailViewModel(
         }
     }
 
+    private fun restoreCompletedBag() {
+        val completedBag = target as? BagDetailTarget.CompletedBag ?: return
+        if (!currentState.isCompleted) return
+        launchMutation {
+            val nowMin = clockProvider.nowEpochMinutes()
+            val wasScheduled = currentState.medications.any { it.isScheduled }
+            val schedule = if (!wasScheduled) {
+                RestoreBagSchedule.AsNeeded(
+                    mealRelation = "필요시 복용",
+                    scheduleSpec = currentState.savedScheduleSpec ?: lastKnownScheduleSpec,
+                )
+            } else {
+                val restoreSpec = resolveRestoreScheduleSpec(resetStartOffset = true)
+                val lastTakenAt = currentState.medications.mapNotNull { it.lastTakenAt }.maxOrNull()
+                val earliestSafeMinute = lastTakenAt?.let {
+                    it + DoseScheduleCalculator.minIntervalFor(restoreSpec.dailyCount)
+                } ?: nowMin
+                val plan = DoseScheduleCalculator.buildCustomAlarmPlan(
+                    spec = restoreSpec,
+                    now = nowMin,
+                    localHourMinute = clockProvider.currentHourMinute(),
+                    earliestAllowed = earliestSafeMinute,
+                )
+                val takenCount = medicationRepository.countTakenSchedules(completedBag.prescriptionId)
+                val originalTotal = currentState.totalDoses.coerceAtLeast(0)
+                val (restoredAlarms, restoredTotal, startingDoseNumber) = when {
+                    takenCount in 1 until originalTotal -> {
+                        val needed = (originalTotal - takenCount).coerceAtLeast(1)
+                        val alarms = plan.alarmEpochMinutes.take(needed)
+                        Triple(alarms, takenCount + alarms.size, takenCount + 1)
+                    }
+                    takenCount >= originalTotal && takenCount > 0 -> {
+                        val alarms = plan.alarmEpochMinutes
+                        Triple(alarms, takenCount + alarms.size, takenCount + 1)
+                    }
+                    else -> {
+                        val alarms = plan.alarmEpochMinutes
+                        Triple(alarms, alarms.size.coerceAtLeast(1), 1)
+                    }
+                }
+                RestoreBagSchedule.Scheduled(
+                    alarmEpochMinutes = restoredAlarms,
+                    dailyCount = plan.dailyCount,
+                    totalDoses = restoredTotal,
+                    startingDoseNumber = startingDoseNumber,
+                    mealRelation = resolveScheduledMealRelation(),
+                    scheduleSpec = restoreSpec,
+                )
+            }
+            medicationRepository.restoreCompletedBag(completedBag.prescriptionId, schedule)
+            syncUpcomingAlarms(nowMin)
+            sendEffect(BagDetailEffect.ShowToast("복용 중 목록으로 되돌렸어요"))
+            sendEffect(BagDetailEffect.NavigateBack)
+        }
+    }
+
+    private fun resolveRestoreScheduleSpec(resetStartOffset: Boolean): CustomScheduleSpec {
+        val existing = currentState.savedScheduleSpec ?: lastKnownScheduleSpec
+        if (existing != null) {
+            return if (resetStartOffset) existing.copy(startDayOffset = 0) else existing
+        }
+        val fallbackDaily = currentState.dailyCount.coerceIn(1, CustomScheduleSpec.MAX_DAILY_COUNT)
+        val fallbackDays = if (currentState.totalDoses > 0) {
+            ((currentState.totalDoses + fallbackDaily - 1) / fallbackDaily)
+                .coerceIn(1, CustomScheduleSpec.MAX_TOTAL_DAYS)
+        } else {
+            3
+        }
+        return CustomScheduleSpec(
+            startDayOffset = 0,
+            dailyTimesMinuteOfDay = DoseScheduleCalculator.defaultTimesForDailyCount(fallbackDaily),
+            totalDays = fallbackDays,
+        )
+    }
+
+    private fun resolveScheduledMealRelation(): String =
+        currentState.mealRelation
+            .ifBlank { "식후 30분" }
+            .let { if (it == "필요시 복용") "식후 30분" else it }
+
     private fun toggleAlarm(enabled: Boolean) {
         val activeGroup = target as? BagDetailTarget.ActiveGroup ?: return
         if (currentState.isCompleted) return
@@ -280,35 +294,20 @@ class BagDetailViewModel(
                 syncUpcomingAlarms(nowMin)
                 updateState { copy(feedbackBanner = "알람을 껐어요") }
             } else {
-                val fallbackDaily = currentState.dailyCount.coerceIn(1, CustomScheduleSpec.MAX_DAILY_COUNT)
-                val fallbackDays = if (currentState.totalDoses > 0) {
-                    (currentState.totalDoses / fallbackDaily).coerceIn(1, CustomScheduleSpec.MAX_TOTAL_DAYS)
-                } else {
-                    3
-                }
-                val restoreSpec = currentState.savedScheduleSpec
-                    ?: lastKnownScheduleSpec
-                    ?: CustomScheduleSpec(
-                        startDayOffset = 0,
-                        dailyTimesMinuteOfDay = DoseScheduleCalculator.defaultTimesForDailyCount(fallbackDaily),
-                        totalDays = fallbackDays,
-                    )
+                val restoreSpec = resolveRestoreScheduleSpec(resetStartOffset = false)
                 lastKnownScheduleSpec = restoreSpec
                 val plan = DoseScheduleCalculator.buildCustomAlarmPlan(
                     spec = restoreSpec,
                     now = nowMin,
                     localHourMinute = clockProvider.currentHourMinute(),
                 )
-                val restoredMeal = currentState.mealRelation
-                    .ifBlank { "식후 30분" }
-                    .let { if (it == "필요시 복용") "식후 30분" else it }
                 medicationRepository.updateCardGroupAlarmSchedule(
                     cardGroupId = activeGroup.cardGroupId,
                     alarmEnabled = true,
                     alarmEpochMinutes = plan.alarmEpochMinutes,
                     dailyCount = plan.dailyCount,
                     totalDoses = plan.totalDoses,
-                    mealRelation = restoredMeal,
+                    mealRelation = resolveScheduledMealRelation(),
                     scheduleSpec = restoreSpec,
                 )
                 syncUpcomingAlarms(nowMin)
@@ -328,16 +327,13 @@ class BagDetailViewModel(
                 now = nowMin,
                 localHourMinute = clockProvider.currentHourMinute(),
             )
-            val resolvedMeal = currentState.mealRelation
-                .ifBlank { "식후 30분" }
-                .let { if (it == "필요시 복용") "식후 30분" else it }
             medicationRepository.updateCardGroupAlarmSchedule(
                 cardGroupId = activeGroup.cardGroupId,
                 alarmEnabled = true,
                 alarmEpochMinutes = plan.alarmEpochMinutes,
                 dailyCount = plan.dailyCount,
                 totalDoses = plan.totalDoses,
-                mealRelation = resolvedMeal,
+                mealRelation = resolveScheduledMealRelation(),
                 scheduleSpec = spec,
             )
             syncUpcomingAlarms(nowMin)
@@ -353,8 +349,10 @@ class BagDetailViewModel(
 
     private suspend fun syncUpcomingAlarms(nowMin: EpochMinute) {
         val scheduler = alarmScheduler ?: return
-        val upcoming = medicationRepository.getUpcomingPendingAlarmMinutes(nowMin)
-        scheduler.syncUnifiedSlotAlarms(upcoming)
+        withContext(NonCancellable) {
+            val upcoming = medicationRepository.getUpcomingPendingAlarmMinutes(nowMin)
+            scheduler.syncUnifiedSlotAlarms(upcoming)
+        }
     }
 
     private suspend fun rebuildState(
@@ -417,10 +415,6 @@ class BagDetailViewModel(
         } else {
             ""
         }
-        val lastTakenAt = groupMeds.mapNotNull { it.lastTakenAt }.maxOrNull()
-        val lastTakenLabel = lastTakenAt?.let {
-            DoseScheduleCalculator.formatTakenTimeLabel(it, nowMin, localHm)
-        }
         val title = if (isMerged) {
             byRx.values.map(::resolveDefaultBagTitle).distinct().joinToString(" + ")
         } else {
@@ -459,7 +453,6 @@ class BagDetailViewModel(
                 alarmTimesSummary = timesSummary,
                 savedScheduleSpec = resolvedSpec,
                 todayEpochDay = todayEpochDay,
-                lastTakenLabel = lastTakenLabel,
                 primaryPrescriptionId = first.effectivePrescriptionId,
                 isLoaded = true,
             )

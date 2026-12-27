@@ -26,13 +26,13 @@ import zero.friends.pilllight.core.model.DoseScheduleRecord
 import zero.friends.pilllight.core.model.DoseScheduleStatus
 import zero.friends.pilllight.core.model.DoseTimelineSlot
 import zero.friends.pilllight.core.model.DoseTimelineWindow
-import zero.friends.pilllight.core.model.DrugOrigin
 import zero.friends.pilllight.core.model.DrugSummary
 import zero.friends.pilllight.core.model.EpochMinute
 import zero.friends.pilllight.core.model.FolderId
 import zero.friends.pilllight.core.model.IngredientCode
 import zero.friends.pilllight.core.model.ItemSeq
 import zero.friends.pilllight.core.model.PrescriptionId
+import zero.friends.pilllight.core.model.RestoreBagSchedule
 import zero.friends.pilllight.core.model.ScanClassificationDiagnostics
 import zero.friends.pilllight.core.model.ScannedPrescription
 import zero.friends.pilllight.core.model.ScheduleId
@@ -220,14 +220,6 @@ class RoomMedicationRepository(
             completedAt = null,
         )
         dao.upsertAll(listOf(normalized.toEntity()))
-    }
-
-    override suspend fun recordPrnDoseTaken(prescriptionId: PrescriptionId, takenAt: EpochMinute) {
-        val targetMeds = dao.getMedicationsForPrescriptions(listOf(prescriptionId.value))
-        if (targetMeds.isEmpty()) return
-        dao.updateMedications(
-            targetMeds.map { it.copy(lastTakenAtEpochMinute = takenAt.value) },
-        )
     }
 
     override suspend fun createFolder(
@@ -491,7 +483,7 @@ class RoomMedicationRepository(
             .map { it.first }
         if (groupMeds.isEmpty()) return
         val rxIds = groupMeds.map { it.prescriptionId.ifBlank { it.id } }.distinct()
-        val encodedSpec = scheduleSpec?.let(::encodeScheduleSpecJson)
+        val encodedSpec = scheduleSpec?.let(::encodeScheduleSpecJson)?.takeIf { it.isNotBlank() }
         if (!alarmEnabled) {
             dao.updateCardGroupAlarmScheduleAtomic(
                 prescriptionIds = rxIds,
@@ -513,24 +505,15 @@ class RoomMedicationRepository(
         val safeTotal = totalDoses.coerceAtLeast(safeAlarms.size).coerceAtLeast(1)
         val nextAlarm = safeAlarms.firstOrNull()?.value ?: UNSCHEDULED_SORT_KEY
         val resolvedMeal = mealRelation.ifBlank { "식후 30분" }
-        val revision = ++customScheduleRevisionSeq
-        val newSchedules = mutableListOf<DoseScheduleEntity>()
-        for (rxId in rxIds) {
-            safeAlarms.forEachIndexed { idx, epochMin ->
-                val doseNumber = idx + 1
-                newSchedules += DoseScheduleEntity(
-                    id = "$rxId-custom-r$revision-${epochMin.value}-$doseNumber",
-                    prescriptionId = rxId,
-                    doseNumber = doseNumber,
-                    totalDoses = safeTotal,
-                    dailyCount = safeDaily,
-                    mealRelation = resolvedMeal,
-                    scheduledEpochMinute = epochMin.value,
-                    status = DoseScheduleStatus.PENDING.name,
-                    takenAtEpochMinute = null,
-                )
-            }
-        }
+        val newSchedules = buildPendingScheduleEntities(
+            rxIds = rxIds,
+            alarmEpochMinutes = safeAlarms,
+            dailyCount = safeDaily,
+            totalDoses = safeTotal,
+            startingDoseNumber = 1,
+            mealRelation = resolvedMeal,
+            idPrefix = "custom",
+        )
         dao.updateCardGroupAlarmScheduleAtomic(
             prescriptionIds = rxIds,
             newPendingSchedules = newSchedules,
@@ -553,83 +536,110 @@ class RoomMedicationRepository(
 
     override suspend fun restoreCompletedBag(
         prescriptionId: PrescriptionId,
-        alarmEnabled: Boolean,
+        schedule: RestoreBagSchedule,
+    ) {
+        val target = BagDetailTarget.CompletedBag(prescriptionId)
+        val groupMeds = dao.getMedicationsForPrescriptions(listOf(prescriptionId.value))
+            .filter { target.matches(it.toDomain()) }
+        if (groupMeds.isEmpty()) return
+        val rxIds = groupMeds.map { it.prescriptionId.ifBlank { it.id } }.distinct()
+        val validFolderIds = dao.getFolders().map { it.id }.toSet()
+        val encodedSpec = schedule.scheduleSpec?.let(::encodeScheduleSpecJson)?.takeIf { it.isNotBlank() }
+
+        when {
+            schedule is RestoreBagSchedule.AsNeeded ||
+                (schedule is RestoreBagSchedule.Scheduled && schedule.alarmEpochMinutes.isEmpty()) -> {
+                dao.updateCardGroupAlarmScheduleAtomic(
+                    prescriptionIds = rxIds,
+                    newPendingSchedules = emptyList(),
+                    medications = groupMeds.map { med ->
+                        med.copy(
+                            completedAtEpochMinute = null,
+                            cardGroupId = "",
+                            folderId = (med.originalFolderId ?: med.folderId)?.takeIf { it in validFolderIds },
+                            originalFolderId = null,
+                            alarmEnabled = false,
+                            remainingDoses = 0,
+                            nextAlarmEpochMinute = UNSCHEDULED_SORT_KEY,
+                            mealRelation = schedule.mealRelation.ifBlank { "필요시 복용" },
+                            scheduleSpecJson = encodedSpec ?: med.scheduleSpecJson,
+                        )
+                    },
+                )
+            }
+
+            schedule is RestoreBagSchedule.Scheduled -> {
+                val safeAlarms = schedule.alarmEpochMinutes.distinct().sorted()
+                val safeDaily = schedule.dailyCount.coerceIn(1, CustomScheduleSpec.MAX_DAILY_COUNT)
+                val safeStart = schedule.startingDoseNumber.coerceAtLeast(1)
+                val safeTotal = (safeStart - 1 + safeAlarms.size).coerceAtLeast(1)
+                val nextAlarm = safeAlarms.first().value
+                val resolvedMeal = schedule.mealRelation.ifBlank { "식후 30분" }
+                val newSchedules = buildPendingScheduleEntities(
+                    rxIds = rxIds,
+                    alarmEpochMinutes = safeAlarms,
+                    dailyCount = safeDaily,
+                    totalDoses = safeTotal,
+                    startingDoseNumber = safeStart,
+                    mealRelation = resolvedMeal,
+                    idPrefix = "restore",
+                )
+                val updatedTaken = rxIds.chunked(SQLITE_IN_CHUNK_SIZE)
+                    .flatMap { dao.getTakenSchedulesForPrescriptions(it) }
+                    .filter { it.totalDoses != safeTotal }
+                    .map { it.copy(totalDoses = safeTotal) }
+                dao.updateCardGroupAlarmScheduleAtomic(
+                    prescriptionIds = rxIds,
+                    newPendingSchedules = newSchedules,
+                    updatedTakenSchedules = updatedTaken,
+                    medications = groupMeds.map { med ->
+                        med.copy(
+                            completedAtEpochMinute = null,
+                            cardGroupId = "",
+                            folderId = (med.originalFolderId ?: med.folderId)?.takeIf { it in validFolderIds },
+                            originalFolderId = null,
+                            alarmEnabled = true,
+                            dailyCount = safeDaily,
+                            remainingDoses = safeAlarms.size,
+                            totalDoses = safeTotal,
+                            nextAlarmEpochMinute = nextAlarm,
+                            mealRelation = resolvedMeal,
+                            scheduleSpecJson = encodedSpec ?: med.scheduleSpecJson,
+                        )
+                    },
+                )
+            }
+        }
+    }
+
+    private fun buildPendingScheduleEntities(
+        rxIds: List<String>,
         alarmEpochMinutes: List<EpochMinute>,
         dailyCount: Int,
         totalDoses: Int,
         startingDoseNumber: Int,
         mealRelation: String,
-        scheduleSpec: CustomScheduleSpec?,
-    ) {
-        val target = BagDetailTarget.CompletedBag(prescriptionId)
-        val groupMeds = dao.getAll()
-            .map { it to it.toDomain() }
-            .filter { target.matches(it.second) }
-            .map { it.first }
-        if (groupMeds.isEmpty()) return
-        val rxIds = groupMeds.map { it.prescriptionId.ifBlank { it.id } }.distinct()
-        val encodedSpec = scheduleSpec?.let(::encodeScheduleSpecJson)
-        val safeAlarms = alarmEpochMinutes.distinct().sorted()
-
-        if (!alarmEnabled || safeAlarms.isEmpty()) {
-            dao.updateCardGroupAlarmScheduleAtomic(
-                prescriptionIds = rxIds,
-                newPendingSchedules = emptyList(),
-                medications = groupMeds.map { med ->
-                    med.copy(
-                        completedAtEpochMinute = null,
-                        cardGroupId = "",
-                        alarmEnabled = false,
-                        remainingDoses = 0,
-                        nextAlarmEpochMinute = UNSCHEDULED_SORT_KEY,
-                        mealRelation = mealRelation.ifBlank { "필요시 복용" },
-                        scheduleSpecJson = encodedSpec ?: med.scheduleSpecJson,
-                    )
-                },
-            )
-            return
-        }
-
-        val safeDaily = dailyCount.coerceIn(1, CustomScheduleSpec.MAX_DAILY_COUNT)
-        val safeStart = startingDoseNumber.coerceAtLeast(1)
-        val safeTotal = totalDoses.coerceAtLeast(safeStart - 1 + safeAlarms.size).coerceAtLeast(1)
-        val nextAlarm = safeAlarms.first().value
-        val resolvedMeal = mealRelation.ifBlank { "식후 30분" }
-        val revision = ++customScheduleRevisionSeq
-        val newSchedules = mutableListOf<DoseScheduleEntity>()
+        idPrefix: String,
+    ): List<DoseScheduleEntity> {
+        val batchToken = Random.nextLong(0L, Long.MAX_VALUE).toString(36)
+        val result = ArrayList<DoseScheduleEntity>(rxIds.size * alarmEpochMinutes.size)
         for (rxId in rxIds) {
-            safeAlarms.forEachIndexed { idx, epochMin ->
-                val doseNumber = safeStart + idx
-                newSchedules += DoseScheduleEntity(
-                    id = "$rxId-restore-r$revision-${epochMin.value}-$doseNumber",
+            alarmEpochMinutes.forEachIndexed { idx, epochMin ->
+                val doseNumber = startingDoseNumber + idx
+                result += DoseScheduleEntity(
+                    id = "$rxId-$idPrefix-$batchToken-${epochMin.value}-$doseNumber",
                     prescriptionId = rxId,
                     doseNumber = doseNumber,
-                    totalDoses = safeTotal,
-                    dailyCount = safeDaily,
-                    mealRelation = resolvedMeal,
+                    totalDoses = totalDoses,
+                    dailyCount = dailyCount,
+                    mealRelation = mealRelation,
                     scheduledEpochMinute = epochMin.value,
                     status = DoseScheduleStatus.PENDING.name,
                     takenAtEpochMinute = null,
                 )
             }
         }
-        dao.updateCardGroupAlarmScheduleAtomic(
-            prescriptionIds = rxIds,
-            newPendingSchedules = newSchedules,
-            medications = groupMeds.map { med ->
-                med.copy(
-                    completedAtEpochMinute = null,
-                    cardGroupId = "",
-                    alarmEnabled = true,
-                    dailyCount = safeDaily,
-                    remainingDoses = safeAlarms.size,
-                    totalDoses = safeTotal,
-                    nextAlarmEpochMinute = nextAlarm,
-                    mealRelation = resolvedMeal,
-                    scheduleSpecJson = encodedSpec ?: med.scheduleSpecJson,
-                )
-            },
-        )
+        return result
     }
 
     override suspend fun deleteCardGroupPermanently(cardGroupId: CardGroupId) {
@@ -962,9 +972,6 @@ class RoomMedicationRepository(
         const val MAX_TIMELINE_PAGE_SIZE = 100
         const val MAX_SYNTHESIZED_DOSES = CustomScheduleSpec.MAX_DAILY_COUNT * CustomScheduleSpec.MAX_TOTAL_DAYS
         const val SQLITE_IN_CHUNK_SIZE = 400
-
-        @Volatile
-        var customScheduleRevisionSeq: Long = 0L
     }
 }
 

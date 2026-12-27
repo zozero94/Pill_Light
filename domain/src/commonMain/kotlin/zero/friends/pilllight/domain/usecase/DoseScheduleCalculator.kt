@@ -222,6 +222,7 @@ object DoseScheduleCalculator {
         spec: CustomScheduleSpec,
         now: EpochMinute,
         localHourMinute: Pair<Int, Int>? = null,
+        earliestAllowed: EpochMinute = now,
     ): DoseAlarmPlan {
         val safeTimes: List<Duration> = spec.dailyTimesMinuteOfDay
             .map { it.coerceIn(0, (MINUTES_PER_DAY - 1L).toInt()).minutes }
@@ -270,7 +271,9 @@ object DoseScheduleCalculator {
             }
         }
         val safeTotal = (activeDaysCount * safeDaily).coerceAtLeast(1)
-        val maxSearchDays = safeDays + CustomScheduleSpec.MAX_INTERVAL_DAYS + MAX_WEEKDAY_LOOKAHEAD_DAYS
+        val cutoff = maxOf(now, earliestAllowed)
+        val extraCutoffDays = ((cutoff - dayStart).coerceAtLeast(0L) / MINUTES_PER_DAY).toInt()
+        val maxSearchDays = safeDays + extraCutoffDays + CustomScheduleSpec.MAX_INTERVAL_DAYS + MAX_WEEKDAY_LOOKAHEAD_DAYS
 
         val alarms = mutableListOf<EpochMinute>()
         var dayIdx = 0
@@ -280,11 +283,14 @@ object DoseScheduleCalculator {
                 for (timeOfDay in safeTimes) {
                     if (alarms.size >= safeTotal) break
                     val candidate = dayStart + dayFromToday.days + timeOfDay
-                    if (dayFromToday == 0 && candidate < now) continue
+                    if (candidate < cutoff) continue
                     alarms += candidate
                 }
             }
             dayIdx++
+        }
+        if (alarms.isEmpty()) {
+            alarms += cutoff
         }
 
         val firstDayTime = resolveLocalDayTime(alarms.first(), dayStart)

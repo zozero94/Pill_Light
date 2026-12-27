@@ -6,8 +6,6 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.hideFromAccessibility
@@ -654,14 +652,24 @@ fun PillLightApp(
                             }
                             val detailState by detailVm.state.collectAsState()
 
-                            LaunchedEffect(detailState.isLoaded, detailState.medications.isEmpty()) {
-                                if (detailState.isLoaded && detailState.medications.isEmpty()) {
+                            LaunchedEffect(
+                                route,
+                                currentRoute,
+                                detailState.isLoaded,
+                                detailState.isMutating,
+                                detailState.medications.isEmpty(),
+                            ) {
+                                if (route == currentRoute &&
+                                    detailState.isLoaded &&
+                                    !detailState.isMutating &&
+                                    detailState.medications.isEmpty()
+                                ) {
                                     mainSubRouteName = safeBagDetailReturnRoute.name
                                 }
                             }
 
                             backHandler(route == currentRoute && !isQuickSearchOpen) {
-                                if (detailState.sheetState !is BagDetailSheetState.Hidden) {
+                                if (detailState.isSheetVisible) {
                                     detailVm.onIntent(BagDetailIntent.DismissSheet)
                                 } else {
                                     mainSubRouteName = safeBagDetailReturnRoute.name
@@ -672,7 +680,9 @@ fun PillLightApp(
                                 detailVm.effect.collect { eff ->
                                     when (eff) {
                                         BagDetailEffect.NavigateBack -> {
-                                            mainSubRouteName = safeBagDetailReturnRoute.name
+                                            if (latestCurrentRoute == AppRootRoute.BAG_DETAIL) {
+                                                mainSubRouteName = safeBagDetailReturnRoute.name
+                                            }
                                         }
                                         is BagDetailEffect.OpenAddDrugSearch -> {
                                             AnalyticsRegistry.current().logEvent("bag_detail_add_drug_tapped")

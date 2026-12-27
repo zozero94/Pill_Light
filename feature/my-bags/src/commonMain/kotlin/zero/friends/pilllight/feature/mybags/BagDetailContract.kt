@@ -14,10 +14,11 @@ import zero.friends.pilllight.core.mvi.UiState
 
 sealed interface BagDetailSheetState {
     data object Hidden : BagDetailSheetState
-    data class RenameTitle(val input: String) : BagDetailSheetState
-    data object SelectFolder : BagDetailSheetState
+    sealed interface ModalSheet : BagDetailSheetState
+    data class RenameTitle(val input: String) : ModalSheet
+    data object SelectFolder : ModalSheet
     data object EditSchedule : BagDetailSheetState
-    data object ConfirmDelete : BagDetailSheetState
+    data object ConfirmDelete : ModalSheet
 }
 
 data class BagDetailUiState(
@@ -37,13 +38,15 @@ data class BagDetailUiState(
     val alarmTimesSummary: String = "",
     val savedScheduleSpec: CustomScheduleSpec? = null,
     val todayEpochDay: Long = 0L,
-    val lastTakenLabel: String? = null,
     val primaryPrescriptionId: PrescriptionId = PrescriptionId(""),
     val sheetState: BagDetailSheetState = BagDetailSheetState.Hidden,
     val feedbackBanner: String? = null,
     val isMutating: Boolean = false,
     val isLoaded: Boolean = false,
 ) : UiState {
+    val isSheetVisible: Boolean
+        get() = sheetState !is BagDetailSheetState.Hidden
+
     val cardGroupId: CardGroupId
         get() = when (target) {
             is BagDetailTarget.ActiveGroup -> target.cardGroupId

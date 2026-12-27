@@ -336,4 +336,32 @@ class DoseScheduleCalculatorTest {
         assertEquals(150L, DoseScheduleCalculator.minIntervalFor(5).inWholeMinutes)
         assertEquals(150L, DoseScheduleCalculator.minIntervalFor(6).inWholeMinutes)
     }
+
+    @Test
+    fun buildCustomAlarmPlanSkipsSlotsBeforeEarliestAllowedAcrossDayBoundary() {
+        val dayStart = 20_813L * 1440L
+        val now = EpochMinute(dayStart + 21 * 60L) // 21:00 today
+        // earliestAllowed is tomorrow 10:00 -> must skip tomorrow 08:00 and still yield 3 doses
+        val earliest = EpochMinute(dayStart + 1440L + 10 * 60L)
+        val spec = zero.friends.pilllight.core.model.CustomScheduleSpec(
+            startDayOffset = 0,
+            dailyTimesMinuteOfDay = listOf(8 * 60, 12 * 60 + 30, 18 * 60 + 30),
+            totalDays = 1,
+            recurrence = zero.friends.pilllight.core.model.DoseRecurrence.Daily,
+        )
+        val plan = DoseScheduleCalculator.buildCustomAlarmPlan(
+            spec = spec,
+            now = now,
+            localHourMinute = 21 to 0,
+            earliestAllowed = earliest,
+        )
+        assertEquals(
+            listOf(
+                EpochMinute(dayStart + 1440L + 12 * 60L + 30L),
+                EpochMinute(dayStart + 1440L + 18 * 60L + 30L),
+                EpochMinute(dayStart + 2 * 1440L + 8 * 60L),
+            ),
+            plan.alarmEpochMinutes,
+        )
+    }
 }

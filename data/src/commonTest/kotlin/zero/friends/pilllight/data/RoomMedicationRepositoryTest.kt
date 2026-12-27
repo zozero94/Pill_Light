@@ -21,6 +21,7 @@ import zero.friends.pilllight.core.model.IngredientCode
 import zero.friends.pilllight.core.model.ItemSeq
 import zero.friends.pilllight.core.model.MedicationId
 import zero.friends.pilllight.core.model.PrescriptionId
+import zero.friends.pilllight.core.model.RestoreBagSchedule
 import zero.friends.pilllight.core.model.UtcOffsetMinutes
 import zero.friends.pilllight.data.source.dao.MedicationDao
 import zero.friends.pilllight.data.source.entity.ActiveMedicationEntity
@@ -1034,12 +1035,13 @@ class RoomMedicationRepositoryTest {
         val newSlot3 = EpochMinute(24 * 60L + 18 * 60L + 30L)
         repo.restoreCompletedBag(
             prescriptionId = PrescriptionId("rx-r"),
-            alarmEnabled = true,
-            alarmEpochMinutes = listOf(newSlot2, newSlot3),
-            dailyCount = 3,
-            totalDoses = 3,
-            startingDoseNumber = 2,
-            mealRelation = "식후 30분",
+            schedule = RestoreBagSchedule.Scheduled(
+                alarmEpochMinutes = listOf(newSlot2, newSlot3),
+                dailyCount = 3,
+                totalDoses = 3,
+                startingDoseNumber = 2,
+                mealRelation = "식후 30분",
+            ),
         )
 
         val restored = repo.getActiveMedications().single()
@@ -1052,19 +1054,85 @@ class RoomMedicationRepositoryTest {
             dao.allSchedules().filter { it.status == "PENDING" }.sortedBy { it.doseNumber }.map { it.doseNumber },
         )
 
-        // Restoring again with alarmEnabled = false restores as AsNeeded with no pending schedules
-        repo.completeCardGroup(CardGroupId("rx-r"), EpochMinute(2000L))
+        // Restoring again with AsNeeded restores without pending schedules
+        repo.completeCardGroup(restored.effectiveCardGroupId, EpochMinute(2000L))
+        assertTrue(repo.getActiveMedications().single().isCompleted)
         repo.restoreCompletedBag(
             prescriptionId = PrescriptionId("rx-r"),
-            alarmEnabled = false,
-            alarmEpochMinutes = emptyList(),
-            dailyCount = 3,
-            totalDoses = 0,
-            mealRelation = "필요시 복용",
+            schedule = RestoreBagSchedule.AsNeeded(mealRelation = "필요시 복용"),
         )
         val restoredPrn = repo.getActiveMedications().single()
         assertFalse(restoredPrn.isCompleted)
         assertEquals(DosageSchedule.AsNeeded, restoredPrn.schedule)
         assertTrue(repo.getPendingAlarmMinutesForPrescriptions(listOf(PrescriptionId("rx-r"))).isEmpty())
+    }
+
+    @Test
+    fun restoreCompletedBagHandlesEmptyAlarmsActiveGuardFolderRestoreAndSpecPreservation() = runTest {
+        val dao = FakeMedicationDao()
+        val repo = RoomMedicationRepository(dao)
+        val slot1 = EpochMinute(8 * 60L)
+        val slot2 = EpochMinute(12 * 60L + 30L)
+        val validFolder = repo.createFolder("감기폴더", emptyList(), EpochMinute(10L))
+        val savedSpec = CustomScheduleSpec(
+            startDayOffset = 0,
+            dailyTimesMinuteOfDay = listOf(8 * 60, 12 * 60 + 30),
+            totalDays = 2,
+            recurrence = DoseRecurrence.Daily,
+        )
+
+        repo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("rx-guard-0"),
+                    prescriptionId = PrescriptionId("rx-guard"),
+                    drug = DrugSummary(ItemSeq("1"), "해열제"),
+                    schedule = DosageSchedule.Scheduled(2, 2, 2, slot1),
+                    cardGroupId = CardGroupId("grp-guard"),
+                    folderId = validFolder.id,
+                    originalFolderId = validFolder.id,
+                    customScheduleSpec = savedSpec,
+                ),
+            ),
+            alarmEpochMinutes = listOf(slot1, slot2),
+        )
+
+        // Active (non-completed) bag must ignore restoreCompletedBag
+        repo.restoreCompletedBag(
+            prescriptionId = PrescriptionId("rx-guard"),
+            schedule = RestoreBagSchedule.AsNeeded(mealRelation = "필요시 복용"),
+        )
+        assertFalse(repo.getActiveMedications().single().isCompleted)
+        assertTrue(repo.getActiveMedications().single().isScheduled)
+
+        // Complete -> restore with Scheduled(emptyList()) falls back to AsNeeded and preserves customScheduleSpec & valid folder
+        repo.completeCardGroup(CardGroupId("grp-guard"), EpochMinute(1000L))
+        repo.restoreCompletedBag(
+            prescriptionId = PrescriptionId("rx-guard"),
+            schedule = RestoreBagSchedule.Scheduled(
+                alarmEpochMinutes = emptyList(),
+                dailyCount = 2,
+                totalDoses = 2,
+                startingDoseNumber = 1,
+                mealRelation = "식후 30분",
+                scheduleSpec = null,
+            ),
+        )
+        val restoredFallback = repo.getActiveMedications().single()
+        assertFalse(restoredFallback.isCompleted)
+        assertEquals(DosageSchedule.AsNeeded, restoredFallback.schedule)
+        assertEquals(validFolder.id, restoredFallback.folderId)
+        assertEquals(null, restoredFallback.originalFolderId)
+        assertEquals(savedSpec, restoredFallback.customScheduleSpec)
+
+        // Deleted originalFolderId must be cleared to null on restore
+        repo.deleteFolder(validFolder.id)
+        repo.completeCardGroup(restoredFallback.effectiveCardGroupId, EpochMinute(2000L))
+        assertTrue(repo.getActiveMedications().single().isCompleted)
+        repo.restoreCompletedBag(
+            prescriptionId = PrescriptionId("rx-guard"),
+            schedule = RestoreBagSchedule.AsNeeded(),
+        )
+        assertEquals(null, repo.getActiveMedications().single().folderId)
     }
 }
