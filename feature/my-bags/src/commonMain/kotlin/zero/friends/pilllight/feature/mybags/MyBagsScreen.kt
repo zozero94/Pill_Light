@@ -105,6 +105,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import kotlinx.coroutines.isActive
 import zero.friends.pilllight.core.designsystem.PillThumbnail
+import zero.friends.pilllight.core.designsystem.YakAnimatedBottomSheet
 import zero.friends.pilllight.core.designsystem.YakBottomNavBar
 import zero.friends.pilllight.core.designsystem.YakCheckIcon
 import zero.friends.pilllight.core.designsystem.YakCloseIconButton
@@ -549,42 +550,66 @@ fun MyBagsScreen(
             )
         }
 
-        when (val sheet = state.sheetState) {
-            MyBagsSheetState.Hidden -> Unit
+        val activeBottomSheet = state.sheetState.takeUnless { it is MyBagsSheetState.Hidden }
+        val isCreateFolderSheet = activeBottomSheet is MyBagsSheetState.CreateFolder
+        YakAnimatedBottomSheet(
+            sheetData = activeBottomSheet,
+            onDismiss = {
+                when (state.sheetState) {
+                    is MyBagsSheetState.CreateFolder -> onIntent(MyBagsIntent.CloseCreateFolderSheet)
+                    is MyBagsSheetState.CardQuickAction -> onIntent(MyBagsIntent.CloseCardActionSheet)
+                    is MyBagsSheetState.FolderManage -> onIntent(MyBagsIntent.CloseFolderManageSheet)
+                    MyBagsSheetState.Hidden -> Unit
+                }
+            },
+            sheetModifier = if (isCreateFolderSheet) {
+                Modifier.testTag(YakTestTags.FOLDER_SHEET_CONTAINER)
+            } else {
+                Modifier
+            },
+            scrollable = !isCreateFolderSheet,
+            contentSpacing = if (isCreateFolderSheet) 0.dp else 14.dp,
+            verticalPadding = if (isCreateFolderSheet) 14.dp else 18.dp,
+        ) { sheet ->
+            when (sheet) {
+                is MyBagsSheetState.CreateFolder -> {
+                    CreateFolderBottomSheetContent(
+                        sheetState = sheet,
+                        activeCards = state.activeCards,
+                        onNameChanged = { onIntent(MyBagsIntent.UpdateFolderName(it)) },
+                        onClearName = { onIntent(MyBagsIntent.ClearFolderName) },
+                        onSelectRecommended = { onIntent(MyBagsIntent.SelectRecommendedFolderName(it)) },
+                        onToggleCard = { onIntent(MyBagsIntent.ToggleFolderCardSelection(it)) },
+                        onSubmit = { onIntent(MyBagsIntent.SubmitCreateFolder) },
+                        onDismiss = { onIntent(MyBagsIntent.CloseCreateFolderSheet) },
+                    )
+                }
 
-            is MyBagsSheetState.CreateFolder -> {
-                CreateFolderBottomSheet(
-                    sheetState = sheet,
-                    activeCards = state.activeCards,
-                    onNameChanged = { onIntent(MyBagsIntent.UpdateFolderName(it)) },
-                    onClearName = { onIntent(MyBagsIntent.ClearFolderName) },
-                    onSelectRecommended = { onIntent(MyBagsIntent.SelectRecommendedFolderName(it)) },
-                    onToggleCard = { onIntent(MyBagsIntent.ToggleFolderCardSelection(it)) },
-                    onSubmit = { onIntent(MyBagsIntent.SubmitCreateFolder) },
-                    onDismiss = { onIntent(MyBagsIntent.CloseCreateFolderSheet) },
-                )
-            }
+                is MyBagsSheetState.CardQuickAction -> {
+                    val selectedCard = sheet.card
+                    CardQuickActionSheetContent(
+                        card = selectedCard,
+                        folders = state.folders,
+                        onUnmerge = { onIntent(MyBagsIntent.UnmergeCardGroup(selectedCard.cardGroupId)) },
+                        onAssignFolder = { folderId ->
+                            onIntent(MyBagsIntent.AssignCardToFolder(selectedCard.cardGroupId, folderId))
+                        },
+                        onComplete = { onIntent(MyBagsIntent.CompleteCardGroup(selectedCard.cardGroupId)) },
+                        onDismiss = { onIntent(MyBagsIntent.CloseCardActionSheet) },
+                    )
+                }
 
-            is MyBagsSheetState.CardQuickAction -> {
-                val selectedCard = sheet.card
-                CardQuickActionSheet(
-                    card = selectedCard,
-                    folders = state.folders,
-                    onUnmerge = { onIntent(MyBagsIntent.UnmergeCardGroup(selectedCard.cardGroupId)) },
-                    onAssignFolder = { folderId -> onIntent(MyBagsIntent.AssignCardToFolder(selectedCard.cardGroupId, folderId)) },
-                    onComplete = { onIntent(MyBagsIntent.CompleteCardGroup(selectedCard.cardGroupId)) },
-                    onDismiss = { onIntent(MyBagsIntent.CloseCardActionSheet) },
-                )
-            }
+                is MyBagsSheetState.FolderManage -> {
+                    FolderManageBottomSheetContent(
+                        state = sheet,
+                        onRenameInput = { onIntent(MyBagsIntent.UpdateManageFolderRename(it)) },
+                        onSubmitRename = { onIntent(MyBagsIntent.SubmitRenameFolder) },
+                        onDelete = { onIntent(MyBagsIntent.DeleteFolder(sheet.folder.id)) },
+                        onDismiss = { onIntent(MyBagsIntent.CloseFolderManageSheet) },
+                    )
+                }
 
-            is MyBagsSheetState.FolderManage -> {
-                FolderManageBottomSheet(
-                    state = sheet,
-                    onRenameInput = { onIntent(MyBagsIntent.UpdateManageFolderRename(it)) },
-                    onSubmitRename = { onIntent(MyBagsIntent.SubmitRenameFolder) },
-                    onDelete = { onIntent(MyBagsIntent.DeleteFolder(sheet.folder.id)) },
-                    onDismiss = { onIntent(MyBagsIntent.CloseFolderManageSheet) },
-                )
+                MyBagsSheetState.Hidden -> Unit
             }
         }
     }
@@ -1195,7 +1220,7 @@ private fun StatusBadge(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CreateFolderBottomSheet(
+private fun androidx.compose.foundation.layout.ColumnScope.CreateFolderBottomSheetContent(
     sheetState: MyBagsSheetState.CreateFolder,
     activeCards: List<MyBagCardUi>,
     onNameChanged: (String) -> Unit,
@@ -1205,44 +1230,15 @@ private fun CreateFolderBottomSheet(
     onSubmit: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(YakColors.ModalScrim)
-            .statusBarsPadding()
-            .clickable(onClick = onDismiss)
-            .imePadding(),
-        contentAlignment = Alignment.BottomCenter,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                .background(YakColors.CardWhite)
-                .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                .pointerInput(Unit) { detectTapGestures {} }
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 14.dp)
-                .testTag(YakTestTags.FOLDER_SHEET_CONTAINER),
-        ) {
-            // Drag Handle Bar
-            Box(
-                modifier = Modifier
-                    .width(36.dp)
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(YakColors.BorderSubtle)
-                    .align(Alignment.CenterHorizontally),
-            )
-            Spacer(Modifier.height(14.dp))
+    Spacer(Modifier.height(14.dp))
 
-            // Header
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
+    // Header
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
                     text = "새 폴더 만들기",
                     fontSize = 20.sp,
                     fontWeight = FontWeight.ExtraBold,
@@ -1526,13 +1522,11 @@ private fun CreateFolderBottomSheet(
                     fontWeight = FontWeight.Bold,
                 )
             }
-        }
-    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CardQuickActionSheet(
+private fun CardQuickActionSheetContent(
     card: MyBagCardUi,
     folders: List<BagFolder>,
     onUnmerge: () -> Unit,
@@ -1540,39 +1534,23 @@ private fun CardQuickActionSheet(
     onComplete: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(YakColors.ModalScrim)
-            .statusBarsPadding()
-            .clickable(onClick = onDismiss),
-        contentAlignment = Alignment.BottomCenter,
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                .background(YakColors.CardWhite)
-                .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                .pointerInput(Unit) { detectTapGestures {} }
-                .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = card.title,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = YakColors.TextPrimary,
-                    modifier = Modifier.weight(1f),
-                )
-                YakCloseIconButton(
+            Text(
+                text = card.title,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = YakColors.TextPrimary,
+                modifier = Modifier.weight(1f),
+            )
+            YakCloseIconButton(
                     onClick = onDismiss,
                     modifier = Modifier.testTag(YakTestTags.CARD_ACTION_SHEET_CLOSE_BTN),
                 )
@@ -1656,12 +1634,11 @@ private fun CardQuickActionSheet(
                     )
                 }
             }
-        }
     }
 }
 
 @Composable
-private fun FolderManageBottomSheet(
+private fun FolderManageBottomSheetContent(
     state: MyBagsSheetState.FolderManage,
     onRenameInput: (String) -> Unit,
     onSubmitRename: () -> Unit,
@@ -1669,45 +1646,25 @@ private fun FolderManageBottomSheet(
     onDismiss: () -> Unit,
 ) {
     val folder = state.folder
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(YakColors.ModalScrim)
-            .statusBarsPadding()
-            .clickable(onClick = onDismiss)
-            .imePadding(),
-        contentAlignment = Alignment.BottomCenter,
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                .background(YakColors.CardWhite)
-                .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                .pointerInput(Unit) { detectTapGestures {} }
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "'${folder.name}' 폴더 관리",
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = YakColors.TextPrimary,
-                )
-                YakCloseIconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.testTag(YakTestTags.FOLDER_MANAGE_CLOSE_BTN),
-                )
-            }
+        Text(
+            text = "'${folder.name}' 폴더 관리",
+            fontSize = 18.sp,
+            fontWeight = FontWeight.ExtraBold,
+            color = YakColors.TextPrimary,
+        )
+        YakCloseIconButton(
+            onClick = onDismiss,
+            modifier = Modifier.testTag(YakTestTags.FOLDER_MANAGE_CLOSE_BTN),
+        )
+    }
 
-            Row(
-                modifier = Modifier
+    Row(
+        modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(14.dp))
@@ -1761,8 +1718,6 @@ private fun FolderManageBottomSheet(
                     color = YakColors.OnDangerRedTint,
                 )
             }
-        }
-    }
 }
 
 @Composable

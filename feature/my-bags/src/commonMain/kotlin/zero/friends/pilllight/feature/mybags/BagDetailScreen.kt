@@ -3,7 +3,6 @@ package zero.friends.pilllight.feature.mybags
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,7 +17,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -46,7 +44,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -58,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import zero.friends.pilllight.core.designsystem.PillThumbnail
+import zero.friends.pilllight.core.designsystem.YakAnimatedBottomSheet
 import zero.friends.pilllight.core.designsystem.YakChevronDownIcon
 import zero.friends.pilllight.core.designsystem.YakCloseIconButton
 import zero.friends.pilllight.core.designsystem.YakColors
@@ -494,51 +492,62 @@ fun BagDetailScreen(
             }
         }
 
-        // Modal Sheets
-        when (val sheet = state.sheetState) {
-            BagDetailSheetState.Hidden -> Unit
+        // Animated Modal Bottom Sheets (Rename / SelectFolder / ConfirmDelete)
+        val activeBottomSheet = state.sheetState.takeUnless {
+            it is BagDetailSheetState.Hidden || it is BagDetailSheetState.EditSchedule
+        }
+        YakAnimatedBottomSheet(
+            sheetData = activeBottomSheet,
+            onDismiss = { onIntent(BagDetailIntent.DismissSheet) },
+        ) { sheet ->
+            when (sheet) {
+                is BagDetailSheetState.RenameTitle -> {
+                    RenameBagTitleSheetContent(
+                        input = sheet.input,
+                        onInputChange = { onIntent(BagDetailIntent.UpdateRenameInput(it)) },
+                        onSave = { onIntent(BagDetailIntent.SubmitRename) },
+                        onDismiss = { onIntent(BagDetailIntent.DismissSheet) },
+                    )
+                }
 
-            is BagDetailSheetState.RenameTitle -> {
-                RenameBagTitleSheet(
-                    input = sheet.input,
-                    onInputChange = { onIntent(BagDetailIntent.UpdateRenameInput(it)) },
-                    onSave = { onIntent(BagDetailIntent.SubmitRename) },
-                    onDismiss = { onIntent(BagDetailIntent.DismissSheet) },
-                )
-            }
+                BagDetailSheetState.SelectFolder -> {
+                    SelectBagFolderSheetContent(
+                        folders = state.folders,
+                        selectedFolderId = state.currentFolderId,
+                        onSelect = { onIntent(BagDetailIntent.AssignFolder(it)) },
+                        onDismiss = { onIntent(BagDetailIntent.DismissSheet) },
+                    )
+                }
 
-            BagDetailSheetState.SelectFolder -> {
-                SelectBagFolderSheet(
-                    folders = state.folders,
-                    selectedFolderId = state.currentFolderId,
-                    onSelect = { onIntent(BagDetailIntent.AssignFolder(it)) },
-                    onDismiss = { onIntent(BagDetailIntent.DismissSheet) },
-                )
-            }
+                BagDetailSheetState.ConfirmDelete -> {
+                    ConfirmDeleteSheetContent(
+                        onConfirm = { onIntent(BagDetailIntent.ConfirmDeletePermanently) },
+                        onDismiss = { onIntent(BagDetailIntent.DismissSheet) },
+                    )
+                }
 
-            BagDetailSheetState.EditSchedule -> {
-                val defaultDaily = state.dailyCount.coerceIn(1, CustomScheduleSpec.MAX_DAILY_COUNT)
-                val fallbackTimes = DoseScheduleCalculator.defaultTimesForDailyCount(defaultDaily)
-                val initialSpec = state.savedScheduleSpec ?: CustomScheduleSpec(
-                    startDayOffset = 0,
-                    dailyTimesMinuteOfDay = fallbackTimes,
-                    totalDays = (state.totalDoses / defaultDaily)
-                        .coerceIn(1, CustomScheduleSpec.MAX_TOTAL_DAYS),
-                )
-                YakCustomScheduleScreen(
-                    todayEpochDay = state.todayEpochDay,
-                    initialSpec = initialSpec,
-                    onApply = { spec -> onIntent(BagDetailIntent.ApplySchedule(spec)) },
-                    onBack = { onIntent(BagDetailIntent.DismissSheet) },
-                )
+                BagDetailSheetState.Hidden,
+                BagDetailSheetState.EditSchedule,
+                -> Unit
             }
+        }
 
-            BagDetailSheetState.ConfirmDelete -> {
-                ConfirmDeleteSheet(
-                    onConfirm = { onIntent(BagDetailIntent.ConfirmDeletePermanently) },
-                    onDismiss = { onIntent(BagDetailIntent.DismissSheet) },
-                )
-            }
+        // Fullscreen Custom Schedule Editor
+        if (state.sheetState is BagDetailSheetState.EditSchedule) {
+            val defaultDaily = state.dailyCount.coerceIn(1, CustomScheduleSpec.MAX_DAILY_COUNT)
+            val fallbackTimes = DoseScheduleCalculator.defaultTimesForDailyCount(defaultDaily)
+            val initialSpec = state.savedScheduleSpec ?: CustomScheduleSpec(
+                startDayOffset = 0,
+                dailyTimesMinuteOfDay = fallbackTimes,
+                totalDays = (state.totalDoses / defaultDaily)
+                    .coerceIn(1, CustomScheduleSpec.MAX_TOTAL_DAYS),
+            )
+            YakCustomScheduleScreen(
+                todayEpochDay = state.todayEpochDay,
+                initialSpec = initialSpec,
+                onApply = { spec -> onIntent(BagDetailIntent.ApplySchedule(spec)) },
+                onBack = { onIntent(BagDetailIntent.DismissSheet) },
+            )
         }
     }
 }
@@ -626,127 +635,82 @@ private fun DetailDrugCard(drug: DrugSummary) {
 }
 
 @Composable
-private fun RenameBagTitleSheet(
+private fun RenameBagTitleSheetContent(
     input: String,
     onInputChange: (String) -> Unit,
     onSave: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("약봉투 이름 수정", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = YakColors.TextPrimary)
+        YakCloseIconButton(onClick = onDismiss)
+    }
     Box(
         modifier = Modifier
-            .fillMaxSize()
-            .background(YakColors.ModalScrim)
-            .statusBarsPadding()
-            .clickable(onClick = onDismiss)
-            .imePadding(),
-        contentAlignment = Alignment.BottomCenter,
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(YakColors.CardInnerRowBg)
+            .border(1.5.dp, YakColors.SafeGreen, RoundedCornerShape(14.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        contentAlignment = Alignment.CenterStart,
     ) {
-        Column(
+        BasicTextField(
+            value = input,
+            onValueChange = onInputChange,
+            singleLine = true,
+            textStyle = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Bold, color = YakColors.TextPrimary),
+            cursorBrush = SolidColor(YakColors.SafeGreen),
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                .background(YakColors.CardWhite)
-                .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                .pointerInput(Unit) { detectTapGestures {} }
-                .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("약봉투 이름 수정", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = YakColors.TextPrimary)
-                YakCloseIconButton(onClick = onDismiss)
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(YakColors.CardInnerRowBg)
-                    .border(1.5.dp, YakColors.SafeGreen, RoundedCornerShape(14.dp))
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                BasicTextField(
-                    value = input,
-                    onValueChange = onInputChange,
-                    singleLine = true,
-                    textStyle = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Bold, color = YakColors.TextPrimary),
-                    cursorBrush = SolidColor(YakColors.SafeGreen),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag(YakTestTags.BAG_DETAIL_RENAME_INPUT),
-                )
-            }
-            Button(
-                onClick = onSave,
-                enabled = input.trim().isNotEmpty(),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 52.dp)
-                    .testTag(YakTestTags.BAG_DETAIL_RENAME_SAVE_BTN),
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(
-                    backgroundColor = YakColors.SafeGreen,
-                    contentColor = Color.White,
-                ),
-            ) {
-                Text("저장하기", fontSize = 15.sp, fontWeight = FontWeight.Bold)
-            }
-        }
+                .testTag(YakTestTags.BAG_DETAIL_RENAME_INPUT),
+        )
+    }
+    Button(
+        onClick = onSave,
+        enabled = input.trim().isNotEmpty(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .testTag(YakTestTags.BAG_DETAIL_RENAME_SAVE_BTN),
+        shape = RoundedCornerShape(14.dp),
+        colors = ButtonDefaults.buttonColors(
+            backgroundColor = YakColors.SafeGreen,
+            contentColor = Color.White,
+        ),
+    ) {
+        Text("저장하기", fontSize = 15.sp, fontWeight = FontWeight.Bold)
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SelectBagFolderSheet(
+private fun SelectBagFolderSheetContent(
     folders: List<BagFolder>,
     selectedFolderId: FolderId?,
     onSelect: (FolderId?) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(YakColors.ModalScrim)
-            .statusBarsPadding()
-            .clickable(onClick = onDismiss),
-        contentAlignment = Alignment.BottomCenter,
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                .background(YakColors.CardWhite)
-                .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                .pointerInput(Unit) { detectTapGestures {} }
-                .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("폴더 옮기기", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = YakColors.TextPrimary)
-                YakCloseIconButton(onClick = onDismiss)
-            }
-            FlowRow(
-                modifier = Modifier.selectableGroup(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                FilterChipSimple("폴더 없음 (전체)", selectedFolderId == null) { onSelect(null) }
-                folders.forEach { folder ->
-                    FilterChipSimple(folder.name, selectedFolderId == folder.id) { onSelect(folder.id) }
-                }
-            }
+        Text("폴더 옮기기", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = YakColors.TextPrimary)
+        YakCloseIconButton(onClick = onDismiss)
+    }
+    FlowRow(
+        modifier = Modifier.selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        FilterChipSimple("폴더 없음 (전체)", selectedFolderId == null) { onSelect(null) }
+        folders.forEach { folder ->
+            FilterChipSimple(folder.name, selectedFolderId == folder.id) { onSelect(folder.id) }
         }
     }
 }
@@ -777,65 +741,43 @@ private fun FilterChipSimple(label: String, selected: Boolean, onClick: () -> Un
 }
 
 @Composable
-private fun ConfirmDeleteSheet(
+private fun ConfirmDeleteSheetContent(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(YakColors.ModalScrim)
-            .statusBarsPadding()
-            .clickable(onClick = onDismiss),
-        contentAlignment = Alignment.BottomCenter,
+    Text("정말 삭제할까요?", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = YakColors.TextPrimary)
+    Text(
+        text = "삭제하면 복용 기록과 약봉투 정보를 되돌릴 수 없어요.",
+        fontSize = 13.5.sp,
+        color = YakColors.TextSecondary,
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Column(
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                .background(YakColors.CardWhite)
-                .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                .pointerInput(Unit) { detectTapGestures {} }
-                .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                .weight(1f)
+                .heightIn(min = 50.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(YakColors.SoftSurfaceChip)
+                .clickable(role = Role.Button, onClick = onDismiss)
+                .testTag(YakTestTags.BAG_DETAIL_DELETE_CANCEL_BTN),
+            contentAlignment = Alignment.Center,
         ) {
-            Text("정말 삭제할까요?", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = YakColors.TextPrimary)
-            Text(
-                text = "삭제하면 복용 기록과 약봉투 정보를 되돌릴 수 없어요.",
-                fontSize = 13.5.sp,
-                color = YakColors.TextSecondary,
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 50.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(YakColors.SoftSurfaceChip)
-                        .clickable(role = Role.Button, onClick = onDismiss)
-                        .testTag(YakTestTags.BAG_DETAIL_DELETE_CANCEL_BTN),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("취소", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = YakColors.TextSecondary)
-                }
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 50.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(YakColors.DangerRed)
-                        .clickable(role = Role.Button, onClick = onConfirm)
-                        .testTag(YakTestTags.BAG_DETAIL_DELETE_CONFIRM_BTN),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("삭제", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                }
-            }
+            Text("취소", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = YakColors.TextSecondary)
+        }
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 50.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(YakColors.DangerRed)
+                .clickable(role = Role.Button, onClick = onConfirm)
+                .testTag(YakTestTags.BAG_DETAIL_DELETE_CONFIRM_BTN),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text("삭제", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White)
         }
     }
 }
