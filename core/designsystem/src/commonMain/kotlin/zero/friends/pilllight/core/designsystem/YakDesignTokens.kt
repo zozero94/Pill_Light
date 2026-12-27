@@ -230,6 +230,7 @@ object YakTestTags {
     const val HOME_SETTINGS_BTN = "home_settings_btn"
     const val HOME_EXPAND_DRUGS_BTN_PREFIX = "home_expand_drugs_btn_"
     const val HOME_DOSE_CARD_PREFIX = "home_dose_card_"
+    const val HOME_DOSE_BAG_TITLE_PREFIX = "home_dose_bag_title_"
     const val HOME_DOSE_DRUG_ROW_PREFIX = "home_dose_drug_row_"
     const val NAV_TAB_HOME = "nav_tab_home"
     const val NAV_TAB_CAMERA = "nav_tab_camera"

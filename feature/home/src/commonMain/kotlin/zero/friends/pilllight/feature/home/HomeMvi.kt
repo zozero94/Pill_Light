@@ -150,6 +150,7 @@ data class HomeDoseCard(
     val totalDoses: Int,
     val scheduledAt: EpochMinute = EpochMinute(0L),
     val bagDetailTarget: BagDetailTarget? = null,
+    val bagTitle: String = "",
 )
 
 data class HomeUiState(
@@ -561,6 +562,18 @@ class HomeViewModel(
                 ?: distinctRxIds.firstNotNullOfOrNull { rxId ->
                     medsByRx[rxId]?.firstOrNull()?.let(::resolveMedicationDetailTarget)
                 }
+            val bagTitles = distinctRxIds
+                .mapNotNull { rxId ->
+                    medsByRx[rxId]
+                        ?.takeIf { it.isNotEmpty() }
+                        ?.let(::resolveHomeBagTitle)
+                }
+                .distinct()
+            val formattedBagTitle = when {
+                bagTitles.isEmpty() -> ""
+                bagTitles.size <= 2 -> bagTitles.joinToString(" + ")
+                else -> "${bagTitles[0]} 외 ${bagTitles.size - 1}개 약봉투"
+            }
 
             HomeDoseCard(
                 id = DoseCardId("slot-${slot.scheduledAt}"),
@@ -573,8 +586,21 @@ class HomeViewModel(
                 totalDoses = totalDoses,
                 scheduledAt = slot.scheduledAt,
                 bagDetailTarget = cardDetailTarget,
+                bagTitle = formattedBagTitle,
             )
         }
+    }
+}
+
+internal fun resolveHomeBagTitle(rxMeds: List<ActiveMedication>): String {
+    val explicit = rxMeds.firstOrNull { it.bagTitle.isNotBlank() }?.bagTitle?.trim()
+    if (!explicit.isNullOrEmpty()) return explicit
+    val first = rxMeds.first()
+    return when {
+        first.drug.efficacyGroup == "영양제" -> "매일 영양제"
+        rxMeds.size == 1 -> first.drug.name
+        first.drug.efficacyGroup.isNotBlank() -> "${first.drug.efficacyGroup} 약봉투"
+        else -> "${first.drug.name} 외 ${rxMeds.size - 1}종"
     }
 }
 
@@ -956,6 +982,45 @@ private fun DoseSchedulePagerCard(
     ) {
         // 1. Header
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (card.bagTitle.isNotBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (isPast) YakColors.PastIconBoxBg else YakColors.SafeGreenTint)
+                            .semantics(mergeDescendants = true) {}
+                            .testTag("${YakTestTags.HOME_DOSE_BAG_TITLE_PREFIX}${card.id}")
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = card.bagTitle,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isPast) YakColors.TextSecondary else YakColors.OnSafeGreenTint,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (card.bagDetailTarget != null) {
+                        Text(
+                            text = "상세 ›",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = YakColors.TextMuted,
+                            modifier = Modifier
+                                .padding(start = 8.dp)
+                                .clearAndSetSemantics {},
+                        )
+                    }
+                }
+            }
             Text(
                 text = card.title,
                 fontSize = 21.sp,

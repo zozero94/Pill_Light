@@ -619,4 +619,100 @@ class HomeViewModelTest {
         vm.onIntent(HomeIntent.OpenBagDetail(activeCard.bagDetailTarget!!))
         assertEquals(HomeEffect.OpenBagDetail(BagDetailTarget.ActiveGroup(CardGroupId("grp-rx-now"))), vm.effect.first())
     }
+
+    @Test
+    fun formatsSinglePairDeduplicatedAndThreePlusBagTitlesOnDoseCards() = runTest(dispatcher) {
+        val medRepo = FakeMedicationRepository()
+        val slotSingle = EpochMinute(8 * 60L)
+        val slotPair = EpochMinute(12 * 60L + 30L)
+        val slotDup = EpochMinute(18 * 60L + 30L)
+        val slotThree = EpochMinute(22 * 60L)
+
+        medRepo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("rx-1"),
+                    prescriptionId = PrescriptionId("rx-1"),
+                    drug = DrugSummary(ItemSeq("1"), "약1"),
+                    schedule = DosageSchedule.Scheduled(1, 1, 1, slotSingle),
+                    bagTitle = "이비인후과 감기약",
+                ),
+            ),
+            alarmEpochMinutes = listOf(slotSingle),
+        )
+        medRepo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("rx-2a"),
+                    prescriptionId = PrescriptionId("rx-2a"),
+                    drug = DrugSummary(ItemSeq("2"), "약2"),
+                    schedule = DosageSchedule.Scheduled(1, 1, 1, slotPair),
+                    bagTitle = "내과 처방약",
+                ),
+            ),
+            alarmEpochMinutes = listOf(slotPair),
+        )
+        medRepo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("rx-2b"),
+                    prescriptionId = PrescriptionId("rx-2b"),
+                    drug = DrugSummary(ItemSeq("3"), "오메가3", efficacyGroup = "영양제"),
+                    schedule = DosageSchedule.Scheduled(1, 1, 1, slotPair),
+                ),
+            ),
+            alarmEpochMinutes = listOf(slotPair),
+        )
+        medRepo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("rx-3a"),
+                    prescriptionId = PrescriptionId("rx-3a"),
+                    drug = DrugSummary(ItemSeq("4"), "약4"),
+                    schedule = DosageSchedule.Scheduled(1, 1, 1, slotDup),
+                    bagTitle = "아침 묶음약",
+                ),
+            ),
+            alarmEpochMinutes = listOf(slotDup),
+        )
+        medRepo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("rx-3b"),
+                    prescriptionId = PrescriptionId("rx-3b"),
+                    drug = DrugSummary(ItemSeq("5"), "약5"),
+                    schedule = DosageSchedule.Scheduled(1, 1, 1, slotDup),
+                    bagTitle = "아침 묶음약",
+                ),
+            ),
+            alarmEpochMinutes = listOf(slotDup),
+        )
+        listOf("rx-4a" to "감기약", "rx-4b" to "위장약", "rx-4c" to "비타민").forEachIndexed { idx, (id, title) ->
+            medRepo.registerPrescriptionSchedule(
+                medications = listOf(
+                    ActiveMedication(
+                        id = MedicationId(id),
+                        prescriptionId = PrescriptionId(id),
+                        drug = DrugSummary(ItemSeq("1$idx"), title),
+                        schedule = DosageSchedule.Scheduled(1, 1, 1, slotThree),
+                        bagTitle = title,
+                    ),
+                ),
+                alarmEpochMinutes = listOf(slotThree),
+            )
+        }
+
+        val vm = HomeViewModel(
+            medicationRepository = medRepo,
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(epochMinutes = slotSingle, hour = 8, minute = 0),
+        )
+        advanceUntilIdle()
+
+        val cards = vm.state.value.doseCards.associateBy { it.scheduledAt }
+        assertEquals("이비인후과 감기약", cards[slotSingle]?.bagTitle)
+        assertEquals("내과 처방약 + 매일 영양제", cards[slotPair]?.bagTitle)
+        assertEquals("아침 묶음약", cards[slotDup]?.bagTitle)
+        assertEquals("감기약 외 2개 약봉투", cards[slotThree]?.bagTitle)
+    }
 }
