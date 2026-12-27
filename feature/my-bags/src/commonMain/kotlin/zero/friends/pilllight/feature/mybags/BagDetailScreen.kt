@@ -62,6 +62,7 @@ import zero.friends.pilllight.core.designsystem.YakCloseIconButton
 import zero.friends.pilllight.core.designsystem.YakColors
 import zero.friends.pilllight.core.designsystem.YakCustomScheduleScreen
 import zero.friends.pilllight.core.designsystem.YakEditPencilIcon
+import zero.friends.pilllight.core.designsystem.YakInputClearButton
 import zero.friends.pilllight.core.designsystem.YakTestTags
 import zero.friends.pilllight.core.model.BagFolder
 import zero.friends.pilllight.core.model.CustomScheduleSpec
@@ -701,15 +702,19 @@ private fun RenameBagTitleSheetContent(
             modifier = Modifier.testTag(YakTestTags.BAG_DETAIL_RENAME_CLOSE_BTN),
         )
     }
-    Box(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(YakColors.CardInnerRowBg)
-            .border(1.5.dp, YakColors.SafeGreen, RoundedCornerShape(14.dp))
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        contentAlignment = Alignment.CenterStart,
+            .border(
+                width = 1.5.dp,
+                color = if (input.isNotEmpty()) YakColors.SafeGreen else YakColors.BorderSubtle,
+                shape = RoundedCornerShape(14.dp),
+            )
+            .padding(start = 14.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         BasicTextField(
             value = input,
@@ -718,9 +723,26 @@ private fun RenameBagTitleSheetContent(
             textStyle = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Bold, color = YakColors.TextPrimary),
             cursorBrush = SolidColor(YakColors.SafeGreen),
             modifier = Modifier
-                .fillMaxWidth()
+                .weight(1f)
                 .testTag(YakTestTags.BAG_DETAIL_RENAME_INPUT),
+            decorationBox = { inner ->
+                if (input.isEmpty()) {
+                    Text(
+                        text = "약봉투 이름을 입력하세요",
+                        fontSize = 15.sp,
+                        color = YakColors.TextMuted,
+                    )
+                }
+                inner()
+            },
         )
+        if (input.isNotEmpty()) {
+            YakInputClearButton(
+                onClick = { onInputChange("") },
+                contentDescription = "약봉투 이름 지우기",
+                modifier = Modifier.testTag(YakTestTags.BAG_DETAIL_RENAME_CLEAR_BTN),
+            )
+        }
     }
     Button(
         onClick = onSave,

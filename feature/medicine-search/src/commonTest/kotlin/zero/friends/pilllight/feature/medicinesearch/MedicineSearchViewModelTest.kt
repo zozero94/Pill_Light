@@ -1,5 +1,6 @@
 package zero.friends.pilllight.feature.medicinesearch
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
@@ -451,5 +452,51 @@ class MedicineSearchViewModelTest {
         vm.onIntent(MedicineSearchIntent.QueryChanged(longInput))
         assertEquals(40, vm.state.value.query.length)
         assertTrue('\n' !in vm.state.value.query && '\r' !in vm.state.value.query)
+    }
+
+    @Test
+    fun blocksQueryChangeAndCloseWhileAddIsInFlight() = runTest(dispatcher) {
+        val gate = CompletableDeferred<Unit>()
+        val addedDrug = DrugSummary(ItemSeq("2"), "위장약", IngredientCode("C2"), "레바미피드", "위장보호", "위 보호")
+        val medRepo = FakeMedicationRepository()
+        val slowCatalog = object : DrugCatalogRepository {
+            override suspend fun getAllDrugs(): List<DrugSummary> = listOf(addedDrug)
+            override suspend fun getContraindicationPairs(): Set<Pair<IngredientCode, IngredientCode>> = emptySet()
+            override suspend fun enrichDrugForRegistration(drug: DrugSummary): DrugSummary {
+                gate.await()
+                return drug
+            }
+        }
+        val vm = MedicineSearchViewModel(
+            searchDrugsUseCase = SearchDrugsByChoseongUseCase(slowCatalog),
+            medicationRepository = medRepo,
+            clockProvider = FakeClockProvider(),
+            drugCatalogRepository = slowCatalog,
+            initialSessionId = 5,
+        )
+        vm.onIntent(MedicineSearchIntent.QueryChanged("위장"))
+        advanceUntilIdle()
+
+        vm.onIntent(MedicineSearchIntent.AddDrug(addedDrug))
+        testScheduler.runCurrent()
+
+        assertTrue(vm.state.value.isAdding)
+        vm.onIntent(MedicineSearchIntent.QueryChanged("다른약"))
+        vm.onIntent(MedicineSearchIntent.Close)
+        testScheduler.runCurrent()
+
+        assertEquals("위장", vm.state.value.query)
+        assertEquals(addedDrug.itemSeq, vm.state.value.addingItemSeq)
+        assertTrue(medRepo.getActiveMedications().isEmpty())
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(MedicineSearchEffect.DrugAdded(sessionId = 5, drugName = "위장약"), vm.effect.first())
+        assertEquals(1, medRepo.getActiveMedications().size)
+
+        vm.onIntent(MedicineSearchIntent.Close)
+        assertEquals(null, vm.state.value.addingItemSeq)
+        assertEquals(MedicineSearchEffect.Dismiss(sessionId = 5), vm.effect.first())
     }
 }

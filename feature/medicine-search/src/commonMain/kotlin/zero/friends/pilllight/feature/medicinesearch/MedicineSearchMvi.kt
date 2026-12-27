@@ -21,18 +21,25 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.CircularProgressIndicator
 import androidx.compose.material.OutlinedTextField
 import androidx.compose.material.Text
 import androidx.compose.material.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -54,6 +61,7 @@ import kotlinx.coroutines.launch
 import zero.friends.pilllight.core.designsystem.PillThumbnail
 import zero.friends.pilllight.core.designsystem.YakCloseIconButton
 import zero.friends.pilllight.core.designsystem.YakColors
+import zero.friends.pilllight.core.designsystem.YakInputClearButton
 import zero.friends.pilllight.core.designsystem.YakTestTags
 import zero.friends.pilllight.core.model.ActiveMedication
 import zero.friends.pilllight.core.model.AddDrugToBagOutcome
@@ -103,6 +111,8 @@ data class MedicineSearchUiState(
 ) : UiState {
     val isReplaceMode: Boolean
         get() = purpose is SearchPurpose.ReplaceScannedDrug
+    val isAdding: Boolean
+        get() = addingItemSeq != null
 }
 
 sealed interface MedicineSearchIntent : UiIntent {
@@ -163,6 +173,7 @@ class MedicineSearchViewModel(
             }
 
             is MedicineSearchIntent.QueryChanged -> {
+                if (currentState.addingItemSeq != null) return
                 val query = intent.query.replace('\n', ' ').replace('\r', ' ').take(MAX_QUERY_LENGTH)
                 val trimmed = query.trim()
                 searchJob?.cancel()
@@ -337,6 +348,7 @@ class MedicineSearchViewModel(
             }
 
             MedicineSearchIntent.Close -> {
+                if (addJob?.isActive == true) return
                 val capturedSessionId = currentState.sessionId
                 addJob?.cancel()
                 addJob = null
@@ -361,63 +373,92 @@ fun MedicineSearchScreen(
     onIntent: (MedicineSearchIntent) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(YakColors.CardWhite)
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-            .imePadding()
-            .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = when (state.purpose) {
-                    is SearchPurpose.ReplaceScannedDrug -> "약 이름 찾아 바꾸기"
-                    is SearchPurpose.AddToBag -> "이 약봉투에 약 추가"
-                    is SearchPurpose.AddMedication -> "약·영양제 추가"
-                },
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                color = YakColors.TextPrimary,
-                modifier = Modifier
-                    .weight(1f)
-                    .semantics { heading() },
-            )
-            YakCloseIconButton(
-                onClick = { onIntent(MedicineSearchIntent.Close) },
-                tint = YakColors.TextPrimary,
-                modifier = Modifier.testTag(YakTestTags.SEARCH_CLOSE_BTN),
-            )
+    val focusManager = LocalFocusManager.current
+    LaunchedEffect(state.isAdding) {
+        if (state.isAdding) {
+            focusManager.clearFocus()
         }
+    }
 
-        OutlinedTextField(
-            value = state.query,
-            onValueChange = { onIntent(MedicineSearchIntent.QueryChanged(it)) },
-            placeholder = {
-                Text(
-                    text = "제품명·성분명·초성 검색 (예: 타이레놀, ㅌㅇㄹㄴ)",
-                    color = YakColors.TextMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            },
-            singleLine = true,
-            colors = TextFieldDefaults.outlinedTextFieldColors(
-                textColor = YakColors.TextPrimary,
-                cursorColor = YakColors.SafeGreen,
-                focusedBorderColor = YakColors.SafeGreen,
-                unfocusedBorderColor = YakColors.BorderSubtle,
-                placeholderColor = YakColors.TextMuted,
-            ),
+    Box(modifier = modifier.fillMaxSize()) {
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .testTag(YakTestTags.SEARCH_INPUT),
-        )
+                .fillMaxSize()
+                .background(YakColors.CardWhite)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                .imePadding()
+                .padding(20.dp)
+                .then(
+                    if (state.isAdding) {
+                        Modifier.clearAndSetSemantics { hideFromAccessibility() }
+                    } else {
+                        Modifier
+                    },
+                ),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = when (state.purpose) {
+                        is SearchPurpose.ReplaceScannedDrug -> "약 이름 찾아 바꾸기"
+                        is SearchPurpose.AddToBag -> "이 약봉투에 약 추가"
+                        is SearchPurpose.AddMedication -> "약·영양제 추가"
+                    },
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = YakColors.TextPrimary,
+                    modifier = Modifier
+                        .weight(1f)
+                        .semantics { heading() },
+                )
+                YakCloseIconButton(
+                    onClick = { onIntent(MedicineSearchIntent.Close) },
+                    enabled = !state.isAdding,
+                    tint = YakColors.TextPrimary,
+                    modifier = Modifier.testTag(YakTestTags.SEARCH_CLOSE_BTN),
+                )
+            }
+
+            OutlinedTextField(
+                value = state.query,
+                onValueChange = { onIntent(MedicineSearchIntent.QueryChanged(it)) },
+                enabled = !state.isAdding,
+                placeholder = {
+                    Text(
+                        text = "제품명·성분명·초성 검색 (예: 타이레놀, ㅌㅇㄹㄴ)",
+                        color = YakColors.TextMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                trailingIcon = if (state.query.isNotEmpty()) {
+                    {
+                        YakInputClearButton(
+                            onClick = { onIntent(MedicineSearchIntent.QueryChanged("")) },
+                            enabled = !state.isAdding,
+                            contentDescription = "검색어 지우기",
+                            modifier = Modifier.testTag(YakTestTags.SEARCH_CLEAR_BTN),
+                        )
+                    }
+                } else {
+                    null
+                },
+                singleLine = true,
+                colors = TextFieldDefaults.outlinedTextFieldColors(
+                    textColor = YakColors.TextPrimary,
+                    cursorColor = YakColors.SafeGreen,
+                    focusedBorderColor = YakColors.SafeGreen,
+                    unfocusedBorderColor = YakColors.BorderSubtle,
+                    placeholderColor = YakColors.TextMuted,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag(YakTestTags.SEARCH_INPUT),
+            )
 
         state.duplicateNotice?.let { notice ->
             Box(
@@ -602,6 +643,51 @@ fun MedicineSearchScreen(
                 }
             }
         }
+        }
+        }
+
+        if (state.isAdding) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.28f))
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                            }
+                        }
+                    }
+                    .testTag(YakTestTags.SEARCH_ADDING_OVERLAY),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(YakColors.CardWhite)
+                        .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(18.dp))
+                        .padding(horizontal = 24.dp, vertical = 20.dp)
+                        .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    CircularProgressIndicator(
+                        color = YakColors.SafeGreen,
+                        strokeWidth = 3.dp,
+                        modifier = Modifier.size(28.dp),
+                    )
+                    Text(
+                        text = if (state.isReplaceMode) {
+                            "약 정보를 확인하는 중..."
+                        } else {
+                            "약 정보를 확인하고 추가하는 중..."
+                        },
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = YakColors.TextPrimary,
+                    )
+                }
+            }
         }
     }
 }

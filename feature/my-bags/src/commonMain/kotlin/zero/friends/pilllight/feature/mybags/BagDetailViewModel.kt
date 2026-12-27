@@ -74,7 +74,7 @@ class BagDetailViewModel(
             }
 
             is BagDetailIntent.UpdateRenameInput -> {
-                val clipped = intent.text.take(MAX_TITLE_LENGTH)
+                val clipped = intent.text.replace('\n', ' ').replace('\r', ' ').take(MAX_TITLE_LENGTH)
                 updateState {
                     val sheet = sheetState as? BagDetailSheetState.RenameTitle ?: return@updateState this
                     copy(sheetState = sheet.copy(input = clipped))

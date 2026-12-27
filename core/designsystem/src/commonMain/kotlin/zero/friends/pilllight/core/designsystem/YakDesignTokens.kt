@@ -293,6 +293,8 @@ object YakTestTags {
     const val PILL_ZOOM_RESET_BTN = "pill_zoom_reset_btn"
 
     const val SEARCH_INPUT = "search_input"
+    const val SEARCH_CLEAR_BTN = "search_clear_btn"
+    const val SEARCH_ADDING_OVERLAY = "search_adding_overlay"
     const val SEARCH_DUPLICATE_NOTICE = "search_duplicate_notice"
     const val SEARCH_RESULT_ADD_PREFIX = "search_result_add_"
     const val SEARCH_CLOSE_BTN = "search_close_btn"
@@ -324,6 +326,7 @@ object YakTestTags {
     const val BAG_DETAIL_COMPLETE_BTN = "bag_detail_complete_btn"
     const val BAG_DETAIL_DELETE_BTN = "bag_detail_delete_btn"
     const val BAG_DETAIL_RENAME_INPUT = "bag_detail_rename_input"
+    const val BAG_DETAIL_RENAME_CLEAR_BTN = "bag_detail_rename_clear_btn"
     const val BAG_DETAIL_RENAME_SAVE_BTN = "bag_detail_rename_save_btn"
     const val BAG_DETAIL_RENAME_CLOSE_BTN = "bag_detail_rename_close_btn"
     const val BAG_DETAIL_FOLDER_CLOSE_BTN = "bag_detail_folder_close_btn"
@@ -352,6 +355,7 @@ object YakTestTags {
 
     const val FOLDER_MANAGE_CLOSE_BTN = "folder_manage_close_btn"
     const val FOLDER_MANAGE_NAME_INPUT = "folder_manage_name_input"
+    const val FOLDER_MANAGE_CLEAR_BTN = "folder_manage_clear_btn"
     const val FOLDER_MANAGE_SAVE_BTN = "folder_manage_save_btn"
     const val FOLDER_MANAGE_DELETE_BTN = "folder_manage_delete_btn"
 }

@@ -115,6 +115,7 @@ import zero.friends.pilllight.core.designsystem.YakCollapsingTopBarContainer
 import zero.friends.pilllight.core.designsystem.YakColors
 import zero.friends.pilllight.core.designsystem.YakEmptyCardAction
 import zero.friends.pilllight.core.designsystem.YakEmptyStateCard
+import zero.friends.pilllight.core.designsystem.YakInputClearButton
 import zero.friends.pilllight.core.designsystem.YakMainTab
 import zero.friends.pilllight.core.designsystem.YakMainTopBar
 import zero.friends.pilllight.core.designsystem.YakPlusIcon
@@ -1402,7 +1403,7 @@ private fun ColumnScope.CreateFolderBottomSheetContent(
                                 color = if (sheetState.name.isNotEmpty()) YakColors.SafeGreen else YakColors.BorderSubtle,
                                 shape = RoundedCornerShape(14.dp),
                             )
-                            .padding(horizontal = 14.dp),
+                            .padding(start = 14.dp, end = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         BasicTextField(
@@ -1430,10 +1431,8 @@ private fun ColumnScope.CreateFolderBottomSheetContent(
                             },
                         )
                         if (sheetState.name.isNotEmpty()) {
-                            YakCloseIconButton(
+                            YakInputClearButton(
                                 onClick = onClearName,
-                                buttonSize = 48.dp,
-                                iconSize = 15.dp,
                                 contentDescription = "폴더 이름 지우기",
                                 modifier = Modifier.testTag(YakTestTags.FOLDER_NAME_CLEAR_BTN),
                             )
@@ -1781,7 +1780,7 @@ private fun FolderManageBottomSheetContent(
             .clip(RoundedCornerShape(14.dp))
             .background(YakColors.CardInnerRowBg)
             .border(1.5.dp, YakColors.SafeGreen, RoundedCornerShape(14.dp))
-            .padding(horizontal = 14.dp),
+            .padding(start = 14.dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         BasicTextField(
@@ -1793,7 +1792,24 @@ private fun FolderManageBottomSheetContent(
             modifier = Modifier
                 .weight(1f)
                 .testTag(YakTestTags.FOLDER_MANAGE_NAME_INPUT),
+            decorationBox = { inner ->
+                if (state.renameInput.isEmpty()) {
+                    Text(
+                        text = "폴더 이름을 입력하세요",
+                        fontSize = 15.sp,
+                        color = YakColors.TextMuted,
+                    )
+                }
+                inner()
+            },
         )
+        if (state.renameInput.isNotEmpty()) {
+            YakInputClearButton(
+                onClick = { onRenameInput("") },
+                contentDescription = "폴더 이름 지우기",
+                modifier = Modifier.testTag(YakTestTags.FOLDER_MANAGE_CLEAR_BTN),
+            )
+        }
         Box(
             modifier = Modifier
                 .sizeIn(minWidth = 48.dp, minHeight = 48.dp)

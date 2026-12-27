@@ -182,20 +182,51 @@ fun YakCloseIconButton(
     buttonSize: Dp = 48.dp,
     iconSize: Dp = 18.dp,
     contentDescription: String = "닫기",
+    enabled: Boolean = true,
 ) {
     Box(
         modifier = modifier
             .size(buttonSize)
             .clip(CircleShape)
             .background(containerColor)
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics { this.contentDescription = contentDescription },
         contentAlignment = Alignment.Center,
     ) {
         YakCloseIcon(
-            tint = tint,
+            tint = if (enabled) tint else tint.copy(alpha = 0.35f),
             modifier = Modifier.size(iconSize),
         )
+    }
+}
+
+@Composable
+fun YakInputClearButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    contentDescription: String = "입력 내용 지우기",
+) {
+    Box(
+        modifier = modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { this.contentDescription = contentDescription },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(22.dp)
+                .clip(CircleShape)
+                .background(YakColors.SoftSurfaceChip),
+            contentAlignment = Alignment.Center,
+        ) {
+            YakCloseIcon(
+                tint = if (enabled) YakColors.TextSecondary else YakColors.TextMuted.copy(alpha = 0.4f),
+                modifier = Modifier.size(11.dp),
+            )
+        }
     }
 }
 
