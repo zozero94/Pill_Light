@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import zero.friends.pilllight.core.model.ActiveMedication
 import zero.friends.pilllight.core.model.AddDrugToBagOutcome
+import zero.friends.pilllight.core.model.AppThemeMode
 import zero.friends.pilllight.core.model.BagDetailTarget
 import zero.friends.pilllight.core.model.BagFolder
 import zero.friends.pilllight.core.model.BagScanStage
@@ -83,6 +84,7 @@ class FakeMedicationRepository(
     streak: Int = 3,
     initialSchedules: List<DoseScheduleRecord> = emptyList(),
     initialFolders: List<BagFolder> = emptyList(),
+    initialThemeMode: AppThemeMode = AppThemeMode.SYSTEM,
 ) : MedicationRepository {
     private val alarmOrder = compareBy<ActiveMedication, EpochMinute?>(nullsLast()) {
         it.scheduledOrNull?.nextAlarmAt
@@ -94,6 +96,7 @@ class FakeMedicationRepository(
     private val foldersFlow = MutableStateFlow(initialFolders.sortedBy { it.sortOrder })
     private val timelineVersionFlow = MutableStateFlow(0L)
     private val streakFlow = MutableStateFlow(streak)
+    private val themeModeFlow = MutableStateFlow(initialThemeMode)
     private var folderSeq = 0
     private var addedMedSeq = 0L
 
@@ -920,6 +923,20 @@ class FakeMedicationRepository(
         val next = streakFlow.value + 1
         streakFlow.value = next
         return next
+    }
+
+    override fun observeThemeMode(): Flow<AppThemeMode> = themeModeFlow.asStateFlow()
+    override suspend fun getThemeMode(): AppThemeMode = themeModeFlow.value
+    override suspend fun updateThemeMode(mode: AppThemeMode) {
+        themeModeFlow.value = mode
+    }
+
+    override suspend fun clearAllMedicationData() {
+        schedulesFlow.value = emptyList()
+        flow.value = emptyList()
+        foldersFlow.value = emptyList()
+        streakFlow.value = 0
+        timelineVersionFlow.update { it + 1L }
     }
 
     private fun upsertSchedules(records: List<DoseScheduleRecord>) {

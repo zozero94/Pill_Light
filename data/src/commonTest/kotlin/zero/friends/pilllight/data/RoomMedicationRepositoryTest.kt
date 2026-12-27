@@ -207,7 +207,37 @@ class RoomMedicationRepositoryTest {
 
         override suspend fun incrementStreakAtomic() {
             meta.update { current ->
-                AppMetaEntity(streakDays = (current?.streakDays ?: 0) + 1)
+                val prev = current ?: AppMetaEntity()
+                prev.copy(streakDays = prev.streakDays + 1)
+            }
+        }
+
+        override fun observeThemeModeRaw(): Flow<String?> = meta.map { it?.themeMode }
+
+        override suspend fun getThemeModeRaw(): String? = meta.value?.themeMode
+
+        override suspend fun upsertThemeModeAtomic(themeMode: String) {
+            meta.update { current ->
+                val prev = current ?: AppMetaEntity()
+                prev.copy(themeMode = themeMode)
+            }
+        }
+
+        override suspend fun deleteAllSchedules() {
+            schedules.value = emptyMap()
+        }
+
+        override suspend fun deleteAllMedications() {
+            items.value = emptyMap()
+        }
+
+        override suspend fun deleteAllFolders() {
+            folders.value = emptyMap()
+        }
+
+        override suspend fun resetStreakDaysAtomic() {
+            meta.update { current ->
+                current?.copy(streakDays = 0)
             }
         }
 

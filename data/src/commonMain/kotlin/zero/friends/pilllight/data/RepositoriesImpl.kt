@@ -15,6 +15,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import zero.friends.pilllight.core.model.ActiveMedication
 import zero.friends.pilllight.core.model.AddDrugToBagOutcome
+import zero.friends.pilllight.core.model.AppThemeMode
 import zero.friends.pilllight.core.model.BagDetailTarget
 import zero.friends.pilllight.core.model.BagFolder
 import zero.friends.pilllight.core.model.BagScanStage
@@ -864,6 +865,20 @@ class RoomMedicationRepository(
 
     override suspend fun incrementStreakDays(): Int =
         dao.incrementAndGetStreak()
+
+    override fun observeThemeMode(): Flow<AppThemeMode> =
+        dao.observeThemeModeRaw().map(AppThemeMode::fromRaw)
+
+    override suspend fun getThemeMode(): AppThemeMode =
+        AppThemeMode.fromRaw(dao.getThemeModeRaw())
+
+    override suspend fun updateThemeMode(mode: AppThemeMode) {
+        dao.upsertThemeModeAtomic(mode.name)
+    }
+
+    override suspend fun clearAllMedicationData() {
+        dao.clearAllUserDataAtomic()
+    }
 
     private suspend fun hydrateSlots(slotMinutes: List<Long>): List<DoseTimelineSlot> {
         if (slotMinutes.isEmpty()) return emptyList()

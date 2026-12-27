@@ -11,6 +11,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import zero.friends.pilllight.core.model.ActiveMedication
 import zero.friends.pilllight.core.model.AddDrugToBagOutcome
+import zero.friends.pilllight.core.model.AppThemeMode
 import zero.friends.pilllight.core.model.BagDetailTarget
 import zero.friends.pilllight.core.model.CardGroupId
 import zero.friends.pilllight.core.model.DosageSchedule
@@ -23,6 +24,7 @@ import zero.friends.pilllight.core.model.PrescriptionId
 import zero.friends.pilllight.core.model.RestoreBagSchedule
 import zero.friends.pilllight.core.model.UtcOffsetMinutes
 import zero.friends.pilllight.data.source.MIGRATION_3_4
+import zero.friends.pilllight.data.source.MIGRATION_4_5
 import zero.friends.pilllight.data.source.PillLightDatabase
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
@@ -55,7 +57,7 @@ class RealSqliteMedicationDaoTest {
         val context = RuntimeEnvironment.getApplication()
         db = Room.inMemoryDatabaseBuilder(context, PillLightDatabase::class.java)
             .allowMainThreadQueries()
-            .addMigrations(MIGRATION_3_4)
+            .addMigrations(MIGRATION_3_4, MIGRATION_4_5)
             .build()
         repo = RoomMedicationRepository(db.medicationDao())
     }
@@ -349,17 +351,19 @@ class RealSqliteMedicationDaoTest {
                 rawDb.version = 3
             }
 
-            // Reopen with Room v4 + MIGRATION_3_4 (validates full schema hash + preserved row)
+            // Reopen with Room v5 + MIGRATION_3_4 -> MIGRATION_4_5 (validates full schema hash + preserved row)
             val migratedDb = Room.databaseBuilder(context, PillLightDatabase::class.java, tempFile.absolutePath)
                 .allowMainThreadQueries()
-                .addMigrations(MIGRATION_3_4)
+                .addMigrations(MIGRATION_3_4, MIGRATION_4_5)
                 .build()
             try {
-                val rows = RoomMedicationRepository(migratedDb.medicationDao()).getActiveMedications()
+                val migratedRepo = RoomMedicationRepository(migratedDb.medicationDao())
+                val rows = migratedRepo.getActiveMedications()
                 assertEquals(1, rows.size)
                 assertEquals(MedicationId("m1"), rows.single().id)
                 assertEquals("타이레놀정", rows.single().drug.name)
                 assertNull(rows.single().customScheduleSpec)
+                assertEquals(AppThemeMode.SYSTEM, migratedRepo.getThemeMode())
             } finally {
                 migratedDb.close()
             }
@@ -368,5 +372,76 @@ class RealSqliteMedicationDaoTest {
             File("${tempFile.absolutePath}-wal").delete()
             File("${tempFile.absolutePath}-shm").delete()
         }
+    }
+
+    @Test
+    fun migration4To5PreservesStreakAndAddsDefaultThemeMode() = runTest {
+        val context = RuntimeEnvironment.getApplication()
+        val tempFile = File.createTempFile("pilllight_mig_4_5_", ".db", context.cacheDir)
+        try {
+            SQLiteDatabase.openOrCreateDatabase(tempFile, null).use { rawDb ->
+                rawDb.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `active_medication` (`id` TEXT NOT NULL, `itemSeq` TEXT NOT NULL, `name` TEXT NOT NULL, `ingredientCode` TEXT NOT NULL, `ingredientName` TEXT NOT NULL, `efficacyGroup` TEXT NOT NULL, `oneLineEfficacy` TEXT NOT NULL, `cautionTag` TEXT, `isExtendedRelease` INTEGER NOT NULL, `pillImageUrl` TEXT, `catalogRevision` TEXT, `drugClass` TEXT NOT NULL, `remainingDoses` INTEGER NOT NULL, `totalDoses` INTEGER NOT NULL, `dailyCount` INTEGER NOT NULL, `nextAlarmEpochMinute` INTEGER NOT NULL, `syncedAtEpochMinute` INTEGER NOT NULL, `prescriptionId` TEXT NOT NULL, `mealRelation` TEXT NOT NULL, `bagTitle` TEXT NOT NULL, `cardGroupId` TEXT NOT NULL, `folderId` TEXT, `originalFolderId` TEXT, `sortOrder` INTEGER NOT NULL, `alarmEnabled` INTEGER NOT NULL, `lastTakenAtEpochMinute` INTEGER, `completedAtEpochMinute` INTEGER, `scheduleSpecJson` TEXT NOT NULL, PRIMARY KEY(`id`))",
+                )
+                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_active_medication_nextAlarmEpochMinute` ON `active_medication` (`nextAlarmEpochMinute`)")
+                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_active_medication_prescriptionId` ON `active_medication` (`prescriptionId`)")
+                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_active_medication_cardGroupId` ON `active_medication` (`cardGroupId`)")
+                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_active_medication_folderId` ON `active_medication` (`folderId`)")
+                rawDb.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `dose_schedule` (`id` TEXT NOT NULL, `prescriptionId` TEXT NOT NULL, `doseNumber` INTEGER NOT NULL, `totalDoses` INTEGER NOT NULL, `dailyCount` INTEGER NOT NULL, `mealRelation` TEXT NOT NULL, `scheduledEpochMinute` INTEGER NOT NULL, `status` TEXT NOT NULL, `takenAtEpochMinute` INTEGER, PRIMARY KEY(`id`))",
+                )
+                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_dose_schedule_scheduledEpochMinute` ON `dose_schedule` (`scheduledEpochMinute`)")
+                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_dose_schedule_status_scheduledEpochMinute` ON `dose_schedule` (`status`, `scheduledEpochMinute`)")
+                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_dose_schedule_prescriptionId_status_scheduledEpochMinute` ON `dose_schedule` (`prescriptionId`, `status`, `scheduledEpochMinute`)")
+                rawDb.execSQL("CREATE TABLE IF NOT EXISTS `app_meta` (`key` TEXT NOT NULL, `streakDays` INTEGER NOT NULL, PRIMARY KEY(`key`))")
+                rawDb.execSQL("CREATE TABLE IF NOT EXISTS `bag_folder` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `sortOrder` INTEGER NOT NULL, `createdAtEpochMinute` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                rawDb.execSQL("CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY, identity_hash TEXT)")
+                rawDb.execSQL("INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES(42, '62618260f9805b171f92128d3c245b80')")
+                rawDb.execSQL("INSERT INTO app_meta (`key`, streakDays) VALUES ('singleton', 7)")
+                rawDb.version = 4
+            }
+
+            val migratedDb = Room.databaseBuilder(context, PillLightDatabase::class.java, tempFile.absolutePath)
+                .allowMainThreadQueries()
+                .addMigrations(MIGRATION_3_4, MIGRATION_4_5)
+                .build()
+            try {
+                val migratedRepo = RoomMedicationRepository(migratedDb.medicationDao())
+                assertEquals(7, migratedRepo.getStreakDays())
+                assertEquals(AppThemeMode.SYSTEM, migratedRepo.getThemeMode())
+                migratedRepo.updateThemeMode(AppThemeMode.DARK)
+                assertEquals(7, migratedRepo.getStreakDays())
+                assertEquals(AppThemeMode.DARK, migratedRepo.getThemeMode())
+            } finally {
+                migratedDb.close()
+            }
+        } finally {
+            tempFile.delete()
+            File("${tempFile.absolutePath}-wal").delete()
+            File("${tempFile.absolutePath}-shm").delete()
+        }
+    }
+
+    @Test
+    fun clearAllMedicationDataDeletesRecordsResetsStreakAndPreservesThemeMode() = runTest {
+        val slot = kstDayStart + 8.hours
+        val med = ActiveMedication(
+            id = MedicationId("clear-0"),
+            prescriptionId = PrescriptionId("rx-clear"),
+            drug = DrugSummary(ItemSeq("300"), "타이레놀정"),
+            schedule = DosageSchedule.Scheduled(1, 2, 2, slot),
+        )
+        repo.registerPrescriptionSchedule(listOf(med), listOf(slot, slot + 1.days))
+        repo.createFolder("감기약", listOf(CardGroupId("rx-clear")), kstDayStart)
+        assertEquals(1, repo.incrementStreakDays())
+        repo.updateThemeMode(AppThemeMode.DARK)
+
+        repo.clearAllMedicationData()
+
+        assertTrue(repo.getActiveMedications().isEmpty())
+        assertTrue(repo.getFolders().isEmpty())
+        assertNull(repo.getFirstPendingSlotMinute())
+        assertEquals(0, repo.getStreakDays())
+        assertEquals(AppThemeMode.DARK, repo.getThemeMode())
     }
 }

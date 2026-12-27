@@ -4,6 +4,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import zero.friends.pilllight.core.model.ActiveMedication
 import zero.friends.pilllight.core.model.AddDrugToBagOutcome
+import zero.friends.pilllight.core.model.AppThemeMode
 import zero.friends.pilllight.core.model.BagDetailTarget
 import zero.friends.pilllight.core.model.BagFolder
 import zero.friends.pilllight.core.model.BagScanStage
@@ -130,6 +131,10 @@ interface MedicationRepository {
     ): AddDrugToBagOutcome = AddDrugToBagOutcome.BagNotFound
     suspend fun getStreakDays(): Int
     suspend fun incrementStreakDays(): Int
+    fun observeThemeMode(): Flow<AppThemeMode> = flowOf(AppThemeMode.SYSTEM)
+    suspend fun getThemeMode(): AppThemeMode = AppThemeMode.SYSTEM
+    suspend fun updateThemeMode(mode: AppThemeMode) = Unit
+    suspend fun clearAllMedicationData() = Unit
 }
 
 interface BagScannerRepository {
