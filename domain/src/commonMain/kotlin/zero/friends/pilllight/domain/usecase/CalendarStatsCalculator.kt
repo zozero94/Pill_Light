@@ -1,52 +1,77 @@
 package zero.friends.pilllight.domain.usecase
 
-import kotlin.math.floor
 import kotlin.time.Duration.Companion.days
 import zero.friends.pilllight.core.model.CalendarDayStatus
 import zero.friends.pilllight.core.model.CalendarDaySummary
 import zero.friends.pilllight.core.model.DoseScheduleRecord
 import zero.friends.pilllight.core.model.DoseScheduleStatus
+import zero.friends.pilllight.core.model.EpochDay
 import zero.friends.pilllight.core.model.EpochMinute
 import zero.friends.pilllight.core.model.MonthlyCalendarStats
 import zero.friends.pilllight.core.model.civilDateToEpochDay
+import zero.friends.pilllight.core.model.clockTime
 import zero.friends.pilllight.core.model.dayOfWeekSunday0
 import zero.friends.pilllight.core.model.daysInCivilMonth
 import zero.friends.pilllight.core.model.epochDayToCivilDate
 
 object CalendarStatsCalculator {
-    private val MINUTES_PER_DAY_DOUBLE: Double = 1.days.inWholeMinutes.toDouble()
+    private val MINUTES_PER_DAY: Long = 1.days.inWholeMinutes
     const val STREAK_LOOKBACK_DAYS: Long = 365L
 
+    private fun floorDiv(a: Long, b: Long): Long {
+        val q = a / b
+        val r = a % b
+        return if (r != 0L && (a xor b) < 0L) q - 1L else q
+    }
+
+    fun computeDayAnchor(
+        now: EpochMinute,
+        localHourMinute: Pair<Int, Int>,
+    ): Pair<EpochDay, EpochMinute> {
+        val todayEpochDay = EpochDay(DoseScheduleCalculator.todayLocalEpochDay(now, localHourMinute))
+        val todayStart = now - clockTime(localHourMinute.first, localHourMinute.second)
+        return todayEpochDay to todayStart
+    }
+
     fun localDayStart(
-        epochDay: Long,
-        todayEpochDay: Long,
+        epochDay: EpochDay,
+        todayEpochDay: EpochDay,
         todayStart: EpochMinute,
     ): EpochMinute = todayStart + (epochDay - todayEpochDay).days
 
     fun epochDayForSlot(
         slotAt: EpochMinute,
-        todayEpochDay: Long,
+        todayEpochDay: EpochDay,
         todayStart: EpochMinute,
-    ): Long {
-        val offsetMinutes = slotAt - todayStart
-        val dayDelta = floor(offsetMinutes.toDouble() / MINUTES_PER_DAY_DOUBLE).toLong()
+    ): EpochDay {
+        val dayDelta = floorDiv(slotAt - todayStart, MINUTES_PER_DAY)
         return todayEpochDay + dayDelta
     }
 
-    fun weekRangeSundayToSaturday(anchorEpochDay: Long): LongRange {
-        val start = anchorEpochDay - dayOfWeekSunday0(anchorEpochDay).toLong()
-        return start..(start + 6L)
+    fun minuteOfDayForSlot(
+        slotAt: EpochMinute,
+        todayStart: EpochMinute,
+    ): Int {
+        val offsetMinutes = slotAt - todayStart
+        val dayDelta = floorDiv(offsetMinutes, MINUTES_PER_DAY)
+        return (offsetMinutes - dayDelta * MINUTES_PER_DAY).toInt()
     }
 
-    fun monthDayRange(year: Int, month: Int): LongRange {
+    fun weekRangeSundayToSaturday(anchorEpochDay: EpochDay): List<EpochDay> {
+        val start = anchorEpochDay - dayOfWeekSunday0(anchorEpochDay.value).toLong()
+        return (0L..6L).map { start + it }
+    }
+
+    fun monthDayRange(year: Int, month: Int): List<EpochDay> {
         val safeMonth = month.coerceIn(1, 12)
-        val start = civilDateToEpochDay(year, safeMonth, 1)
-        return start..(start + daysInCivilMonth(year, safeMonth).toLong() - 1L)
+        val start = EpochDay(civilDateToEpochDay(year, safeMonth, 1))
+        val count = daysInCivilMonth(year, safeMonth).toLong()
+        return (0L until count).map { start + it }
     }
 
     fun classifyDayStatus(
-        epochDay: Long,
-        todayEpochDay: Long,
+        epochDay: EpochDay,
+        todayEpochDay: EpochDay,
         takenCount: Int,
         totalCount: Int,
     ): CalendarDayStatus = when {
@@ -58,9 +83,9 @@ object CalendarStatsCalculator {
     }
 
     fun buildDaySummaries(
-        dayRange: LongRange,
+        dayRange: List<EpochDay>,
         records: List<DoseScheduleRecord>,
-        todayEpochDay: Long,
+        todayEpochDay: EpochDay,
         todayStart: EpochMinute,
     ): List<CalendarDaySummary> {
         val recordsByDay = records.groupBy { epochDayForSlot(it.scheduledAt, todayEpochDay, todayStart) }
@@ -70,8 +95,8 @@ object CalendarStatsCalculator {
             val taken = dayRecords.count { it.status == DoseScheduleStatus.TAKEN }
             CalendarDaySummary(
                 epochDay = day,
-                date = epochDayToCivilDate(day),
-                weekdaySunday0 = dayOfWeekSunday0(day),
+                date = epochDayToCivilDate(day.value),
+                weekdaySunday0 = dayOfWeekSunday0(day.value),
                 status = classifyDayStatus(
                     epochDay = day,
                     todayEpochDay = todayEpochDay,
@@ -86,32 +111,40 @@ object CalendarStatsCalculator {
     }
 
     /**
-     * Counts consecutive days ending on today (or yesterday when today still has pending doses or no schedule)
-     * where every scheduled dose was marked TAKEN.
+     * Single-pass O(N) consecutive perfect days counter ending on today (or yesterday when today still
+     * has pending doses or no schedule). Uses fixed BooleanArrays up to [STREAK_LOOKBACK_DAYS].
      */
     fun computeConsecutivePerfectDays(
         records: List<DoseScheduleRecord>,
-        todayEpochDay: Long,
+        todayEpochDay: EpochDay,
         todayStart: EpochMinute,
     ): Int {
         if (records.isEmpty()) return 0
-        val byDay = records
-            .groupBy { epochDayForSlot(it.scheduledAt, todayEpochDay, todayStart) }
-            .filterKeys { it <= todayEpochDay }
-        if (byDay.isEmpty()) return 0
+        val maxLookback = STREAK_LOOKBACK_DAYS.toInt()
+        val hasAny = BooleanArray(maxLookback + 1)
+        val hasPending = BooleanArray(maxLookback + 1)
+        var anyInWindow = false
 
-        val todayRecords = byDay[todayEpochDay]
-        val isTodayPerfect = !todayRecords.isNullOrEmpty() &&
-            todayRecords.all { it.status == DoseScheduleStatus.TAKEN }
-        var cursorDay = if (isTodayPerfect) todayEpochDay else todayEpochDay - 1L
-        var streak = 0
-        while (true) {
-            val dayRecords = byDay[cursorDay]
-            if (dayRecords.isNullOrEmpty() || dayRecords.any { it.status != DoseScheduleStatus.TAKEN }) {
-                break
+        for (record in records) {
+            val day = epochDayForSlot(record.scheduledAt, todayEpochDay, todayStart)
+            val daysAgo = todayEpochDay - day
+            if (daysAgo in 0L..STREAK_LOOKBACK_DAYS) {
+                val idx = daysAgo.toInt()
+                hasAny[idx] = true
+                if (record.status != DoseScheduleStatus.TAKEN) {
+                    hasPending[idx] = true
+                }
+                anyInWindow = true
             }
+        }
+        if (!anyInWindow) return 0
+
+        val isTodayPerfect = hasAny[0] && !hasPending[0]
+        var cursorIdx = if (isTodayPerfect) 0 else 1
+        var streak = 0
+        while (cursorIdx <= maxLookback && hasAny[cursorIdx] && !hasPending[cursorIdx]) {
             streak += 1
-            cursorDay -= 1L
+            cursorIdx += 1
         }
         return streak
     }
@@ -121,7 +154,7 @@ object CalendarStatsCalculator {
         monthRecords: List<DoseScheduleRecord>,
         streakRecords: List<DoseScheduleRecord>,
         now: EpochMinute,
-        todayEpochDay: Long,
+        todayEpochDay: EpochDay,
         todayStart: EpochMinute,
     ): MonthlyCalendarStats {
         val perfectDays = monthDays.count { it.status == CalendarDayStatus.AllTaken }

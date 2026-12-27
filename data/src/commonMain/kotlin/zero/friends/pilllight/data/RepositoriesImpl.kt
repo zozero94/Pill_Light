@@ -10,6 +10,8 @@ import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import zero.friends.pilllight.core.model.ActiveMedication
 import zero.friends.pilllight.core.model.AddDrugToBagOutcome
@@ -76,6 +78,8 @@ class HybridDrugCatalogRepository(
     private val seeded: SeededDrugCatalogRepository = SeededDrugCatalogRepository(),
 ) : DrugCatalogRepository {
 
+    private val cacheMutex = Mutex()
+
     @Volatile
     private var dynamicContraindications: Set<Pair<IngredientCode, IngredientCode>> = emptySet()
 
@@ -84,6 +88,25 @@ class HybridDrugCatalogRepository(
 
     @Volatile
     private var enrichedByItemSeq: Map<ItemSeq, DrugSummary> = emptyMap()
+
+    private fun <K, V> putWithLimit(
+        current: Map<K, V>,
+        entries: Map<K, V>,
+        maxSize: Int,
+    ): Map<K, V> {
+        val next = LinkedHashMap<K, V>(current.size + entries.size)
+        next.putAll(current)
+        entries.forEach { (k, v) ->
+            next.remove(k)
+            next[k] = v
+        }
+        val iterator = next.entries.iterator()
+        while (next.size > maxSize && iterator.hasNext()) {
+            iterator.next()
+            iterator.remove()
+        }
+        return next
+    }
 
     override suspend fun getAllDrugs(): List<DrugSummary> {
         val base = seeded.getAllDrugs()
@@ -101,9 +124,13 @@ class HybridDrugCatalogRepository(
     override suspend fun searchRemoteDrugs(query: String): List<DrugSummary> {
         val remote = edgeApi.searchDrugs(query)
         if (remote.isNotEmpty()) {
-            val updated = LinkedHashMap(dynamicDrugs)
-            remote.forEach { updated[it.itemSeq] = it }
-            dynamicDrugs = updated
+            cacheMutex.withLock {
+                dynamicDrugs = putWithLimit(
+                    current = dynamicDrugs,
+                    entries = remote.associateBy { it.itemSeq },
+                    maxSize = MAX_DYNAMIC_DRUGS_CACHE,
+                )
+            }
         }
         return remote
     }
@@ -112,8 +139,8 @@ class HybridDrugCatalogRepository(
         if (!drug.isMfdsVerified) {
             return drug
         }
-        enrichedByItemSeq[drug.itemSeq]?.let { cached ->
-            return cached
+        cacheMutex.withLock {
+            enrichedByItemSeq[drug.itemSeq]?.let { return it }
         }
 
         val enriched = withTimeoutOrNull(ENRICH_TIMEOUT) {
@@ -131,19 +158,36 @@ class HybridDrugCatalogRepository(
                     .toSet(),
             )
         }
-        val updated = LinkedHashMap(dynamicDrugs)
-        updated[nextDrug.itemSeq] = nextDrug
-        dynamicDrugs = updated
-        val updatedEnriched = LinkedHashMap(enrichedByItemSeq)
-        updatedEnriched[drug.itemSeq] = nextDrug
-        updatedEnriched[nextDrug.itemSeq] = nextDrug
-        enrichedByItemSeq = updatedEnriched
+        cacheMutex.withLock {
+            dynamicDrugs = putWithLimit(
+                current = dynamicDrugs,
+                entries = mapOf(nextDrug.itemSeq to nextDrug),
+                maxSize = MAX_DYNAMIC_DRUGS_CACHE,
+            )
+            enrichedByItemSeq = putWithLimit(
+                current = enrichedByItemSeq,
+                entries = mapOf(drug.itemSeq to nextDrug, nextDrug.itemSeq to nextDrug),
+                maxSize = MAX_ENRICHED_CACHE,
+            )
+        }
         return nextDrug
     }
 
     override fun recordContraindicationPairs(pairs: Set<Pair<IngredientCode, IngredientCode>>) {
         if (pairs.isEmpty()) return
-        dynamicContraindications = dynamicContraindications + pairs
+        dynamicContraindications = (dynamicContraindications + pairs).let { combined ->
+            if (combined.size > MAX_CONTRAINDICATION_CACHE) {
+                combined.drop(combined.size - MAX_CONTRAINDICATION_CACHE).toSet()
+            } else {
+                combined
+            }
+        }
+    }
+
+    private companion object {
+        const val MAX_DYNAMIC_DRUGS_CACHE = 200
+        const val MAX_ENRICHED_CACHE = 100
+        const val MAX_CONTRAINDICATION_CACHE = 500
     }
 }
 
@@ -641,6 +685,9 @@ class RoomMedicationRepository(
         pivotMinute: EpochMinute,
         pageSize: Int,
     ): DoseTimelineWindow = loadWindowAroundPivot(pivotMinute.value, pageSize.coerceIn(1, MAX_TIMELINE_PAGE_SIZE))
+
+    override suspend fun getFirstPendingSlotMinute(): EpochMinute? =
+        dao.findFirstPendingSlotMinute()?.let(::EpochMinute)
 
     private suspend fun loadWindowAroundPivot(pivot: Long, safePageSize: Int): DoseTimelineWindow {
         val halfOlder = safePageSize / 2

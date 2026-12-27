@@ -8,6 +8,7 @@ import kotlin.time.Duration.Companion.hours
 import zero.friends.pilllight.core.model.CalendarDayStatus
 import zero.friends.pilllight.core.model.DoseScheduleRecord
 import zero.friends.pilllight.core.model.DoseScheduleStatus
+import zero.friends.pilllight.core.model.EpochDay
 import zero.friends.pilllight.core.model.EpochMinute
 import zero.friends.pilllight.core.model.PrescriptionId
 import zero.friends.pilllight.core.model.ScheduleId
@@ -17,8 +18,8 @@ import zero.friends.pilllight.core.model.dayOfWeekSunday0
 class CalendarStatsCalculatorTest {
 
     // 2026-12-27 is Sunday
-    private val todayEpochDay = civilDateToEpochDay(2026, 12, 27)
-    private val todayStart = EpochMinute(todayEpochDay * 1.days.inWholeMinutes)
+    private val todayEpochDay = EpochDay(civilDateToEpochDay(2026, 12, 27))
+    private val todayStart = EpochMinute(todayEpochDay.value * 1.days.inWholeMinutes)
 
     private fun record(
         dayOffset: Long,
@@ -49,19 +50,29 @@ class CalendarStatsCalculatorTest {
 
     @Test
     fun weekRangeStartsSundayEndsSaturdayAndMonthRangeHandlesLeapYear() {
-        val range = CalendarStatsCalculator.weekRangeSundayToSaturday(civilDateToEpochDay(2026, 12, 27))
-        assertEquals(0, dayOfWeekSunday0(range.first))
-        assertEquals(6, dayOfWeekSunday0(range.last))
-        assertEquals(7, range.count())
+        val range = CalendarStatsCalculator.weekRangeSundayToSaturday(EpochDay(civilDateToEpochDay(2026, 12, 27)))
+        assertEquals(0, dayOfWeekSunday0(range.first().value))
+        assertEquals(6, dayOfWeekSunday0(range.last().value))
+        assertEquals(7, range.size)
 
         val feb2024 = CalendarStatsCalculator.monthDayRange(2024, 2)
         val feb2026 = CalendarStatsCalculator.monthDayRange(2026, 2)
-        assertEquals(29, feb2024.count())
-        assertEquals(28, feb2026.count())
+        assertEquals(29, feb2024.size)
+        assertEquals(28, feb2026.size)
     }
 
     @Test
     fun computesConsecutivePerfectDaysAndMonthlyStatsAccurately() {
+        assertEquals(0, CalendarStatsCalculator.computeConsecutivePerfectDays(emptyList(), todayEpochDay, todayStart))
+
+        // Today empty + yesterday & 2 days ago all taken -> streak 2
+        val emptyTodayRecords = listOf(
+            record(dayOffset = -2, hour = 8, status = DoseScheduleStatus.TAKEN),
+            record(dayOffset = -1, hour = 8, status = DoseScheduleStatus.TAKEN),
+            record(dayOffset = 1, hour = 8, status = DoseScheduleStatus.TAKEN), // future TAKEN ignored
+        )
+        assertEquals(2, CalendarStatsCalculator.computeConsecutivePerfectDays(emptyTodayRecords, todayEpochDay, todayStart))
+
         // Today pending (afternoon still upcoming) + yesterday & 2 days ago all taken -> streak 2
         val records = listOf(
             record(dayOffset = -3, hour = 8, status = DoseScheduleStatus.PENDING), // breaks streak
@@ -82,6 +93,13 @@ class CalendarStatsCalculatorTest {
 
         val monthRange = CalendarStatsCalculator.monthDayRange(2026, 12)
         val monthDays = CalendarStatsCalculator.buildDaySummaries(monthRange, records, todayEpochDay, todayStart)
+        assertEquals(31, monthDays.size)
+        val todaySummary = monthDays.first { it.isToday }
+        assertEquals(todayEpochDay, todaySummary.epochDay)
+        assertEquals(CalendarDayStatus.Partial, todaySummary.status)
+        assertEquals(1, todaySummary.takenCount)
+        assertEquals(2, todaySummary.totalCount)
+
         val stats = CalendarStatsCalculator.computeMonthlyStats(
             monthDays = monthDays,
             monthRecords = records,
@@ -95,5 +113,22 @@ class CalendarStatsCalculatorTest {
         assertEquals(2, stats.perfectDaysCount)
         assertEquals(2, stats.streakDays)
         assertTrue(stats.elapsedScheduledDoses == 5 && stats.elapsedTakenDoses == 4)
+
+        // Future-only month has 0 elapsed doses and 0% raw completion rate
+        val futureStats = CalendarStatsCalculator.computeMonthlyStats(
+            monthDays = CalendarStatsCalculator.buildDaySummaries(
+                dayRange = CalendarStatsCalculator.monthDayRange(2027, 1),
+                records = listOf(record(dayOffset = 10, hour = 8, status = DoseScheduleStatus.PENDING)),
+                todayEpochDay = todayEpochDay,
+                todayStart = todayStart,
+            ),
+            monthRecords = listOf(record(dayOffset = 10, hour = 8, status = DoseScheduleStatus.PENDING)),
+            streakRecords = emptyList(),
+            now = todayStart + 12.hours,
+            todayEpochDay = todayEpochDay,
+            todayStart = todayStart,
+        )
+        assertEquals(0, futureStats.elapsedScheduledDoses)
+        assertEquals(0, futureStats.completionRatePercent)
     }
 }

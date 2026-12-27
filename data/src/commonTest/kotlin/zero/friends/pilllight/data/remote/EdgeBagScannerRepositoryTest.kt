@@ -202,6 +202,13 @@ class EdgeBagScannerRepositoryTest {
         assertEquals(2, transport.postCalls)
         assertEquals(original, enriched)
         assertTrue((IngredientCode("M040001") to IngredientCode("M088888")) !in catalog.getContraindicationPairs())
+
+        // Valid MFDS response is cached so repeated enrich calls do not hit Workers again
+        responseItemSeq = "202100001"
+        val firstValid = catalog.enrichDrugForRegistration(original)
+        val secondValid = catalog.enrichDrugForRegistration(original)
+        assertEquals(3, transport.postCalls)
+        assertEquals(firstValid, secondValid)
     }
 
     @Test

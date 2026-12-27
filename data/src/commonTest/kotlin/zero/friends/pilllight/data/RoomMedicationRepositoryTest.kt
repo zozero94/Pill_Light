@@ -273,7 +273,8 @@ class RoomMedicationRepositoryTest {
         override suspend fun getActiveMedicationsInCardGroup(cardGroupId: String): List<ActiveMedicationEntity> =
             items.value.values
                 .filter { med ->
-                    med.completedAtEpochMinute == null && (
+                    med.completedAtEpochMinute == null &&
+                        !(med.alarmEnabled && med.totalDoses > 0 && med.remainingDoses <= 0) && (
                         med.cardGroupId == cardGroupId ||
                             (
                                 med.cardGroupId.isEmpty() && (
@@ -287,7 +288,7 @@ class RoomMedicationRepositoryTest {
                     compareByDescending<ActiveMedicationEntity> { it.alarmEnabled }
                         .thenBy { it.sortOrder }
                         .thenBy { it.nextAlarmEpochMinute }
-                        .thenBy { it.prescriptionId }
+                        .thenBy { it.prescriptionId.ifBlank { it.id } }
                         .thenBy { it.id },
                 )
 
@@ -970,5 +971,30 @@ class RoomMedicationRepositoryTest {
         val around = repo.loadTimelineWindowAround(pivotMinute = day2, pageSize = 2)
         assertEquals(listOf(day1, day2), around.slots.map { it.scheduledAt })
         assertTrue(around.hasMoreNewer)
+
+        // Inverted/empty range returns empty list
+        assertTrue(repo.getSchedulesInRange(day2End, day2Start).isEmpty())
+        assertTrue(repo.loadTimelineSlotsInRange(day2Start, day2Start).isEmpty())
+        // Upper bound is strictly exclusive
+        assertTrue(repo.getSchedulesInRange(EpochMinute(100 * 1440L), day1).isEmpty())
+
+        // Blank cardGroupId and legacy completed row (remainingDoses == 0, completedAt == null) reject additions
+        assertEquals(AddDrugToBagOutcome.BagNotFound, repo.addDrugToCardGroup(CardGroupId(""), DrugSummary(ItemSeq("9"), "임의약")))
+        repo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("rx-legacy-done"),
+                    prescriptionId = PrescriptionId("rx-legacy-done"),
+                    drug = DrugSummary(ItemSeq("8"), "완료약"),
+                    schedule = DosageSchedule.Scheduled(1, 0, 3, day1),
+                    cardGroupId = CardGroupId("grp-legacy-done"),
+                ),
+            ),
+            alarmEpochMinutes = listOf(day1),
+        )
+        assertEquals(
+            AddDrugToBagOutcome.BagNotFound,
+            repo.addDrugToCardGroup(CardGroupId("grp-legacy-done"), DrugSummary(ItemSeq("9"), "추가불가약")),
+        )
     }
 }

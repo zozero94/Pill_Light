@@ -601,6 +601,11 @@ class FakeMedicationRepository(
         return buildWindowAround(distinctMinutes, pivotMinute, safePageSize)
     }
 
+    override suspend fun getFirstPendingSlotMinute(): EpochMinute? =
+        schedulesFlow.value
+            .filter { it.status == DoseScheduleStatus.PENDING }
+            .minOfOrNull { it.scheduledAt }
+
     private fun buildWindowAround(
         distinctMinutes: List<EpochMinute>,
         pivot: EpochMinute,
@@ -777,7 +782,7 @@ class FakeMedicationRepository(
         cardGroupId: CardGroupId,
         drug: DrugSummary,
     ): AddDrugToBagOutcome {
-        if (drug.name.isBlank()) return AddDrugToBagOutcome.BagNotFound
+        if (cardGroupId.value.isBlank() || drug.name.isBlank()) return AddDrugToBagOutcome.BagNotFound
         val groupMeds = flow.value
             .filter { !it.isCompleted && it.effectiveCardGroupId == cardGroupId }
             .sortedWith(

@@ -113,6 +113,7 @@ interface MedicationRepository {
         pivotMinute: EpochMinute,
         pageSize: Int = 20,
     ): DoseTimelineWindow = loadInitialTimelineWindow(pageSize)
+    suspend fun getFirstPendingSlotMinute(): EpochMinute? = null
     suspend fun takeTimelineSlot(
         scheduledAt: EpochMinute,
         takenAt: EpochMinute,

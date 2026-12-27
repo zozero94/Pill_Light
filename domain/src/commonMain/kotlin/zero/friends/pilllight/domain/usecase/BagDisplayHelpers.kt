@@ -2,6 +2,7 @@ package zero.friends.pilllight.domain.usecase
 
 import zero.friends.pilllight.core.model.ActiveMedication
 import zero.friends.pilllight.core.model.DrugSummary
+import zero.friends.pilllight.core.model.PrescriptionId
 
 const val DEFAULT_COLLAPSED_DRUG_LIMIT = 3
 
@@ -23,12 +24,22 @@ fun <T> visibleCollapsedItems(
 fun isDuplicateDrugInBag(
     existingDrugs: List<DrugSummary>,
     candidate: DrugSummary,
+): Boolean = isDuplicateDrugFields(
+    existingPairs = existingDrugs.map { it.itemSeq.value to it.name },
+    candidateItemSeq = candidate.itemSeq.value,
+    candidateName = candidate.name,
+)
+
+fun isDuplicateDrugFields(
+    existingPairs: List<Pair<String, String>>,
+    candidateItemSeq: String,
+    candidateName: String,
 ): Boolean {
-    val normalizedCandidateName = candidate.name.trim().lowercase()
-    val candidateItemSeq = candidate.itemSeq.value.trim()
-    return existingDrugs.any { existing ->
-        (candidateItemSeq.isNotEmpty() && existing.itemSeq.value.trim() == candidateItemSeq) ||
-            existing.name.trim().lowercase() == normalizedCandidateName
+    val normalizedCandidateName = candidateName.trim().lowercase()
+    val trimmedItemSeq = candidateItemSeq.trim()
+    return existingPairs.any { (existingSeq, existingName) ->
+        (trimmedItemSeq.isNotEmpty() && existingSeq.trim() == trimmedItemSeq) ||
+            existingName.trim().lowercase() == normalizedCandidateName
     }
 }
 
@@ -44,5 +55,25 @@ fun resolveDefaultBagTitle(rxMeds: List<ActiveMedication>): String {
         first.drug.efficacyGroup.isNotBlank() -> "${first.drug.efficacyGroup} 약봉투"
         first.drug.name.isNotBlank() -> "${first.drug.name.trim()} 외 ${rxMeds.size - 1}종"
         else -> "처방 약봉투"
+    }
+}
+
+fun formatCombinedBagTitle(
+    prescriptionIds: List<PrescriptionId>,
+    medsByPrescription: Map<PrescriptionId, List<ActiveMedication>>,
+    fallbackTitle: String = "",
+): String {
+    val bagTitles = prescriptionIds
+        .mapNotNull { rxId ->
+            medsByPrescription[rxId]
+                ?.takeIf { it.isNotEmpty() }
+                ?.let(::resolveDefaultBagTitle)
+        }
+        .filter { it.isNotBlank() }
+        .distinct()
+    return when {
+        bagTitles.isEmpty() -> fallbackTitle
+        bagTitles.size <= 2 -> bagTitles.joinToString(" + ")
+        else -> "${bagTitles[0]} 외 ${bagTitles.size - 1}개 약봉투"
     }
 }

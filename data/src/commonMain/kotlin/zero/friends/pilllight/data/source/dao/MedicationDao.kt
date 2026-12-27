@@ -19,6 +19,7 @@ import zero.friends.pilllight.data.source.entity.AppMetaEntity
 import zero.friends.pilllight.data.source.entity.BagFolderEntity
 import zero.friends.pilllight.data.source.entity.DoseScheduleEntity
 import zero.friends.pilllight.domain.usecase.DoseScheduleCalculator
+import zero.friends.pilllight.domain.usecase.isDuplicateDrugFields
 
 @Dao
 interface MedicationDao {
@@ -414,9 +415,11 @@ interface MedicationDao {
     @Query(
         "SELECT * FROM active_medication " +
             "WHERE completedAtEpochMinute IS NULL " +
+            "AND NOT (alarmEnabled = 1 AND totalDoses > 0 AND remainingDoses <= 0) " +
             "AND (cardGroupId = :cardGroupId " +
             "OR (cardGroupId = '' AND (prescriptionId = :cardGroupId OR (prescriptionId = '' AND id = :cardGroupId)))) " +
-            "ORDER BY alarmEnabled DESC, sortOrder ASC, nextAlarmEpochMinute ASC, prescriptionId ASC, id ASC",
+            "ORDER BY alarmEnabled DESC, sortOrder ASC, nextAlarmEpochMinute ASC, " +
+            "CASE WHEN prescriptionId = '' THEN id ELSE prescriptionId END ASC, id ASC",
     )
     suspend fun getActiveMedicationsInCardGroup(cardGroupId: String): List<ActiveMedicationEntity>
 
@@ -428,27 +431,31 @@ interface MedicationDao {
         cardGroupId: String,
         drug: DrugSummary,
     ): AddDrugToBagOutcome {
-        if (drug.name.isBlank()) return AddDrugToBagOutcome.BagNotFound
+        if (cardGroupId.isBlank() || drug.name.isBlank()) return AddDrugToBagOutcome.BagNotFound
         val groupMeds = getActiveMedicationsInCardGroup(cardGroupId)
         if (groupMeds.isEmpty()) return AddDrugToBagOutcome.BagNotFound
 
-        val normalizedName = drug.name.trim().lowercase()
-        val drugItemSeq = drug.itemSeq.value.trim()
-        val isDuplicate = groupMeds.any { existing ->
-            (drugItemSeq.isNotEmpty() && existing.itemSeq.trim() == drugItemSeq) ||
-                existing.name.trim().lowercase() == normalizedName
-        }
+        val isDuplicate = isDuplicateDrugFields(
+            existingPairs = groupMeds.map { it.itemSeq to it.name },
+            candidateItemSeq = drug.itemSeq.value,
+            candidateName = drug.name,
+        )
         if (isDuplicate) return AddDrugToBagOutcome.AlreadyExists
 
         val anchor = groupMeds.first()
         val anchorRxId = anchor.prescriptionId.ifBlank { anchor.id }
         val existingIds = groupMeds.map { it.id }.toSet()
-        val itemToken = drugItemSeq.ifBlank { "drug" }
-        var newId: String
+        val itemToken = drug.itemSeq.value.trim().ifBlank { "drug" }
+        var newId = ""
+        var attempts = 0
         do {
             val randomToken = Random.nextLong(0L, Long.MAX_VALUE).toString(36)
             newId = "$anchorRxId-added-$itemToken-$randomToken"
-        } while (newId in existingIds || existsMedicationId(newId))
+            attempts += 1
+        } while (attempts < 32 && (newId in existingIds || existsMedicationId(newId)))
+        if (newId in existingIds || existsMedicationId(newId)) {
+            return AddDrugToBagOutcome.BagNotFound
+        }
 
         val newEntity = anchor.copy(
             id = newId,
