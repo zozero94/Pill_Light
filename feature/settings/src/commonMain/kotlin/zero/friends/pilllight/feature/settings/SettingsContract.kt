@@ -1,0 +1,73 @@
+package zero.friends.pilllight.feature.settings
+
+import zero.friends.pilllight.core.model.AppThemeMode
+import zero.friends.pilllight.core.model.DeviceSettingsPermissions
+import zero.friends.pilllight.core.model.SystemSettingsDestination
+import zero.friends.pilllight.core.mvi.UiEffect
+import zero.friends.pilllight.core.mvi.UiIntent
+import zero.friends.pilllight.core.mvi.UiState
+
+sealed interface SettingsSheetState {
+    data object Hidden : SettingsSheetState
+    data object BatteryOptimizationGuide : SettingsSheetState
+    data object PrivacyPolicySummary : SettingsSheetState
+    data object DataSourceAndDisclaimer : SettingsSheetState
+}
+
+sealed interface SettingsDialogState {
+    data object Hidden : SettingsDialogState
+    data class ConfirmResetAllData(
+        val drugCount: Int,
+        val folderCount: Int,
+    ) : SettingsDialogState
+}
+
+sealed interface SettingsMutationState {
+    data object Idle : SettingsMutationState
+    data object ResettingData : SettingsMutationState
+}
+
+data class SettingsUiState(
+    val permissions: DeviceSettingsPermissions = DeviceSettingsPermissions(),
+    val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    val storedDrugCount: Int = 0,
+    val storedFolderCount: Int = 0,
+    val appVersionName: String = "1.0.0",
+    val privacyPolicyUrl: String = "",
+    val sheetState: SettingsSheetState = SettingsSheetState.Hidden,
+    val dialogState: SettingsDialogState = SettingsDialogState.Hidden,
+    val mutationState: SettingsMutationState = SettingsMutationState.Idle,
+    val feedbackMessage: String? = null,
+) : UiState {
+    val hasStoredRecords: Boolean get() = storedDrugCount > 0 || storedFolderCount > 0
+    val isResetting: Boolean get() = mutationState is SettingsMutationState.ResettingData
+    val hasVisibleOverlay: Boolean
+        get() = sheetState !is SettingsSheetState.Hidden || dialogState !is SettingsDialogState.Hidden
+}
+
+sealed interface SettingsIntent : UiIntent {
+    data object NavigateBack : SettingsIntent
+    data class SyncPlatformEnvironment(
+        val permissions: DeviceSettingsPermissions,
+        val appVersionName: String,
+        val privacyPolicyUrl: String,
+    ) : SettingsIntent
+    data object ClickNotificationPermission : SettingsIntent
+    data object ClickBatteryOptimization : SettingsIntent
+    data object ConfirmOpenBatteryAppSettings : SettingsIntent
+    data object ClickCameraPermission : SettingsIntent
+    data class SelectThemeMode(val mode: AppThemeMode) : SettingsIntent
+    data object ClickResetAllData : SettingsIntent
+    data object ConfirmResetAllData : SettingsIntent
+    data object DismissDialog : SettingsIntent
+    data object ClickPrivacyPolicy : SettingsIntent
+    data object ClickDataSourceAndDisclaimer : SettingsIntent
+    data object DismissSheet : SettingsIntent
+    data object DismissFeedback : SettingsIntent
+}
+
+sealed interface SettingsEffect : UiEffect {
+    data object NavigateBack : SettingsEffect
+    data class OpenSystemSettings(val destination: SystemSettingsDestination) : SettingsEffect
+    data class OpenExternalUrl(val url: String) : SettingsEffect
+}

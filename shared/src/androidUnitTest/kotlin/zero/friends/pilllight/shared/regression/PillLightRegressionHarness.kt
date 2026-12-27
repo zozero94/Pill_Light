@@ -17,6 +17,7 @@ import zero.friends.pilllight.core.testing.FakeBagScannerRepository
 import zero.friends.pilllight.core.testing.FakeDrugCatalogRepository
 import zero.friends.pilllight.data.RoomMedicationRepository
 import zero.friends.pilllight.data.source.MIGRATION_3_4
+import zero.friends.pilllight.data.source.MIGRATION_4_5
 import zero.friends.pilllight.data.source.PillLightDatabase
 import zero.friends.pilllight.domain.repository.DrugCatalogRepository
 import zero.friends.pilllight.domain.usecase.EvaluateDurSignalUseCase
@@ -28,6 +29,7 @@ import zero.friends.pilllight.feature.medicinesearch.MedicineSearchViewModel
 import zero.friends.pilllight.feature.medicinesearch.SearchPurpose
 import zero.friends.pilllight.feature.mybags.BagDetailViewModel
 import zero.friends.pilllight.feature.mybags.MyBagsViewModel
+import zero.friends.pilllight.feature.settings.SettingsViewModel
 
 /**
  * Controllable clock shared across all ViewModels in a full-flow regression test.
@@ -67,7 +69,7 @@ class PillLightRegressionHarness(
         .allowMainThreadQueries()
         .setQueryExecutor { command -> command.run() }
         .setTransactionExecutor { command -> command.run() }
-        .addMigrations(MIGRATION_3_4)
+        .addMigrations(MIGRATION_3_4, MIGRATION_4_5)
         .build()
 
     val medicationRepository = RoomMedicationRepository(database.medicationDao())
@@ -130,6 +132,11 @@ class PillLightRegressionHarness(
         drugCatalogRepository = drugCatalogRepository,
         purpose = purpose,
         initialSessionId = sessionId,
+    )
+
+    fun createSettingsVm(): SettingsViewModel = SettingsViewModel(
+        medicationRepository = medicationRepository,
+        alarmScheduler = alarmScheduler,
     )
 
     override fun close() {

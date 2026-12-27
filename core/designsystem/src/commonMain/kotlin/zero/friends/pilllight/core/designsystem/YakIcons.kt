@@ -286,3 +286,47 @@ fun YakChevronDownIcon(
         },
     )
 }
+
+@Composable
+fun YakChevronLeftIcon(
+    tint: Color,
+    modifier: Modifier = Modifier,
+) {
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val stroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            val w = size.width
+            val h = size.height
+            val chevron = Path().apply {
+                moveTo(w * 0.64f, h * 0.20f)
+                lineTo(w * 0.34f, h * 0.50f)
+                lineTo(w * 0.64f, h * 0.80f)
+            }
+            onDrawBehind {
+                drawPath(path = chevron, color = tint, style = stroke)
+            }
+        },
+    )
+}
+
+@Composable
+fun YakChevronRightIcon(
+    tint: Color,
+    modifier: Modifier = Modifier,
+) {
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val stroke = Stroke(width = 1.9.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            val w = size.width
+            val h = size.height
+            val chevron = Path().apply {
+                moveTo(w * 0.36f, h * 0.22f)
+                lineTo(w * 0.66f, h * 0.50f)
+                lineTo(w * 0.36f, h * 0.78f)
+            }
+            onDrawBehind {
+                drawPath(path = chevron, color = tint, style = stroke)
+            }
+        },
+    )
+}

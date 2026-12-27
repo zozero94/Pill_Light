@@ -9,6 +9,7 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -29,11 +30,15 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import zero.friends.pilllight.core.model.BatteryOptimizationStatus
 import zero.friends.pilllight.shared.PillLightApp
 
 class MainActivity : ComponentActivity() {
     private var cameraGrantedState by mutableStateOf(false)
     private var notificationGrantedState by mutableStateOf(false)
+    private var batteryOptimizationState by mutableStateOf<BatteryOptimizationStatus>(
+        BatteryOptimizationStatus.Restricted,
+    )
     private var permissionResultSeq by mutableIntStateOf(0)
 
     @OptIn(ExperimentalComposeUiApi::class)
@@ -86,6 +91,8 @@ class MainActivity : ComponentActivity() {
                     appComponent = (application as PillLightApplication).appComponent,
                     initialCameraGranted = cameraGrantedState,
                     initialNotificationGranted = notificationGrantedState,
+                    initialBatteryOptimization = batteryOptimizationState,
+                    appVersionName = BuildConfig.VERSION_NAME,
                     permissionResultSeq = permissionResultSeq,
                     onRequestPermissions = {
                         val perms = buildList {
@@ -117,6 +124,13 @@ class MainActivity : ComponentActivity() {
                             runCatching { startActivity(fallbackIntent) }
                         }
                     },
+                    onOpenExternalUrl = { rawUrl ->
+                        val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return@PillLightApp
+                        val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        runCatching { startActivity(intent) }
+                    },
                     backHandler = { enabled, onBack ->
                         BackHandler(enabled = enabled, onBack = onBack)
                     },
@@ -144,6 +158,16 @@ class MainActivity : ComponentActivity() {
     private fun refreshPermissionStates() {
         cameraGrantedState = hasCameraPermission()
         notificationGrantedState = hasNotificationPermission()
+        batteryOptimizationState = readBatteryOptimizationStatus()
+    }
+
+    private fun readBatteryOptimizationStatus(): BatteryOptimizationStatus {
+        val powerManager = getSystemService(POWER_SERVICE) as? PowerManager
+        return if (powerManager?.isIgnoringBatteryOptimizations(packageName) == true) {
+            BatteryOptimizationStatus.Unrestricted
+        } else {
+            BatteryOptimizationStatus.Restricted
+        }
     }
 
     private fun hasCameraPermission(): Boolean =

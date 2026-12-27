@@ -36,14 +36,18 @@ import kotlin.time.TimeSource
 import zero.friends.pilllight.core.designsystem.YakColors
 import zero.friends.pilllight.core.designsystem.YakSplashScreen
 import zero.friends.pilllight.core.designsystem.YakTheme
+import zero.friends.pilllight.core.model.AppThemeMode
 import zero.friends.pilllight.core.model.BagDetailTarget
+import zero.friends.pilllight.core.model.BatteryOptimizationStatus
 import zero.friends.pilllight.core.model.CardGroupId
+import zero.friends.pilllight.core.model.DeviceSettingsPermissions
 import zero.friends.pilllight.core.model.DrugSummary
 import zero.friends.pilllight.core.model.EpochDay
 import zero.friends.pilllight.core.model.FolderId
 import zero.friends.pilllight.core.model.ItemSeq
 import zero.friends.pilllight.core.model.MonthlyCalendarLaunch
 import zero.friends.pilllight.core.model.PrescriptionId
+import zero.friends.pilllight.core.model.SystemSettingsDestination
 import zero.friends.pilllight.feature.camera.CameraEffect
 import zero.friends.pilllight.feature.camera.CameraIntent
 import zero.friends.pilllight.feature.camera.CameraScreen
@@ -81,6 +85,12 @@ import zero.friends.pilllight.feature.onboarding.OnboardingEffect
 import zero.friends.pilllight.feature.onboarding.OnboardingIntent
 import zero.friends.pilllight.feature.onboarding.OnboardingScreen
 import zero.friends.pilllight.feature.onboarding.OnboardingViewModel
+import zero.friends.pilllight.feature.settings.SettingsDialogState
+import zero.friends.pilllight.feature.settings.SettingsEffect
+import zero.friends.pilllight.feature.settings.SettingsIntent
+import zero.friends.pilllight.feature.settings.SettingsScreen
+import zero.friends.pilllight.feature.settings.SettingsSheetState
+import zero.friends.pilllight.feature.settings.SettingsViewModel
 import zero.friends.pilllight.shared.bridge.AnalyticsRegistry
 import zero.friends.pilllight.shared.bridge.BannerAdSlotRegistry
 import zero.friends.pilllight.shared.bridge.NativeAdPlacement
@@ -96,6 +106,7 @@ private enum class AppRootRoute(val analyticsName: String) {
     BAG_DETAIL("bag_detail"),
     CAMERA("camera"),
     DUR_RESULT("dur_result"),
+    SETTINGS("settings"),
 }
 
 private enum class MainSubRoute {
@@ -105,6 +116,7 @@ private enum class MainSubRoute {
     BAG_DETAIL,
     CAMERA,
     DUR_RESULT,
+    SETTINGS,
 }
 
 internal sealed interface QuickSearchModalState {
@@ -216,9 +228,13 @@ fun PillLightApp(
     appComponent: AppComponent,
     initialCameraGranted: Boolean = false,
     initialNotificationGranted: Boolean = false,
+    initialBatteryOptimization: BatteryOptimizationStatus = BatteryOptimizationStatus.NotApplicable,
+    appVersionName: String = "1.0.0",
+    privacyPolicyUrl: String = "",
     permissionResultSeq: Int = 0,
     onRequestPermissions: (() -> Unit)? = null,
     onOpenAppSettings: ((openNotificationSettings: Boolean) -> Unit)? = null,
+    onOpenExternalUrl: ((String) -> Unit)? = null,
     backHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit = { _, _ -> },
     onDarkSystemBarsChanged: ((useDarkBarsForDarkBackground: Boolean) -> Unit)? = null,
 ) {
@@ -233,9 +249,15 @@ fun PillLightApp(
     val onboardingState by onboardingVm.state.collectAsState()
     val currentOnRequestPermissions by rememberUpdatedState(onRequestPermissions)
     val currentOnOpenAppSettings by rememberUpdatedState(onOpenAppSettings)
+    val currentOnOpenExternalUrl by rememberUpdatedState(onOpenExternalUrl)
     val currentOnDarkSystemBarsChanged by rememberUpdatedState(onDarkSystemBarsChanged)
 
+    val themeMode by remember(appComponent) {
+        appComponent.dataComponent.medicationRepository.observeThemeMode()
+    }.collectAsState(initial = AppThemeMode.SYSTEM)
+
     var mainSubRouteName by rememberSaveable { mutableStateOf(MainSubRoute.HOME.name) }
+    var settingsReturnRouteName by rememberSaveable { mutableStateOf(MainSubRoute.HOME.name) }
     var selectedBagDetailTargetKey by rememberSaveable { mutableStateOf("") }
     var bagDetailReturnRouteName by rememberSaveable { mutableStateOf(MainSubRoute.MY_BAGS.name) }
     var calendarInitialEpochDay by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -255,6 +277,10 @@ fun PillLightApp(
         MainSubRoute.HOME.name -> MainSubRoute.HOME
         MainSubRoute.MONTHLY_CALENDAR.name -> MainSubRoute.MONTHLY_CALENDAR
         else -> MainSubRoute.MY_BAGS
+    }
+    val safeSettingsReturnRoute = when (settingsReturnRouteName) {
+        MainSubRoute.MY_BAGS.name -> MainSubRoute.MY_BAGS
+        else -> MainSubRoute.HOME
     }
     val cameraPermissionFlow = InAppCameraPermissionFlow.entries
         .firstOrNull { it.name == cameraPermissionFlowName }
@@ -348,10 +374,16 @@ fun PillLightApp(
             MainSubRoute.BAG_DETAIL -> AppRootRoute.BAG_DETAIL
             MainSubRoute.CAMERA -> AppRootRoute.CAMERA
             MainSubRoute.DUR_RESULT -> AppRootRoute.DUR_RESULT
+            MainSubRoute.SETTINGS -> AppRootRoute.SETTINGS
         }
     }
 
-    val isDarkTheme = isSystemInDarkTheme()
+    val systemDarkTheme = isSystemInDarkTheme()
+    val isDarkTheme = when (themeMode) {
+        AppThemeMode.SYSTEM -> systemDarkTheme
+        AppThemeMode.LIGHT -> false
+        AppThemeMode.DARK -> true
+    }
     val latestCurrentRoute by rememberUpdatedState(currentRoute)
     val latestBagTargetKey by rememberUpdatedState(selectedBagDetailTargetKey)
     val latestScanSessionId by rememberUpdatedState(scanSessionId)
@@ -483,6 +515,8 @@ fun PillLightApp(
 
                                 HomeEffect.NavigateToSettings -> {
                                     AnalyticsRegistry.current().logEvent("home_settings_tapped")
+                                    settingsReturnRouteName = MainSubRoute.HOME.name
+                                    mainSubRouteName = MainSubRoute.SETTINGS.name
                                 }
 
                                 is HomeEffect.NavigateToMonthlyCalendar -> {
@@ -605,6 +639,8 @@ fun PillLightApp(
 
                                 MyBagsEffect.NavigateToSettings -> {
                                     AnalyticsRegistry.current().logEvent("my_bags_settings_tapped")
+                                    settingsReturnRouteName = MainSubRoute.MY_BAGS.name
+                                    mainSubRouteName = MainSubRoute.SETTINGS.name
                                 }
 
                                 is MyBagsEffect.OpenBagDetail -> {
@@ -1007,6 +1043,86 @@ fun PillLightApp(
                             durVm.onIntent(intent)
                         },
                     )
+                    }
+                }
+
+                AppRootRoute.SETTINGS -> {
+                    val settingsStoreKey = "settings"
+                    val settingsScopedOwner = remember(routeStores, settingsStoreKey) {
+                        routeStores.ownerFor(settingsStoreKey)
+                    }
+                    DisposableEffect(routeStores, settingsStoreKey) {
+                        onDispose {
+                            if (latestCurrentRoute != AppRootRoute.SETTINGS) {
+                                routeStores.clearKey(settingsStoreKey)
+                            }
+                        }
+                    }
+                    CompositionLocalProvider(LocalViewModelStoreOwner provides settingsScopedOwner) {
+                        val settingsVm: SettingsViewModel = viewModel(key = settingsStoreKey) {
+                            appComponent.settingsViewModelFactory()
+                        }
+                        val settingsState by settingsVm.state.collectAsState()
+
+                        LaunchedEffect(
+                            settingsVm,
+                            initialNotificationGranted,
+                            initialCameraGranted,
+                            initialBatteryOptimization,
+                            appVersionName,
+                            privacyPolicyUrl,
+                        ) {
+                            settingsVm.onIntent(
+                                SettingsIntent.SyncPlatformEnvironment(
+                                    permissions = DeviceSettingsPermissions(
+                                        notificationGranted = initialNotificationGranted,
+                                        cameraGranted = initialCameraGranted,
+                                        batteryOptimization = initialBatteryOptimization,
+                                    ),
+                                    appVersionName = appVersionName,
+                                    privacyPolicyUrl = privacyPolicyUrl,
+                                ),
+                            )
+                        }
+
+                        backHandler(route == currentRoute && !isQuickSearchOpen) {
+                            when {
+                                settingsState.dialogState !is SettingsDialogState.Hidden ->
+                                    settingsVm.onIntent(SettingsIntent.DismissDialog)
+                                settingsState.sheetState !is SettingsSheetState.Hidden ->
+                                    settingsVm.onIntent(SettingsIntent.DismissSheet)
+                                !settingsState.isResetting ->
+                                    mainSubRouteName = safeSettingsReturnRoute.name
+                            }
+                        }
+
+                        LaunchedEffect(settingsVm) {
+                            settingsVm.effect.collect { eff ->
+                                when (eff) {
+                                    SettingsEffect.NavigateBack -> {
+                                        if (latestCurrentRoute == AppRootRoute.SETTINGS) {
+                                            mainSubRouteName = safeSettingsReturnRoute.name
+                                        }
+                                    }
+                                    is SettingsEffect.OpenSystemSettings -> {
+                                        val isNotif = eff.destination == SystemSettingsDestination.NOTIFICATION_SETTINGS
+                                        AnalyticsRegistry.current().logEvent(
+                                            name = "permission_settings_opened",
+                                            params = mapOf("target" to eff.destination.name.lowercase()),
+                                        )
+                                        currentOnOpenAppSettings?.invoke(isNotif)
+                                    }
+                                    is SettingsEffect.OpenExternalUrl -> {
+                                        currentOnOpenExternalUrl?.invoke(eff.url)
+                                    }
+                                }
+                            }
+                        }
+
+                        SettingsScreen(
+                            state = settingsState,
+                            onIntent = settingsVm::onIntent,
+                        )
                     }
                 }
             }

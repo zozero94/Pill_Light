@@ -1,0 +1,32 @@
+appId: ${APP_ID}
+---
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible:
+      id: "permission_skip_btn"
+    timeout: 8000
+- tapOn:
+    id: "permission_skip_btn"
+- extendedWaitUntil:
+    visible:
+      id: "home_settings_btn"
+    timeout: 5000
+- tapOn:
+    id: "home_settings_btn"
+- extendedWaitUntil:
+    visible: "알림 · 권한 점검"
+    timeout: 5000
+- assertVisible: "화면 표시"
+- assertVisible: "복약 기록 관리"
+- assertVisible: "안내 및 정보"
+- tapOn:
+    id: "settings_theme_option_dark"
+- tapOn:
+    id: "settings_theme_option_system"
+- tapOn:
+    id: "settings_back_btn"
+- extendedWaitUntil:
+    visible:
+      id: "home_settings_btn"
+    timeout: 5000

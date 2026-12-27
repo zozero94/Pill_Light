@@ -13,6 +13,7 @@ import platform.AVFoundation.AVCaptureDevice
 import platform.AVFoundation.AVMediaTypeVideo
 import platform.AVFoundation.authorizationStatusForMediaType
 import platform.AVFoundation.requestAccessForMediaType
+import platform.Foundation.NSBundle
 import platform.Foundation.NSNotificationCenter
 import platform.Foundation.NSOperationQueue
 import platform.Foundation.NSURL
@@ -30,6 +31,7 @@ import platform.UserNotifications.UNAuthorizationStatusProvisional
 import platform.UserNotifications.UNUserNotificationCenter
 import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
+import zero.friends.pilllight.core.model.BatteryOptimizationStatus
 import zero.friends.pilllight.shared.bridge.CameraPreviewRegistry
 import zero.friends.pilllight.shared.bridge.IosCameraPreviewProvider
 import zero.friends.pilllight.shared.bridge.NoOpCameraPreviewProvider
@@ -91,10 +93,18 @@ fun MainViewController(): UIViewController {
             }
         }
 
+        val appVersionName = remember {
+            (NSBundle.mainBundle.objectForInfoDictionaryKey("CFBundleShortVersionString") as? String)
+                ?.takeIf { it.isNotBlank() }
+                ?: "1.0.0"
+        }
+
         PillLightApp(
             appComponent = sharedAppComponent,
             initialCameraGranted = cameraGranted,
             initialNotificationGranted = notificationGranted,
+            initialBatteryOptimization = BatteryOptimizationStatus.NotApplicable,
+            appVersionName = appVersionName,
             permissionResultSeq = permissionResultSeq,
             onRequestPermissions = {
                 val center = UNUserNotificationCenter.currentNotificationCenter()
@@ -118,6 +128,14 @@ fun MainViewController(): UIViewController {
                 val url = NSURL.URLWithString(urlString)
                     ?: NSURL.URLWithString(UIApplicationOpenSettingsURLString)
                     ?: return@PillLightApp
+                UIApplication.sharedApplication.openURL(
+                    url = url,
+                    options = emptyMap<Any?, Any?>(),
+                    completionHandler = null,
+                )
+            },
+            onOpenExternalUrl = { rawUrl ->
+                val url = NSURL.URLWithString(rawUrl) ?: return@PillLightApp
                 UIApplication.sharedApplication.openURL(
                     url = url,
                     options = emptyMap<Any?, Any?>(),

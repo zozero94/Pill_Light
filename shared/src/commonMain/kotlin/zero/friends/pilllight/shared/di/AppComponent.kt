@@ -22,6 +22,7 @@ import zero.friends.pilllight.feature.medicinesearch.SearchPurpose
 import zero.friends.pilllight.feature.mybags.BagDetailViewModel
 import zero.friends.pilllight.feature.mybags.MyBagsViewModel
 import zero.friends.pilllight.feature.onboarding.OnboardingViewModel
+import zero.friends.pilllight.feature.settings.SettingsViewModel
 import zero.friends.pilllight.shared.bridge.AlarmSchedulerRegistry
 import zero.friends.pilllight.shared.util.PlatformClockProvider
 
@@ -148,6 +149,15 @@ abstract class AppComponent(
         )
     }
 
+    @Provides
+    fun provideSettingsViewModel(
+        medicationRepository: MedicationRepository,
+        alarmScheduler: AlarmScheduler,
+    ): SettingsViewModel = SettingsViewModel(
+        medicationRepository = medicationRepository,
+        alarmScheduler = alarmScheduler,
+    )
+
     abstract val onboardingViewModelFactory: () -> OnboardingViewModel
     abstract val homeViewModelFactory: () -> HomeViewModel
     abstract val monthlyCalendarViewModelFactory: (MonthlyCalendarLaunch) -> MonthlyCalendarViewModel
@@ -156,6 +166,7 @@ abstract class AppComponent(
     abstract val cameraViewModelFactory: () -> CameraViewModel
     abstract val durResultViewModelFactory: () -> DurResultViewModel
     abstract val medicineSearchViewModelFactory: (Int, SearchPurpose) -> MedicineSearchViewModel
+    abstract val settingsViewModelFactory: () -> SettingsViewModel
 }
 
 expect fun createAppComponent(
