@@ -92,6 +92,28 @@ class BagDetailViewModelTest {
         assertTrue(vm.state.value.alarmEnabled)
 
         vm.onIntent(BagDetailIntent.OpenRenameSheet)
+        vm.onIntent(BagDetailIntent.UpdateRenameInput("아침\n감기\r약"))
+        assertEquals(
+            "아침 감기 약",
+            (vm.state.value.sheetState as BagDetailSheetState.RenameTitle).input,
+        )
+        vm.onIntent(BagDetailIntent.UpdateRenameInput("가".repeat(40)))
+        assertEquals(
+            30,
+            (vm.state.value.sheetState as BagDetailSheetState.RenameTitle).input.length,
+        )
+        vm.onIntent(BagDetailIntent.UpdateRenameInput(""))
+        vm.onIntent(BagDetailIntent.SubmitRename)
+        advanceUntilIdle()
+        assertEquals("감기약", vm.state.value.title)
+        assertTrue(vm.state.value.sheetState is BagDetailSheetState.RenameTitle)
+
+        vm.onIntent(BagDetailIntent.UpdateRenameInput("\n\r  "))
+        vm.onIntent(BagDetailIntent.SubmitRename)
+        advanceUntilIdle()
+        assertEquals("감기약", vm.state.value.title)
+        assertTrue(vm.state.value.sheetState is BagDetailSheetState.RenameTitle)
+
         vm.onIntent(BagDetailIntent.UpdateRenameInput("저녁 감기약"))
         vm.onIntent(BagDetailIntent.SubmitRename)
         advanceUntilIdle()

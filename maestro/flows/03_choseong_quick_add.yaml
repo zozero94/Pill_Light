@@ -8,9 +8,17 @@ appId: ${APP_ID}
     id: "home_add_supplement_btn"
 - tapOn:
     id: "search_input"
+- inputText: "오타"
+- tapOn:
+    id: "search_clear_btn"
 - inputText: "ㅌㅇㄹㄴ"
-- assertVisible: "타이레놀정 500mg"
+- extendedWaitUntil:
+    visible:
+      id: "search_result_add_202100001"
+    timeout: 5000
 - tapOn:
     id: "search_result_add_202100001"
-- assertVisible:
-    id: "home_take_now_btn"
+- extendedWaitUntil:
+    visible:
+      id: "home_take_now_btn"
+    timeout: 6000

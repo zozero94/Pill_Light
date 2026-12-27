@@ -31,7 +31,6 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.Button
 import androidx.compose.material.ButtonDefaults
@@ -43,7 +42,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -62,7 +60,7 @@ import zero.friends.pilllight.core.designsystem.YakCloseIconButton
 import zero.friends.pilllight.core.designsystem.YakColors
 import zero.friends.pilllight.core.designsystem.YakCustomScheduleScreen
 import zero.friends.pilllight.core.designsystem.YakEditPencilIcon
-import zero.friends.pilllight.core.designsystem.YakInputClearButton
+import zero.friends.pilllight.core.designsystem.YakSingleLineInputRow
 import zero.friends.pilllight.core.designsystem.YakTestTags
 import zero.friends.pilllight.core.model.BagFolder
 import zero.friends.pilllight.core.model.CustomScheduleSpec
@@ -702,48 +700,14 @@ private fun RenameBagTitleSheetContent(
             modifier = Modifier.testTag(YakTestTags.BAG_DETAIL_RENAME_CLOSE_BTN),
         )
     }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(YakColors.CardInnerRowBg)
-            .border(
-                width = 1.5.dp,
-                color = if (input.isNotEmpty()) YakColors.SafeGreen else YakColors.BorderSubtle,
-                shape = RoundedCornerShape(14.dp),
-            )
-            .padding(start = 14.dp, end = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        BasicTextField(
-            value = input,
-            onValueChange = onInputChange,
-            singleLine = true,
-            textStyle = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Bold, color = YakColors.TextPrimary),
-            cursorBrush = SolidColor(YakColors.SafeGreen),
-            modifier = Modifier
-                .weight(1f)
-                .testTag(YakTestTags.BAG_DETAIL_RENAME_INPUT),
-            decorationBox = { inner ->
-                if (input.isEmpty()) {
-                    Text(
-                        text = "약봉투 이름을 입력하세요",
-                        fontSize = 15.sp,
-                        color = YakColors.TextMuted,
-                    )
-                }
-                inner()
-            },
-        )
-        if (input.isNotEmpty()) {
-            YakInputClearButton(
-                onClick = { onInputChange("") },
-                contentDescription = "약봉투 이름 지우기",
-                modifier = Modifier.testTag(YakTestTags.BAG_DETAIL_RENAME_CLEAR_BTN),
-            )
-        }
-    }
+    YakSingleLineInputRow(
+        value = input,
+        onValueChange = onInputChange,
+        placeholder = "약봉투 이름을 입력하세요",
+        inputTestTag = YakTestTags.BAG_DETAIL_RENAME_INPUT,
+        clearTestTag = YakTestTags.BAG_DETAIL_RENAME_CLEAR_BTN,
+        clearContentDescription = "약봉투 이름 지우기",
+    )
     Button(
         onClick = onSave,
         enabled = input.trim().isNotEmpty(),

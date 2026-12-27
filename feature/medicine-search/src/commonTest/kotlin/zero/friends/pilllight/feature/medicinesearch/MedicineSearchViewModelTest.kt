@@ -13,6 +13,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import zero.friends.pilllight.core.designsystem.YakLoadingDialogState
 import zero.friends.pilllight.core.model.ActiveMedication
+import zero.friends.pilllight.core.model.AddDrugToBagOutcome
 import zero.friends.pilllight.core.model.CardGroupId
 import zero.friends.pilllight.core.model.DosageSchedule
 import zero.friends.pilllight.core.model.DrugSummary
@@ -27,11 +28,13 @@ import zero.friends.pilllight.core.testing.FakeClockProvider
 import zero.friends.pilllight.core.testing.FakeDrugCatalogRepository
 import zero.friends.pilllight.core.testing.FakeMedicationRepository
 import zero.friends.pilllight.domain.repository.DrugCatalogRepository
+import zero.friends.pilllight.domain.repository.MedicationRepository
 import zero.friends.pilllight.domain.usecase.SearchDrugsByChoseongUseCase
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -182,14 +185,14 @@ class MedicineSearchViewModelTest {
     }
 
     @Test
-    fun addDrugEnrichesUnverifiedSearchResultBeforeSaving() = runTest(dispatcher) {
+    fun addDrugEnrichesUnverifiedSearchResultBeforeSavingAndBlocksRepeatedTaps() = runTest(dispatcher) {
         val medRepo = FakeMedicationRepository()
-        val enrichedCalls = mutableListOf<ItemSeq>()
+        var enrichCalls = 0
         val catalog = object : DrugCatalogRepository {
             override suspend fun getAllDrugs(): List<DrugSummary> = emptyList()
             override suspend fun getContraindicationPairs(): Set<Pair<IngredientCode, IngredientCode>> = emptySet()
             override suspend fun enrichDrugForRegistration(drug: DrugSummary): DrugSummary {
-                enrichedCalls += drug.itemSeq
+                enrichCalls += 1
                 return drug.copy(
                     ingredientCode = IngredientCode("D000123"),
                     ingredientName = "아세트아미노펜",
@@ -204,6 +207,7 @@ class MedicineSearchViewModelTest {
             clockProvider = FakeClockProvider(),
             drugCatalogRepository = catalog,
         )
+        vm.onIntent(MedicineSearchIntent.QueryChanged("타이레놀"))
         advanceUntilIdle()
 
         val stub = DrugSummary(
@@ -217,17 +221,31 @@ class MedicineSearchViewModelTest {
         vm.onIntent(MedicineSearchIntent.AddDrug(stub))
         advanceUntilIdle()
 
-        assertEquals(listOf(ItemSeq("202100001")), enrichedCalls)
+        assertEquals(1, enrichCalls)
         val saved = medRepo.getActiveMedications().single()
         assertEquals(IngredientCode("D000123"), saved.drug.ingredientCode)
         assertEquals("해열진통제", saved.drug.efficacyGroup)
         assertEquals("https://example.com/tylenol.png", saved.drug.pillImageUrl)
-        // Lock stays held after DrugAdded until modal dismiss/reset to block double-taps
-        assertEquals(DrugSelectionState.Completed(stub.itemSeq), vm.state.value.selectionState)
-        assertTrue(vm.state.value.loadingDialogState is YakLoadingDialogState.Visible)
+
+        val expectedCompleted = DrugSelectionState.Completed(
+            itemSeq = stub.itemSeq,
+            result = DrugSelectionResult.Added(stub.name),
+        )
+        assertEquals(expectedCompleted, vm.state.value.selectionState)
+        assertTrue(vm.state.value.toLoadingDialogState() is YakLoadingDialogState.Visible)
+
+        // Dispatching AddDrug or QueryChanged while Completed must be ignored
+        vm.onIntent(MedicineSearchIntent.AddDrug(stub))
+        vm.onIntent(MedicineSearchIntent.QueryChanged("다른약"))
+        advanceUntilIdle()
+        assertEquals(1, enrichCalls)
+        assertEquals(1, medRepo.getActiveMedications().size)
+        assertEquals("타이레놀", vm.state.value.query)
+        assertEquals(MedicineSearchEffect.DrugAdded(sessionId = 0, drugName = stub.name), vm.effect.first())
+
         vm.onIntent(MedicineSearchIntent.Close)
         assertEquals(DrugSelectionState.Idle, vm.state.value.selectionState)
-        assertEquals(YakLoadingDialogState.Hidden, vm.state.value.loadingDialogState)
+        assertEquals(YakLoadingDialogState.Hidden, vm.state.value.toLoadingDialogState())
     }
 
     @Test
@@ -267,6 +285,13 @@ class MedicineSearchViewModelTest {
 
         assertTrue(medRepo.getActiveMedications().isEmpty())
         assertEquals(
+            DrugSelectionState.Completed(
+                itemSeq = stub.itemSeq,
+                result = DrugSelectionResult.Replaced(ItemSeq("ocr_keltu"), enrichedDrug),
+            ),
+            vm.state.value.selectionState,
+        )
+        assertEquals(
             MedicineSearchEffect.DrugSelectedForReplace(
                 sessionId = 0,
                 targetItemSeq = ItemSeq("ocr_keltu"),
@@ -290,17 +315,11 @@ class MedicineSearchViewModelTest {
 
         vm.onIntent(MedicineSearchIntent.QueryChanged("타이레놀"))
         advanceUntilIdle()
-        assertEquals(
-            listOf(tylenol.itemSeq),
-            (vm.state.value.contentState as MedicineSearchContentState.Results).items.map { it.itemSeq },
-        )
+        assertEquals(listOf(tylenol.itemSeq), vm.state.value.contentState.currentItems.map { it.itemSeq })
         // Same sessionId preserves query and results (configuration change safety)
         vm.onIntent(MedicineSearchIntent.ResetSession(sessionId = 0, purpose = SearchPurpose.AddMedication()))
         assertEquals("타이레놀", vm.state.value.query)
-        assertEquals(
-            listOf(tylenol.itemSeq),
-            (vm.state.value.contentState as MedicineSearchContentState.Results).items.map { it.itemSeq },
-        )
+        assertEquals(listOf(tylenol.itemSeq), vm.state.value.contentState.currentItems.map { it.itemSeq })
 
         // New sessionId resets query and results and switches purpose
         vm.onIntent(
@@ -320,10 +339,9 @@ class MedicineSearchViewModelTest {
         advanceUntilIdle()
 
         val saved = medRepo.getActiveMedications().single()
-        assertEquals(zero.friends.pilllight.core.model.DosageSchedule.AsNeeded, saved.schedule)
+        assertEquals(DosageSchedule.AsNeeded, saved.schedule)
         assertEquals(FolderId("f-prn"), saved.folderId)
 
-        // Switching from AddMedication to ReplaceScannedDrug applies initialQuery on new sessionId
         vm.onIntent(
             MedicineSearchIntent.ResetSession(
                 sessionId = 3,
@@ -340,57 +358,12 @@ class MedicineSearchViewModelTest {
     }
 
     @Test
-    fun addToBagAppendsDrugToExistingGroupAndShowsDuplicateNotice() = runTest(dispatcher) {
-        val baseDrug = DrugSummary(ItemSeq("1"), "감기약", IngredientCode("C1"), "성분1", "감기", "완화")
-        val addedDrug = DrugSummary(ItemSeq("2"), "위장약", IngredientCode("C2"), "레바미피드", "위장보호", "위 보호")
-        val medRepo = FakeMedicationRepository(
-            initial = listOf(
-                ActiveMedication(
-                    id = MedicationId("rx-1"),
-                    prescriptionId = PrescriptionId("rx-1"),
-                    drug = baseDrug,
-                    schedule = DosageSchedule.Scheduled(3, 6, 9, EpochMinute(1000L)),
-                    cardGroupId = CardGroupId("grp-1"),
-                ),
-            ),
-        )
-        val vm = MedicineSearchViewModel(
-            searchDrugsUseCase = SearchDrugsByChoseongUseCase(FakeDrugCatalogRepository(drugs = listOf(baseDrug, addedDrug))),
-            medicationRepository = medRepo,
-            clockProvider = FakeClockProvider(),
-            purpose = SearchPurpose.AddToBag(cardGroupId = CardGroupId("grp-1")),
-            initialSessionId = 7,
-        )
-        advanceUntilIdle()
-        assertTrue(vm.state.value.purpose is SearchPurpose.AddToBag)
-
-        // Adding duplicate drug shows inline notice without emitting DrugAdded
-        vm.onIntent(MedicineSearchIntent.AddDrug(baseDrug))
-        advanceUntilIdle()
-        assertEquals(1, medRepo.getActiveMedications().size)
-        assertEquals(MedicineSearchNotice.AlreadyInBag(baseDrug.name), vm.state.value.notice)
-        assertEquals(DrugSelectionState.Idle, vm.state.value.selectionState)
-        assertEquals(YakLoadingDialogState.Hidden, vm.state.value.loadingDialogState)
-
-        // Changing query clears notice
-        vm.onIntent(MedicineSearchIntent.QueryChanged("위장"))
-        assertEquals(MedicineSearchNotice.None, vm.state.value.notice)
-
-        // Adding new drug appends to the same group and emits DrugAdded
-        vm.onIntent(MedicineSearchIntent.AddDrug(addedDrug))
-        advanceUntilIdle()
-        assertEquals(2, medRepo.getActiveMedications().size)
-        assertEquals(MedicineSearchNotice.None, vm.state.value.notice)
-        assertEquals(MedicineSearchEffect.DrugAdded(sessionId = 7, drugName = "위장약"), vm.effect.first())
-    }
-
-    @Test
-    fun addToBagSkipsEnrichOnDuplicateReportsBagNotFoundAndHandlesEnrichFailure() = runTest(dispatcher) {
+    fun addToBagChecksLocalDuplicatesWithoutFlashingDialogAndHandlesPostEnrichOutcomes() = runTest(dispatcher) {
         val baseDrug = DrugSummary(ItemSeq("1"), "감기약", IngredientCode("C1"), "성분1", "감기", "완화")
         val addedDrug = DrugSummary(ItemSeq("2"), "위장약", IngredientCode("C2"), "레바미피드", "위장보호", "위 보호")
         var enrichCalls = 0
         var shouldFailEnrich = false
-        val countingCatalog = object : zero.friends.pilllight.domain.repository.DrugCatalogRepository {
+        val countingCatalog = object : DrugCatalogRepository {
             override suspend fun getAllDrugs() = listOf(baseDrug, addedDrug)
             override suspend fun getContraindicationPairs() = emptySet<Pair<IngredientCode, IngredientCode>>()
             override suspend fun enrichDrugForRegistration(drug: DrugSummary): DrugSummary {
@@ -420,12 +393,19 @@ class MedicineSearchViewModelTest {
         )
         advanceUntilIdle()
 
-        // Duplicate must NOT call remote enrich
+        // Local duplicate check enters CheckingLocal (no loading dialog) and returns to Idle
         vm.onIntent(MedicineSearchIntent.AddDrug(baseDrug))
+        testScheduler.runCurrent()
+        assertFalse(vm.state.value.shouldShowLoadingDialog)
         advanceUntilIdle()
         assertEquals(0, enrichCalls)
         assertEquals(MedicineSearchNotice.AlreadyInBag(baseDrug.name), vm.state.value.notice)
         assertEquals(DrugSelectionState.Idle, vm.state.value.selectionState)
+        assertEquals(YakLoadingDialogState.Hidden, vm.state.value.toLoadingDialogState())
+
+        // Changing query clears notice
+        vm.onIntent(MedicineSearchIntent.QueryChanged("위장"))
+        assertEquals(MedicineSearchNotice.None, vm.state.value.notice)
 
         // Enrich failure falls back to original drug and still succeeds
         shouldFailEnrich = true
@@ -433,36 +413,48 @@ class MedicineSearchViewModelTest {
         advanceUntilIdle()
         assertEquals(1, enrichCalls)
         assertEquals(2, medRepo.getActiveMedications().size)
-        // Lock stays held after DrugAdded until modal dismiss/close
-        assertEquals(DrugSelectionState.Completed(addedDrug.itemSeq), vm.state.value.selectionState)
+        assertEquals(
+            DrugSelectionState.Completed(addedDrug.itemSeq, DrugSelectionResult.Added(addedDrug.name)),
+            vm.state.value.selectionState,
+        )
         assertEquals(
             YakLoadingDialogState.Visible(
                 title = "약봉투에 담고 있어요",
                 subtitle = "성분과 안전 정보를 확인하는 중",
             ),
-            vm.state.value.loadingDialogState,
+            vm.state.value.toLoadingDialogState(),
         )
 
-        // Missing/completed bag shows BagNotFound notice (not duplicate) and skips enrich
-        val missingVm = MedicineSearchViewModel(
+        // Post-enrich AlreadyExists & BagNotFound return selectionState to Idle with notice
+        var forcedOutcome: AddDrugToBagOutcome = AddDrugToBagOutcome.AlreadyExists
+        val outcomeRepo = object : MedicationRepository by medRepo {
+            override suspend fun addDrugToCardGroup(cardGroupId: CardGroupId, drug: DrugSummary): AddDrugToBagOutcome =
+                forcedOutcome
+        }
+        val thirdDrug = DrugSummary(ItemSeq("3"), "비타민C", IngredientCode("C3"), "비타민C", "영양제", "항산화")
+        shouldFailEnrich = false
+        val postEnrichVm = MedicineSearchViewModel(
             searchDrugsUseCase = SearchDrugsByChoseongUseCase(countingCatalog),
-            medicationRepository = medRepo,
+            medicationRepository = outcomeRepo,
             clockProvider = FakeClockProvider(),
             drugCatalogRepository = countingCatalog,
-            purpose = SearchPurpose.AddToBag(cardGroupId = CardGroupId("missing-grp")),
-            initialSessionId = 10,
+            purpose = SearchPurpose.AddToBag(cardGroupId = CardGroupId("grp-1")),
+            initialSessionId = 15,
         )
+        postEnrichVm.onIntent(MedicineSearchIntent.AddDrug(thirdDrug))
         advanceUntilIdle()
-        missingVm.onIntent(MedicineSearchIntent.AddDrug(addedDrug))
+        assertEquals(MedicineSearchNotice.AlreadyInBag(thirdDrug.name), postEnrichVm.state.value.notice)
+        assertEquals(DrugSelectionState.Idle, postEnrichVm.state.value.selectionState)
+
+        forcedOutcome = AddDrugToBagOutcome.BagNotFound
+        postEnrichVm.onIntent(MedicineSearchIntent.AddDrug(thirdDrug))
         advanceUntilIdle()
-        assertEquals(1, enrichCalls)
-        assertEquals(MedicineSearchNotice.BagNotFound, missingVm.state.value.notice)
-        assertEquals(DrugSelectionState.Idle, missingVm.state.value.selectionState)
-        assertEquals(YakLoadingDialogState.Hidden, missingVm.state.value.loadingDialogState)
+        assertEquals(MedicineSearchNotice.BagNotFound, postEnrichVm.state.value.notice)
+        assertEquals(DrugSelectionState.Idle, postEnrichVm.state.value.selectionState)
     }
 
     @Test
-    fun queryChangedNormalizesNewlinesAndCapsLength() = runTest(dispatcher) {
+    fun queryChangedNormalizesNewlinesCapsLengthAndHandlesBoundaries() = runTest(dispatcher) {
         val vm = MedicineSearchViewModel(
             searchDrugsUseCase = SearchDrugsByChoseongUseCase(FakeDrugCatalogRepository()),
             medicationRepository = FakeMedicationRepository(),
@@ -470,19 +462,84 @@ class MedicineSearchViewModelTest {
         )
         val longInput = "가\n나\r다" + "라".repeat(60)
         vm.onIntent(MedicineSearchIntent.QueryChanged(longInput))
-        assertEquals(40, vm.state.value.query.length)
-        assertTrue('\n' !in vm.state.value.query && '\r' !in vm.state.value.query)
+        assertEquals("가 나 다" + "라".repeat(35), vm.state.value.query)
+
+        vm.onIntent(MedicineSearchIntent.QueryChanged("\n\r  "))
+        assertEquals(MedicineSearchContentState.EmptyQuery, vm.state.value.contentState)
+
+        vm.onIntent(MedicineSearchIntent.QueryChanged("가\n"))
+        assertEquals(MedicineSearchContentState.QueryTooShort, vm.state.value.contentState)
     }
 
     @Test
-    fun blocksQueryChangeAndCloseWhileAddIsInFlight() = runTest(dispatcher) {
+    fun searchingPreservesPreviousItemsIgnoresStaleResponsesAndRecoversOnException() = runTest(dispatcher) {
+        val initialDrug = DrugSummary(ItemSeq("1"), "타이레놀정", IngredientCode("C1"), "아세트아미노펜", "해열진통", "해열")
+        val secondDrug = DrugSummary(ItemSeq("2"), "게보린정", IngredientCode("C2"), "이소프로필안티피린", "진통", "진통")
+        val firstGate = CompletableDeferred<List<DrugSummary>>()
+        val secondGate = CompletableDeferred<List<DrugSummary>>()
+        var failLocal = false
+
+        val catalog = object : DrugCatalogRepository {
+            override suspend fun getAllDrugs(): List<DrugSummary> {
+                if (failLocal) error("db read failed")
+                return listOf(initialDrug)
+            }
+            override suspend fun getContraindicationPairs(): Set<Pair<IngredientCode, IngredientCode>> = emptySet()
+            override suspend fun searchRemoteDrugs(query: String): List<DrugSummary> = when (query) {
+                "타이" -> firstGate.await()
+                "게보" -> secondGate.await()
+                else -> emptyList()
+            }
+        }
+        val vm = MedicineSearchViewModel(
+            searchDrugsUseCase = SearchDrugsByChoseongUseCase(catalog),
+            medicationRepository = FakeMedicationRepository(),
+            clockProvider = FakeClockProvider(),
+        )
+        vm.onIntent(MedicineSearchIntent.QueryChanged("타이"))
+        advanceTimeBy(400)
+        runCurrent()
+        assertTrue(vm.state.value.contentState is MedicineSearchContentState.Searching)
+        firstGate.complete(listOf(initialDrug))
+        advanceUntilIdle()
+        assertEquals(listOf(initialDrug), vm.state.value.contentState.currentItems)
+
+        // Start a second search -> Searching preserves previousItems
+        vm.onIntent(MedicineSearchIntent.QueryChanged("타이레"))
+        val searchingWithPrev = vm.state.value.contentState as MedicineSearchContentState.Searching
+        assertEquals(listOf(initialDrug), searchingWithPrev.previousItems)
+
+        // Switching to a third query keeps previousItems and ignores stale response
+        vm.onIntent(MedicineSearchIntent.QueryChanged("게보"))
+        assertEquals(listOf(initialDrug), vm.state.value.contentState.currentItems)
+        advanceTimeBy(400)
+        runCurrent()
+        secondGate.complete(listOf(secondDrug))
+        advanceUntilIdle()
+        assertEquals(listOf(secondDrug), vm.state.value.contentState.currentItems)
+
+        // Clearing query resets to EmptyQuery
+        vm.onIntent(MedicineSearchIntent.QueryChanged(""))
+        assertEquals(MedicineSearchContentState.EmptyQuery, vm.state.value.contentState)
+
+        // Exception in getAllDrugs recovers to NoResults instead of sticking in Searching
+        failLocal = true
+        vm.onIntent(MedicineSearchIntent.QueryChanged("오류검색"))
+        advanceUntilIdle()
+        assertEquals(MedicineSearchContentState.NoResults, vm.state.value.contentState)
+    }
+
+    @Test
+    fun blocksInteractionWhileSubmittingAndIsolatesResetSessionFromInFlightAdd() = runTest(dispatcher) {
         val gate = CompletableDeferred<Unit>()
+        var enrichCalls = 0
         val addedDrug = DrugSummary(ItemSeq("2"), "위장약", IngredientCode("C2"), "레바미피드", "위장보호", "위 보호")
         val medRepo = FakeMedicationRepository()
         val slowCatalog = object : DrugCatalogRepository {
             override suspend fun getAllDrugs(): List<DrugSummary> = listOf(addedDrug)
             override suspend fun getContraindicationPairs(): Set<Pair<IngredientCode, IngredientCode>> = emptySet()
             override suspend fun enrichDrugForRegistration(drug: DrugSummary): DrugSummary {
+                enrichCalls += 1
                 gate.await()
                 return drug
             }
@@ -507,31 +564,29 @@ class MedicineSearchViewModelTest {
                 title = "약 정보를 확인하고 있어요",
                 subtitle = "성분과 안전 정보를 불러오는 중",
             ),
-            vm.state.value.loadingDialogState,
+            vm.state.value.toLoadingDialogState(),
         )
+        vm.onIntent(MedicineSearchIntent.AddDrug(addedDrug))
         vm.onIntent(MedicineSearchIntent.QueryChanged("다른약"))
         vm.onIntent(MedicineSearchIntent.Close)
         testScheduler.runCurrent()
 
+        assertEquals(1, enrichCalls)
         assertEquals("위장", vm.state.value.query)
         assertEquals(DrugSelectionState.Submitting(addedDrug.itemSeq), vm.state.value.selectionState)
         assertTrue(medRepo.getActiveMedications().isEmpty())
 
+        // Resetting to a new session while Submitting cancels old addJob and isolates state
+        vm.onIntent(MedicineSearchIntent.ResetSession(sessionId = 6, purpose = SearchPurpose.AddMedication()))
         gate.complete(Unit)
         advanceUntilIdle()
-
-        assertEquals(DrugSelectionState.Completed(addedDrug.itemSeq), vm.state.value.selectionState)
-        assertEquals(MedicineSearchEffect.DrugAdded(sessionId = 5, drugName = "위장약"), vm.effect.first())
-        assertEquals(1, medRepo.getActiveMedications().size)
-
-        vm.onIntent(MedicineSearchIntent.Close)
+        assertEquals(6, vm.state.value.sessionId)
         assertEquals(DrugSelectionState.Idle, vm.state.value.selectionState)
-        assertEquals(YakLoadingDialogState.Hidden, vm.state.value.loadingDialogState)
-        assertEquals(MedicineSearchEffect.Dismiss(sessionId = 5), vm.effect.first())
+        assertTrue(medRepo.getActiveMedications().isEmpty())
     }
 
     @Test
-    fun replaceModeAndNoResultsAndSaveFailedMapToSealedStates() = runTest(dispatcher) {
+    fun replaceModeAndSaveFailedMapToSealedStates() = runTest(dispatcher) {
         val gate = CompletableDeferred<Unit>()
         val targetDrug = DrugSummary(ItemSeq("1"), "타이레놀정", IngredientCode("C1"), "아세트아미노펜", "해열진통", "해열")
         val slowCatalog = object : DrugCatalogRepository {
@@ -562,13 +617,19 @@ class MedicineSearchViewModelTest {
                 title = "바꿀 약 정보를 확인하고 있어요",
                 subtitle = "성분과 안전 정보를 불러오는 중",
             ),
-            replaceVm.state.value.loadingDialogState,
+            replaceVm.state.value.toLoadingDialogState(),
         )
         gate.complete(Unit)
         advanceUntilIdle()
-        assertEquals(DrugSelectionState.Completed(targetDrug.itemSeq), replaceVm.state.value.selectionState)
+        assertEquals(
+            DrugSelectionState.Completed(
+                itemSeq = targetDrug.itemSeq,
+                result = DrugSelectionResult.Replaced(ItemSeq("ocr_1"), targetDrug),
+            ),
+            replaceVm.state.value.selectionState,
+        )
 
-        val failingRepo = object : zero.friends.pilllight.domain.repository.MedicationRepository by FakeMedicationRepository() {
+        val failingRepo = object : MedicationRepository by FakeMedicationRepository() {
             override suspend fun registerPrescriptionSchedule(
                 medications: List<ActiveMedication>,
                 alarmEpochMinutes: List<EpochMinute>,
@@ -585,6 +646,6 @@ class MedicineSearchViewModelTest {
         advanceUntilIdle()
         assertEquals(MedicineSearchNotice.SaveFailed, failVm.state.value.notice)
         assertEquals(DrugSelectionState.Idle, failVm.state.value.selectionState)
-        assertEquals(YakLoadingDialogState.Hidden, failVm.state.value.loadingDialogState)
+        assertEquals(YakLoadingDialogState.Hidden, failVm.state.value.toLoadingDialogState())
     }
 }

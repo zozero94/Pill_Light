@@ -402,6 +402,17 @@ class MyBagsViewModelTest {
         val clipped = (vm.state.value.sheetState as MyBagsSheetState.FolderManage).renameInput
         assertEquals(MyBagsSheetState.CreateFolder.MAX_NAME_LENGTH, clipped.length)
 
+        vm.onIntent(MyBagsIntent.UpdateManageFolderRename("폴더\n이름\r"))
+        assertEquals(
+            "폴더 이름 ",
+            (vm.state.value.sheetState as MyBagsSheetState.FolderManage).renameInput,
+        )
+        vm.onIntent(MyBagsIntent.UpdateManageFolderRename(""))
+        vm.onIntent(MyBagsIntent.SubmitRenameFolder)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.sheetState is MyBagsSheetState.FolderManage)
+        assertEquals("기존폴더", vm.state.value.folders.single().name)
+
         vm.onIntent(MyBagsIntent.UpdateManageFolderRename("영양제"))
         vm.onIntent(MyBagsIntent.SubmitRenameFolder)
         advanceUntilIdle()
