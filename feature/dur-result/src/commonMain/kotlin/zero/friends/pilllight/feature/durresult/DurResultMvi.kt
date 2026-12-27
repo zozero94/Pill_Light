@@ -584,9 +584,7 @@ class DurResultViewModel(
                     }
                     val nextContent = latest.copy(
                         durResult = updatedDur,
-                        isTooltipVisible = updatedDur.alerts.isEmpty() &&
-                            rec.showProximityTooltip &&
-                            !rec.tooltipMessage.isNullOrBlank(),
+                        isTooltipVisible = false,
                     ).withSyncedPresetAlarmPlan(nowMin, hour to minute)
                     copy(
                         phase = DurAnalysisPhase.SpinningToResult(
@@ -1189,7 +1187,9 @@ fun DurResultScreen(
                         fontSize = 14.sp,
                         lineHeight = 21.sp,
                         color = YakColors.TextSecondary,
-                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        modifier = Modifier
+                            .heightIn(max = 260.dp)
+                            .verticalScroll(rememberScrollState()),
                     )
                 },
                 confirmButton = {

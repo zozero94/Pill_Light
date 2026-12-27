@@ -561,10 +561,12 @@ data class ScannedPrescription(
             emptyList()
         } else {
             val remainingSeqs = updatedDrugs.mapTo(HashSet()) { it.itemSeq }
-            val hasExistingTargetDosage = replacedSeqPair != null && drugDosages.any { raw ->
-                val normalized = raw.normalizedOrNull()
-                normalized != null && normalized.itemSeq == replacedSeqPair.second
-            }
+            val hasExistingTargetDosage = replacedSeqPair != null &&
+                replacedSeqPair.first != replacedSeqPair.second &&
+                drugDosages.any { raw ->
+                    val normalized = raw.normalizedOrNull()
+                    normalized != null && normalized.itemSeq == replacedSeqPair.second
+                }
             val seen = HashSet<ItemSeq>()
             buildList {
                 for (raw in drugDosages) {
