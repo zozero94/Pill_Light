@@ -295,6 +295,7 @@ object YakTestTags {
     const val SEARCH_INPUT = "search_input"
     const val SEARCH_CLEAR_BTN = "search_clear_btn"
     const val SEARCH_ADDING_OVERLAY = "search_adding_overlay"
+    const val LOADING_DIALOG = "yak_loading_dialog"
     const val SEARCH_DUPLICATE_NOTICE = "search_duplicate_notice"
     const val SEARCH_RESULT_ADD_PREFIX = "search_result_add_"
     const val SEARCH_CLOSE_BTN = "search_close_btn"

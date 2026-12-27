@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.CircularProgressIndicator
 import androidx.compose.material.OutlinedTextField
 import androidx.compose.material.Text
 import androidx.compose.material.TextFieldDefaults
@@ -30,9 +29,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -62,6 +58,8 @@ import zero.friends.pilllight.core.designsystem.PillThumbnail
 import zero.friends.pilllight.core.designsystem.YakCloseIconButton
 import zero.friends.pilllight.core.designsystem.YakColors
 import zero.friends.pilllight.core.designsystem.YakInputClearButton
+import zero.friends.pilllight.core.designsystem.YakLoadingDialog
+import zero.friends.pilllight.core.designsystem.YakLoadingDialogState
 import zero.friends.pilllight.core.designsystem.YakTestTags
 import zero.friends.pilllight.core.model.ActiveMedication
 import zero.friends.pilllight.core.model.AddDrugToBagOutcome
@@ -100,19 +98,61 @@ sealed interface SearchPurpose {
     ) : SearchPurpose
 }
 
+sealed interface DrugSelectionState {
+    data object Idle : DrugSelectionState
+    data class Submitting(val itemSeq: ItemSeq) : DrugSelectionState
+    data class Completed(val itemSeq: ItemSeq) : DrugSelectionState
+}
+
+sealed interface MedicineSearchContentState {
+    data object EmptyQuery : MedicineSearchContentState
+    data object QueryTooShort : MedicineSearchContentState
+    data class Searching(val previousItems: List<DrugSummary> = emptyList()) : MedicineSearchContentState
+    data object NoResults : MedicineSearchContentState
+    data class Results(val items: List<DrugSummary>) : MedicineSearchContentState
+}
+
+sealed interface MedicineSearchNotice {
+    data object None : MedicineSearchNotice
+    data class AlreadyInBag(val drugName: String) : MedicineSearchNotice
+    data object BagNotFound : MedicineSearchNotice
+    data object SaveFailed : MedicineSearchNotice
+}
+
 data class MedicineSearchUiState(
     val sessionId: Int = 0,
     val purpose: SearchPurpose = SearchPurpose.AddMedication(),
     val query: String = "",
-    val results: List<DrugSummary> = emptyList(),
-    val isSearching: Boolean = false,
-    val addingItemSeq: ItemSeq? = null,
-    val duplicateNotice: String? = null,
+    val contentState: MedicineSearchContentState = MedicineSearchContentState.EmptyQuery,
+    val selectionState: DrugSelectionState = DrugSelectionState.Idle,
+    val notice: MedicineSearchNotice = MedicineSearchNotice.None,
 ) : UiState {
     val isReplaceMode: Boolean
         get() = purpose is SearchPurpose.ReplaceScannedDrug
-    val isAdding: Boolean
-        get() = addingItemSeq != null
+
+    val isInteractionLocked: Boolean
+        get() = selectionState !is DrugSelectionState.Idle
+
+    val loadingDialogState: YakLoadingDialogState
+        get() = when (selectionState) {
+            DrugSelectionState.Idle -> YakLoadingDialogState.Hidden
+            is DrugSelectionState.Submitting,
+            is DrugSelectionState.Completed,
+            -> when (purpose) {
+                is SearchPurpose.ReplaceScannedDrug -> YakLoadingDialogState.Visible(
+                    title = "바꿀 약 정보를 확인하고 있어요",
+                    subtitle = "성분과 안전 정보를 불러오는 중",
+                )
+                is SearchPurpose.AddToBag -> YakLoadingDialogState.Visible(
+                    title = "약봉투에 담고 있어요",
+                    subtitle = "성분과 안전 정보를 확인하는 중",
+                )
+                is SearchPurpose.AddMedication -> YakLoadingDialogState.Visible(
+                    title = "약 정보를 확인하고 있어요",
+                    subtitle = "성분과 안전 정보를 불러오는 중",
+                )
+            }
+        }
 }
 
 sealed interface MedicineSearchIntent : UiIntent {
@@ -173,45 +213,90 @@ class MedicineSearchViewModel(
             }
 
             is MedicineSearchIntent.QueryChanged -> {
-                if (currentState.addingItemSeq != null) return
+                if (currentState.selectionState !is DrugSelectionState.Idle) return
                 val query = intent.query.replace('\n', ' ').replace('\r', ' ').take(MAX_QUERY_LENGTH)
                 val trimmed = query.trim()
                 searchJob?.cancel()
-                if (trimmed.length < 2) {
+                if (trimmed.isEmpty()) {
                     searchJob = null
                     updateState {
-                        copy(query = query, results = emptyList(), isSearching = false, duplicateNotice = null)
+                        copy(
+                            query = query,
+                            contentState = MedicineSearchContentState.EmptyQuery,
+                            notice = MedicineSearchNotice.None,
+                        )
                     }
                     return
                 }
-                updateState { copy(query = query, isSearching = true, duplicateNotice = null) }
+                if (trimmed.length < 2) {
+                    searchJob = null
+                    updateState {
+                        copy(
+                            query = query,
+                            contentState = MedicineSearchContentState.QueryTooShort,
+                            notice = MedicineSearchNotice.None,
+                        )
+                    }
+                    return
+                }
+                val previousItems = when (val content = currentState.contentState) {
+                    is MedicineSearchContentState.Results -> content.items
+                    is MedicineSearchContentState.Searching -> content.previousItems
+                    MedicineSearchContentState.EmptyQuery,
+                    MedicineSearchContentState.QueryTooShort,
+                    MedicineSearchContentState.NoResults,
+                    -> emptyList()
+                }
+                updateState {
+                    copy(
+                        query = query,
+                        contentState = MedicineSearchContentState.Searching(previousItems),
+                        notice = MedicineSearchNotice.None,
+                    )
+                }
                 searchJob = viewModelScope.launch {
                     delay(SEARCH_DEBOUNCE)
                     val matched = searchDrugsUseCase(query)
-                    updateState { copy(results = matched, isSearching = false) }
+                    updateState {
+                        if (this.query != query) {
+                            this
+                        } else {
+                            copy(
+                                contentState = if (matched.isEmpty()) {
+                                    MedicineSearchContentState.NoResults
+                                } else {
+                                    MedicineSearchContentState.Results(matched)
+                                },
+                            )
+                        }
+                    }
                 }
             }
 
             is MedicineSearchIntent.AddDrug -> {
-                if (currentState.addingItemSeq != null) return
+                if (currentState.selectionState !is DrugSelectionState.Idle) return
                 val capturedSessionId = currentState.sessionId
                 val purpose = currentState.purpose
                 val originalDrug = intent.drug
-                updateState { copy(addingItemSeq = originalDrug.itemSeq, duplicateNotice = null) }
+                updateState {
+                    copy(
+                        selectionState = DrugSelectionState.Submitting(originalDrug.itemSeq),
+                        notice = MedicineSearchNotice.None,
+                    )
+                }
                 addJob = viewModelScope.launch {
-                    var shouldKeepLocked = false
                     try {
                         if (purpose is SearchPurpose.AddToBag) {
                             val groupMeds = medicationRepository.getActiveMedications()
                                 .filter { !it.isCompleted && it.effectiveCardGroupId == purpose.cardGroupId }
                             if (currentState.sessionId != capturedSessionId) return@launch
                             if (groupMeds.isEmpty()) {
-                                updateState { copy(duplicateNotice = "약봉투를 찾을 수 없어요") }
+                                updateState { copy(notice = MedicineSearchNotice.BagNotFound) }
                                 return@launch
                             }
                             if (isDuplicateDrugInBag(groupMeds.map { it.drug }, originalDrug)) {
                                 updateState {
-                                    copy(duplicateNotice = "'${originalDrug.name}'은(는) 이미 이 약봉투에 들어 있어요")
+                                    copy(notice = MedicineSearchNotice.AlreadyInBag(originalDrug.name))
                                 }
                                 return@launch
                             }
@@ -227,7 +312,9 @@ class MedicineSearchViewModel(
                         if (currentState.sessionId != capturedSessionId) return@launch
                         when (purpose) {
                             is SearchPurpose.ReplaceScannedDrug -> {
-                                shouldKeepLocked = true
+                                updateState {
+                                    copy(selectionState = DrugSelectionState.Completed(originalDrug.itemSeq))
+                                }
                                 sendEffect(
                                     MedicineSearchEffect.DrugSelectedForReplace(
                                         sessionId = capturedSessionId,
@@ -247,7 +334,9 @@ class MedicineSearchViewModel(
                                 ) {
                                     AddDrugToBagOutcome.Added -> {
                                         if (currentState.sessionId == capturedSessionId) {
-                                            shouldKeepLocked = true
+                                            updateState {
+                                                copy(selectionState = DrugSelectionState.Completed(originalDrug.itemSeq))
+                                            }
                                             sendEffect(
                                                 MedicineSearchEffect.DrugAdded(capturedSessionId, resolvedDrug.name),
                                             )
@@ -257,9 +346,7 @@ class MedicineSearchViewModel(
                                     AddDrugToBagOutcome.AlreadyExists -> {
                                         if (currentState.sessionId == capturedSessionId) {
                                             updateState {
-                                                copy(
-                                                    duplicateNotice = "'${resolvedDrug.name}'은(는) 이미 이 약봉투에 들어 있어요",
-                                                )
+                                                copy(notice = MedicineSearchNotice.AlreadyInBag(resolvedDrug.name))
                                             }
                                         }
                                     }
@@ -267,7 +354,7 @@ class MedicineSearchViewModel(
                                     AddDrugToBagOutcome.BagNotFound -> {
                                         if (currentState.sessionId == capturedSessionId) {
                                             updateState {
-                                                copy(duplicateNotice = "약봉투를 찾을 수 없어요")
+                                                copy(notice = MedicineSearchNotice.BagNotFound)
                                             }
                                         }
                                     }
@@ -326,7 +413,9 @@ class MedicineSearchViewModel(
                                     )
                                 }
                                 if (currentState.sessionId == capturedSessionId) {
-                                    shouldKeepLocked = true
+                                    updateState {
+                                        copy(selectionState = DrugSelectionState.Completed(originalDrug.itemSeq))
+                                    }
                                     sendEffect(MedicineSearchEffect.DrugAdded(capturedSessionId, resolvedDrug.name))
                                 }
                             }
@@ -335,24 +424,25 @@ class MedicineSearchViewModel(
                         throw ce
                     } catch (_: Throwable) {
                         if (currentState.sessionId == capturedSessionId) {
-                            updateState {
-                                copy(duplicateNotice = "저장 중 문제가 생겼어요. 잠시 후 다시 시도해 주세요")
-                            }
+                            updateState { copy(notice = MedicineSearchNotice.SaveFailed) }
                         }
                     } finally {
-                        if (!shouldKeepLocked && currentState.sessionId == capturedSessionId) {
-                            updateState { copy(addingItemSeq = null) }
+                        if (
+                            currentState.sessionId == capturedSessionId &&
+                            currentState.selectionState is DrugSelectionState.Submitting
+                        ) {
+                            updateState { copy(selectionState = DrugSelectionState.Idle) }
                         }
                     }
                 }
             }
 
             MedicineSearchIntent.Close -> {
-                if (addJob?.isActive == true) return
+                if (currentState.selectionState is DrugSelectionState.Submitting) return
                 val capturedSessionId = currentState.sessionId
                 addJob?.cancel()
                 addJob = null
-                updateState { copy(addingItemSeq = null) }
+                updateState { copy(selectionState = DrugSelectionState.Idle) }
                 sendEffect(MedicineSearchEffect.Dismiss(capturedSessionId))
             }
         }
@@ -374,8 +464,8 @@ fun MedicineSearchScreen(
     modifier: Modifier = Modifier,
 ) {
     val focusManager = LocalFocusManager.current
-    LaunchedEffect(state.isAdding) {
-        if (state.isAdding) {
+    LaunchedEffect(state.isInteractionLocked) {
+        if (state.isInteractionLocked) {
             focusManager.clearFocus()
         }
     }
@@ -389,7 +479,7 @@ fun MedicineSearchScreen(
                 .imePadding()
                 .padding(20.dp)
                 .then(
-                    if (state.isAdding) {
+                    if (state.isInteractionLocked) {
                         Modifier.clearAndSetSemantics { hideFromAccessibility() }
                     } else {
                         Modifier
@@ -417,7 +507,7 @@ fun MedicineSearchScreen(
                 )
                 YakCloseIconButton(
                     onClick = { onIntent(MedicineSearchIntent.Close) },
-                    enabled = !state.isAdding,
+                    enabled = !state.isInteractionLocked,
                     tint = YakColors.TextPrimary,
                     modifier = Modifier.testTag(YakTestTags.SEARCH_CLOSE_BTN),
                 )
@@ -426,7 +516,7 @@ fun MedicineSearchScreen(
             OutlinedTextField(
                 value = state.query,
                 onValueChange = { onIntent(MedicineSearchIntent.QueryChanged(it)) },
-                enabled = !state.isAdding,
+                enabled = !state.isInteractionLocked,
                 placeholder = {
                     Text(
                         text = "제품명·성분명·초성 검색 (예: 타이레놀, ㅌㅇㄹㄴ)",
@@ -439,7 +529,7 @@ fun MedicineSearchScreen(
                     {
                         YakInputClearButton(
                             onClick = { onIntent(MedicineSearchIntent.QueryChanged("")) },
-                            enabled = !state.isAdding,
+                            enabled = !state.isInteractionLocked,
                             contentDescription = "검색어 지우기",
                             modifier = Modifier.testTag(YakTestTags.SEARCH_CLEAR_BTN),
                         )
@@ -460,7 +550,13 @@ fun MedicineSearchScreen(
                     .testTag(YakTestTags.SEARCH_INPUT),
             )
 
-        state.duplicateNotice?.let { notice ->
+        val noticeText = when (val notice = state.notice) {
+            MedicineSearchNotice.None -> null
+            is MedicineSearchNotice.AlreadyInBag -> "'${notice.drugName}'은(는) 이미 이 약봉투에 들어 있어요"
+            MedicineSearchNotice.BagNotFound -> "약봉투를 찾을 수 없어요"
+            MedicineSearchNotice.SaveFailed -> "저장 중 문제가 생겼어요. 잠시 후 다시 시도해 주세요"
+        }
+        noticeText?.let { message ->
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -471,7 +567,7 @@ fun MedicineSearchScreen(
                     .padding(horizontal = 14.dp, vertical = 10.dp),
             ) {
                 Text(
-                    text = notice,
+                    text = message,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
                     color = YakColors.OnWarnYellowTint,
@@ -479,7 +575,7 @@ fun MedicineSearchScreen(
             }
         }
 
-        if (state.isSearching) {
+        if (state.contentState is MedicineSearchContentState.Searching) {
             Text(
                 text = "식약처 의약품·건강기능식품 검색 중...",
                 fontSize = 12.5.sp,
@@ -488,21 +584,29 @@ fun MedicineSearchScreen(
             )
         }
 
-        val displayResults = state.results
-        val trimmedQuery = state.query.trim()
-        val emptyMessage: Pair<String, String>? = when {
-            trimmedQuery.isEmpty() -> when (state.purpose) {
+        val displayResults = when (val content = state.contentState) {
+            is MedicineSearchContentState.Results -> content.items
+            is MedicineSearchContentState.Searching -> content.previousItems
+            MedicineSearchContentState.EmptyQuery,
+            MedicineSearchContentState.QueryTooShort,
+            MedicineSearchContentState.NoResults,
+            -> emptyList()
+        }
+        val emptyMessage: Pair<String, String>? = when (state.contentState) {
+            MedicineSearchContentState.EmptyQuery -> when (state.purpose) {
                 is SearchPurpose.ReplaceScannedDrug ->
                     "바꿀 약 이름을 입력해 보세요" to "약봉투에 적힌 제품명 2글자 이상을 입력해 주세요"
                 is SearchPurpose.AddToBag,
                 is SearchPurpose.AddMedication,
                 -> "약 이름이나 성분을 입력해 보세요" to "식약처 의약품·영양제를 2글자 이상으로 찾을 수 있어요"
             }
-            trimmedQuery.length == 1 ->
+            MedicineSearchContentState.QueryTooShort ->
                 "한 글자만 더 입력해 주세요" to "2글자 이상 입력하면 식약처 사전에서 바로 찾아요"
-            !state.isSearching && displayResults.isEmpty() ->
+            MedicineSearchContentState.NoResults ->
                 "일치하는 의약품·영양제를 찾지 못했어요." to "제품명 2글자 이상으로 다시 검색해 보세요."
-            else -> null
+            is MedicineSearchContentState.Searching,
+            is MedicineSearchContentState.Results,
+            -> null
         }
         if (emptyMessage != null) {
             Box(
@@ -540,7 +644,6 @@ fun MedicineSearchScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
             displayResults.take(20).forEach { drug ->
-                val isAddingThis = state.addingItemSeq == drug.itemSeq
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -612,7 +715,7 @@ fun MedicineSearchScreen(
                             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                             .clip(RoundedCornerShape(999.dp))
                             .clickable(
-                                enabled = state.addingItemSeq == null,
+                                enabled = !state.isInteractionLocked,
                                 role = Role.Button,
                                 onClickLabel = if (state.isReplaceMode) "${drug.name} 선택" else "${drug.name} 추가",
                             ) { onIntent(MedicineSearchIntent.AddDrug(drug)) }
@@ -628,12 +731,7 @@ fun MedicineSearchScreen(
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = when {
-                                    state.isReplaceMode && isAddingThis -> "선택 중..."
-                                    state.isReplaceMode -> "선택"
-                                    isAddingThis -> "추가 중..."
-                                    else -> "+ 추가"
-                                },
+                                text = if (state.isReplaceMode) "선택" else "+ 추가",
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = YakColors.OnSafeGreenTint,
@@ -646,49 +744,10 @@ fun MedicineSearchScreen(
         }
         }
 
-        if (state.isAdding) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.28f))
-                    .pointerInput(Unit) {
-                        awaitPointerEventScope {
-                            while (true) {
-                                awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
-                            }
-                        }
-                    }
-                    .testTag(YakTestTags.SEARCH_ADDING_OVERLAY),
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(YakColors.CardWhite)
-                        .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(18.dp))
-                        .padding(horizontal = 24.dp, vertical = 20.dp)
-                        .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    CircularProgressIndicator(
-                        color = YakColors.SafeGreen,
-                        strokeWidth = 3.dp,
-                        modifier = Modifier.size(28.dp),
-                    )
-                    Text(
-                        text = if (state.isReplaceMode) {
-                            "약 정보를 확인하는 중..."
-                        } else {
-                            "약 정보를 확인하고 추가하는 중..."
-                        },
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = YakColors.TextPrimary,
-                    )
-                }
-            }
-        }
+        YakLoadingDialog(
+            state = state.loadingDialogState,
+            testTag = YakTestTags.SEARCH_ADDING_OVERLAY,
+        )
     }
 }
 
