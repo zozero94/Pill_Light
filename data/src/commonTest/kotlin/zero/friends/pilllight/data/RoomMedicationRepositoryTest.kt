@@ -4,10 +4,13 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.runTest
 import zero.friends.pilllight.core.model.ActiveMedication
 import zero.friends.pilllight.core.model.AddDrugToBagOutcome
+import zero.friends.pilllight.core.model.AppThemeMode
 import zero.friends.pilllight.core.model.BagDetailTarget
 import zero.friends.pilllight.core.model.CardGroupId
 import zero.friends.pilllight.core.model.CustomScheduleSpec
@@ -201,6 +204,10 @@ class RoomMedicationRepositoryTest {
             }
         }
 
+        override fun observeTotalMedicationCount(): Flow<Int> = items.map { it.size }
+
+        override fun observeFolderCount(): Flow<Int> = folders.map { it.size }
+
         override fun observeStreakDays(): Flow<Int?> = meta.map { it?.streakDays }
 
         override suspend fun getStreakDays(): Int? = meta.value?.streakDays
@@ -331,6 +338,47 @@ class RoomMedicationRepositoryTest {
             }
 
         fun allSchedules(): List<DoseScheduleEntity> = schedules.value.values.toList()
+    }
+
+    @Test
+    fun themeModePersistenceFallbackAndClearAllMedicationDataPreservesTheme() = runTest {
+        val dao = FakeMedicationDao()
+        val repo = RoomMedicationRepository(dao)
+
+        assertEquals(AppThemeMode.SYSTEM, repo.getThemeMode())
+        assertEquals(AppThemeMode.SYSTEM, repo.observeThemeMode().first())
+        assertEquals(0, repo.observeStoredMedicationCount().first())
+        assertEquals(0, repo.observeStoredFolderCount().first())
+
+        // Corrupt raw value safely falls back to SYSTEM
+        dao.upsertMeta(AppMetaEntity(streakDays = 4, themeMode = "UNKNOWN_MODE"))
+        assertEquals(AppThemeMode.SYSTEM, repo.getThemeMode())
+        assertEquals(4, repo.getStreakDays())
+
+        // Theme updates preserve streak and streak updates preserve theme
+        repo.updateThemeMode(AppThemeMode.DARK)
+        assertEquals(AppThemeMode.DARK, repo.getThemeMode())
+        assertEquals(4, repo.getStreakDays())
+        assertEquals(5, repo.incrementStreakDays())
+        assertEquals(AppThemeMode.DARK, repo.getThemeMode())
+
+        val med = ActiveMedication(
+            id = MedicationId("rx-theme-1"),
+            prescriptionId = PrescriptionId("rx-theme"),
+            drug = DrugSummary(ItemSeq("1"), "타이레놀정"),
+            schedule = DosageSchedule.Scheduled(1, 2, 2, EpochMinute(10_000L)),
+        )
+        repo.registerPrescriptionSchedule(listOf(med), listOf(EpochMinute(10_000L), EpochMinute(11_440L)))
+        repo.createFolder("상비", listOf(CardGroupId("rx-theme")), EpochMinute(9_000L))
+        assertEquals(1, repo.observeStoredMedicationCount().first())
+        assertEquals(1, repo.observeStoredFolderCount().first())
+
+        repo.clearAllMedicationData()
+
+        assertEquals(0, repo.observeStoredMedicationCount().first())
+        assertEquals(0, repo.observeStoredFolderCount().first())
+        assertEquals(0, repo.getStreakDays())
+        assertEquals(AppThemeMode.DARK, repo.getThemeMode())
     }
 
     @Test

@@ -32,6 +32,8 @@ import platform.UserNotifications.UNUserNotificationCenter
 import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
 import zero.friends.pilllight.core.model.BatteryOptimizationStatus
+import zero.friends.pilllight.core.model.DEFAULT_APP_VERSION_NAME
+import zero.friends.pilllight.core.model.isSafeExternalWebUrl
 import zero.friends.pilllight.shared.bridge.CameraPreviewRegistry
 import zero.friends.pilllight.shared.bridge.IosCameraPreviewProvider
 import zero.friends.pilllight.shared.bridge.NoOpCameraPreviewProvider
@@ -96,14 +98,14 @@ fun MainViewController(): UIViewController {
         val appVersionName = remember {
             (NSBundle.mainBundle.objectForInfoDictionaryKey("CFBundleShortVersionString") as? String)
                 ?.takeIf { it.isNotBlank() }
-                ?: "1.0.0"
+                ?: DEFAULT_APP_VERSION_NAME
         }
 
         PillLightApp(
             appComponent = sharedAppComponent,
             initialCameraGranted = cameraGranted,
             initialNotificationGranted = notificationGranted,
-            initialBatteryOptimization = BatteryOptimizationStatus.NotApplicable,
+            batteryOptimizationStatus = BatteryOptimizationStatus.NotApplicable,
             appVersionName = appVersionName,
             permissionResultSeq = permissionResultSeq,
             onRequestPermissions = {
@@ -135,7 +137,13 @@ fun MainViewController(): UIViewController {
                 )
             },
             onOpenExternalUrl = { rawUrl ->
-                val url = NSURL.URLWithString(rawUrl) ?: return@PillLightApp
+                val trimmed = rawUrl.trim()
+                if (!isSafeExternalWebUrl(trimmed)) return@PillLightApp
+                val url = NSURL.URLWithString(trimmed) ?: return@PillLightApp
+                val scheme = url.scheme?.lowercase()
+                if (scheme !in setOf("https", "http") || url.host.isNullOrBlank()) {
+                    return@PillLightApp
+                }
                 UIApplication.sharedApplication.openURL(
                     url = url,
                     options = emptyMap<Any?, Any?>(),

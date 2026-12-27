@@ -31,6 +31,7 @@ import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import zero.friends.pilllight.core.model.BatteryOptimizationStatus
+import zero.friends.pilllight.core.model.isSafeExternalWebUrl
 import zero.friends.pilllight.shared.PillLightApp
 
 class MainActivity : ComponentActivity() {
@@ -91,7 +92,7 @@ class MainActivity : ComponentActivity() {
                     appComponent = (application as PillLightApplication).appComponent,
                     initialCameraGranted = cameraGrantedState,
                     initialNotificationGranted = notificationGrantedState,
-                    initialBatteryOptimization = batteryOptimizationState,
+                    batteryOptimizationStatus = batteryOptimizationState,
                     appVersionName = BuildConfig.VERSION_NAME,
                     permissionResultSeq = permissionResultSeq,
                     onRequestPermissions = {
@@ -125,9 +126,15 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     onOpenExternalUrl = { rawUrl ->
-                        val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return@PillLightApp
+                        val trimmed = rawUrl.trim()
+                        if (!isSafeExternalWebUrl(trimmed)) return@PillLightApp
+                        val uri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return@PillLightApp
+                        val scheme = uri.scheme?.lowercase()
+                        if (scheme !in setOf("https", "http") || uri.host.isNullOrBlank()) {
+                            return@PillLightApp
+                        }
                         val intent = Intent(Intent.ACTION_VIEW, uri).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            addCategory(Intent.CATEGORY_BROWSABLE)
                         }
                         runCatching { startActivity(intent) }
                     },

@@ -394,26 +394,33 @@ interface MedicationDao {
         }
     }
 
-    @Query("SELECT streakDays FROM app_meta WHERE `key` = 'singleton' LIMIT 1")
+    @Query("SELECT COUNT(*) FROM active_medication")
+    fun observeTotalMedicationCount(): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM bag_folder")
+    fun observeFolderCount(): Flow<Int>
+
+    @Query("SELECT streakDays FROM app_meta WHERE `key` = '${AppMetaEntity.SINGLETON_KEY}' LIMIT 1")
     fun observeStreakDays(): Flow<Int?>
 
-    @Query("SELECT streakDays FROM app_meta WHERE `key` = 'singleton' LIMIT 1")
+    @Query("SELECT streakDays FROM app_meta WHERE `key` = '${AppMetaEntity.SINGLETON_KEY}' LIMIT 1")
     suspend fun getStreakDays(): Int?
 
     @Query(
-        "INSERT INTO app_meta(`key`, streakDays, themeMode) VALUES ('singleton', 1, 'SYSTEM') " +
+        "INSERT INTO app_meta(`key`, streakDays, themeMode) " +
+            "VALUES ('${AppMetaEntity.SINGLETON_KEY}', 1, '${AppMetaEntity.DEFAULT_THEME_MODE}') " +
             "ON CONFLICT(`key`) DO UPDATE SET streakDays = streakDays + 1",
     )
     suspend fun incrementStreakAtomic()
 
-    @Query("SELECT themeMode FROM app_meta WHERE `key` = 'singleton' LIMIT 1")
+    @Query("SELECT themeMode FROM app_meta WHERE `key` = '${AppMetaEntity.SINGLETON_KEY}' LIMIT 1")
     fun observeThemeModeRaw(): Flow<String?>
 
-    @Query("SELECT themeMode FROM app_meta WHERE `key` = 'singleton' LIMIT 1")
+    @Query("SELECT themeMode FROM app_meta WHERE `key` = '${AppMetaEntity.SINGLETON_KEY}' LIMIT 1")
     suspend fun getThemeModeRaw(): String?
 
     @Query(
-        "INSERT INTO app_meta(`key`, streakDays, themeMode) VALUES ('singleton', 0, :themeMode) " +
+        "INSERT INTO app_meta(`key`, streakDays, themeMode) VALUES ('${AppMetaEntity.SINGLETON_KEY}', 0, :themeMode) " +
             "ON CONFLICT(`key`) DO UPDATE SET themeMode = :themeMode",
     )
     suspend fun upsertThemeModeAtomic(themeMode: String)
@@ -427,11 +434,11 @@ interface MedicationDao {
     @Query("DELETE FROM bag_folder")
     suspend fun deleteAllFolders()
 
-    @Query("UPDATE app_meta SET streakDays = 0 WHERE `key` = 'singleton'")
+    @Query("UPDATE app_meta SET streakDays = 0 WHERE `key` = '${AppMetaEntity.SINGLETON_KEY}'")
     suspend fun resetStreakDaysAtomic()
 
     @Transaction
-    suspend fun clearAllUserDataAtomic() {
+    suspend fun clearAllMedicationDataAtomic() {
         deleteAllSchedules()
         deleteAllMedications()
         deleteAllFolders()

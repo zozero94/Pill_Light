@@ -1,7 +1,9 @@
 package zero.friends.pilllight.domain.repository
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import zero.friends.pilllight.core.model.ActiveMedication
 import zero.friends.pilllight.core.model.AddDrugToBagOutcome
 import zero.friends.pilllight.core.model.AppThemeMode
@@ -134,6 +136,10 @@ interface MedicationRepository {
     fun observeThemeMode(): Flow<AppThemeMode> = flowOf(AppThemeMode.SYSTEM)
     suspend fun getThemeMode(): AppThemeMode = AppThemeMode.SYSTEM
     suspend fun updateThemeMode(mode: AppThemeMode) = Unit
+    fun observeStoredMedicationCount(): Flow<Int> =
+        observeActiveMedications().map { it.size }.distinctUntilChanged()
+    fun observeStoredFolderCount(): Flow<Int> =
+        observeFolders().map { it.size }.distinctUntilChanged()
     suspend fun clearAllMedicationData() = Unit
 }
 

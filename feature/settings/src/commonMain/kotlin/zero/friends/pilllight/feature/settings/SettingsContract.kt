@@ -1,6 +1,7 @@
 package zero.friends.pilllight.feature.settings
 
 import zero.friends.pilllight.core.model.AppThemeMode
+import zero.friends.pilllight.core.model.DEFAULT_APP_VERSION_NAME
 import zero.friends.pilllight.core.model.DeviceSettingsPermissions
 import zero.friends.pilllight.core.model.SystemSettingsDestination
 import zero.friends.pilllight.core.mvi.UiEffect
@@ -27,18 +28,26 @@ sealed interface SettingsMutationState {
     data object ResettingData : SettingsMutationState
 }
 
+sealed interface SettingsFeedback {
+    val message: String
+    data class Success(override val message: String) : SettingsFeedback
+    data class Info(override val message: String) : SettingsFeedback
+    data class Error(override val message: String) : SettingsFeedback
+}
+
 data class SettingsUiState(
     val permissions: DeviceSettingsPermissions = DeviceSettingsPermissions(),
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val storedDrugCount: Int = 0,
     val storedFolderCount: Int = 0,
-    val appVersionName: String = "1.0.0",
+    val appVersionName: String = DEFAULT_APP_VERSION_NAME,
     val privacyPolicyUrl: String = "",
     val sheetState: SettingsSheetState = SettingsSheetState.Hidden,
     val dialogState: SettingsDialogState = SettingsDialogState.Hidden,
     val mutationState: SettingsMutationState = SettingsMutationState.Idle,
-    val feedbackMessage: String? = null,
+    val feedback: SettingsFeedback? = null,
 ) : UiState {
+    val feedbackMessage: String? get() = feedback?.message
     val hasStoredRecords: Boolean get() = storedDrugCount > 0 || storedFolderCount > 0
     val isResetting: Boolean get() = mutationState is SettingsMutationState.ResettingData
     val hasVisibleOverlay: Boolean

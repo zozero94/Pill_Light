@@ -1,5 +1,7 @@
 package zero.friends.pilllight.core.model
 
+const val DEFAULT_APP_VERSION_NAME = "1.0.0"
+
 enum class AppThemeMode {
     SYSTEM,
     LIGHT,
@@ -27,4 +29,47 @@ data class DeviceSettingsPermissions(
 enum class SystemSettingsDestination {
     NOTIFICATION_SETTINGS,
     APP_DETAILS_SETTINGS,
+}
+
+fun isSafeExternalWebUrl(rawUrl: String): Boolean {
+    val trimmed = rawUrl.trim()
+    if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() || it.code < 0x20 || it.code == 0x7F }) {
+        return false
+    }
+    val lower = trimmed.lowercase()
+    val withoutScheme = when {
+        lower.startsWith("https://") -> trimmed.substring(8)
+        lower.startsWith("http://") -> trimmed.substring(7)
+        else -> return false
+    }
+    val authorityEnd = withoutScheme.indexOfAny(charArrayOf('/', '?', '#', '\\')).let {
+        if (it == -1) withoutScheme.length else it
+    }
+    if (authorityEnd <= 0) return false
+    if (authorityEnd < withoutScheme.length && withoutScheme[authorityEnd] == '\\') return false
+    val authority = withoutScheme.substring(0, authorityEnd)
+    if (authority.contains('@') || authority.contains('[') || authority.contains(']')) return false
+
+    val colonIndex = authority.indexOf(':')
+    val host: String
+    if (colonIndex >= 0) {
+        if (authority.indexOf(':', colonIndex + 1) >= 0) return false
+        host = authority.substring(0, colonIndex)
+        val portText = authority.substring(colonIndex + 1)
+        if (portText.isEmpty() || !portText.all { it in '0'..'9' }) return false
+        val port = portText.toIntOrNull() ?: return false
+        if (port !in 1..65535) return false
+    } else {
+        host = authority
+    }
+
+    if (host.isEmpty() || host.length > 253 || host.startsWith('.') || host.endsWith('.')) return false
+    val labels = host.split('.')
+    return labels.all { label ->
+        label.isNotEmpty() &&
+            label.length <= 63 &&
+            !label.startsWith('-') &&
+            !label.endsWith('-') &&
+            label.all { ch -> ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' || ch == '-' }
+    }
 }

@@ -45,6 +45,8 @@ import zero.friends.pilllight.feature.mybags.BagDetailEffect
 import zero.friends.pilllight.feature.mybags.BagDetailIntent
 import zero.friends.pilllight.feature.mybags.DragDropTarget
 import zero.friends.pilllight.feature.mybags.MyBagsIntent
+import zero.friends.pilllight.feature.settings.SettingsIntent
+import zero.friends.pilllight.core.model.AppThemeMode
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -368,6 +370,52 @@ class PillLightFullFlowRegressionTest {
 
             assertFalse(homeVm.state.value.isEmpty)
             assertEquals(2, myBagsVm.state.value.activeCards.size)
+        }
+    }
+
+    @Test
+    fun settingsResetAllDataClearsHomeMyBagsMonthlyCalendarAndPreservesTheme() = runTest(dispatcher) {
+        val clock = MutableClockProvider(epochMinutes = kstDayStart + 10.hours, hour = 10, minute = 0)
+        PillLightRegressionHarness(
+            dispatcher = dispatcher,
+            clock = clock,
+            drugs = listOf(coldDrug, painDrug),
+        ).use { harness ->
+            val scheduledSearch = harness.createMedicineSearchVm(
+                purpose = SearchPurpose.AddMedication(useDailyMorningAlarm = true),
+                sessionId = 1,
+            )
+            scheduledSearch.onIntent(MedicineSearchIntent.AddDrug(coldDrug))
+            advanceUntilIdle()
+
+            val homeVm = harness.createHomeVm()
+            val myBagsVm = harness.createMyBagsVm()
+            val calendarVm = harness.createMonthlyCalendarVm()
+            val settingsVm = harness.createSettingsVm()
+            advanceUntilIdle()
+
+            harness.medicationRepository.createFolder(
+                name = "감기약",
+                assignCardGroupIds = emptyList(),
+                now = kstDayStart + 10.hours,
+            )
+            settingsVm.onIntent(SettingsIntent.SelectThemeMode(AppThemeMode.DARK))
+            advanceUntilIdle()
+
+            assertFalse(homeVm.state.value.isEmpty)
+            assertEquals(1, settingsVm.state.value.storedDrugCount)
+            assertEquals(1, settingsVm.state.value.storedFolderCount)
+
+            settingsVm.onIntent(SettingsIntent.ClickResetAllData)
+            settingsVm.onIntent(SettingsIntent.ConfirmResetAllData)
+            advanceUntilIdle()
+
+            assertTrue(homeVm.state.value.isEmpty)
+            assertTrue(myBagsVm.state.value.activeCards.isEmpty())
+            assertTrue(myBagsVm.state.value.folders.isEmpty())
+            assertTrue(calendarVm.state.value.selectedDaySlots.isEmpty())
+            assertEquals(AppThemeMode.DARK, harness.medicationRepository.getThemeMode())
+            assertEquals(emptyList(), harness.alarmScheduler.syncedUnifiedSlots.last())
         }
     }
 }

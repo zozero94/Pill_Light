@@ -2,6 +2,7 @@ package zero.friends.pilllight.feature.settings
 
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
@@ -9,6 +10,7 @@ import kotlinx.coroutines.withContext
 import zero.friends.pilllight.core.model.AppThemeMode
 import zero.friends.pilllight.core.model.BatteryOptimizationStatus
 import zero.friends.pilllight.core.model.SystemSettingsDestination
+import zero.friends.pilllight.core.model.isSafeExternalWebUrl
 import zero.friends.pilllight.core.mvi.MviViewModel
 import zero.friends.pilllight.domain.repository.AlarmScheduler
 import zero.friends.pilllight.domain.repository.MedicationRepository
@@ -18,24 +20,41 @@ class SettingsViewModel(
     private val alarmScheduler: AlarmScheduler,
 ) : MviViewModel<SettingsUiState, SettingsIntent, SettingsEffect>(SettingsUiState()) {
 
-    private var isResettingInFlight = false
+    private var themeSaveJob: Job? = null
+    private var themeSaveSeq: Long = 0L
+    private var pendingThemeMode: AppThemeMode? = null
+    private var confirmedThemeMode: AppThemeMode = AppThemeMode.SYSTEM
 
     init {
         viewModelScope.launch {
             combine(
-                medicationRepository.observeActiveMedications(),
-                medicationRepository.observeFolders(),
-                medicationRepository.observeThemeMode(),
-            ) { meds, folders, themeMode ->
-                Triple(meds.size, folders.size, themeMode)
-            }.collect { (drugCount, folderCount, themeMode) ->
+                medicationRepository.observeStoredMedicationCount(),
+                medicationRepository.observeStoredFolderCount(),
+            ) { drugCount, folderCount ->
+                drugCount to folderCount
+            }.collect { (drugCount, folderCount) ->
                 updateState {
                     copy(
                         storedDrugCount = drugCount,
                         storedFolderCount = folderCount,
-                        themeMode = themeMode,
                     )
                 }
+            }
+        }
+        viewModelScope.launch {
+            medicationRepository.observeThemeMode().collect { dbThemeMode ->
+                if (themeSaveJob?.isActive == true) return@collect
+                confirmedThemeMode = dbThemeMode
+                val pending = pendingThemeMode
+                val resolvedThemeMode = when {
+                    pending == null -> dbThemeMode
+                    dbThemeMode == pending -> {
+                        pendingThemeMode = null
+                        dbThemeMode
+                    }
+                    else -> pending
+                }
+                updateState { copy(themeMode = resolvedThemeMode) }
             }
         }
     }
@@ -87,7 +106,9 @@ class SettingsViewModel(
             SettingsIntent.ClickResetAllData -> {
                 if (currentState.isResetting) return
                 if (!currentState.hasStoredRecords) {
-                    updateState { copy(feedbackMessage = "초기화할 복약 기록이 없어요") }
+                    updateState {
+                        copy(feedback = SettingsFeedback.Info("초기화할 복약 기록이 없어요"))
+                    }
                 } else {
                     updateState {
                         copy(
@@ -111,7 +132,7 @@ class SettingsViewModel(
 
             SettingsIntent.ClickPrivacyPolicy -> {
                 val url = currentState.privacyPolicyUrl
-                if (url.isNotBlank()) {
+                if (isSafeExternalWebUrl(url)) {
                     sendEffect(SettingsEffect.OpenExternalUrl(url))
                 } else {
                     updateState {
@@ -137,51 +158,64 @@ class SettingsViewModel(
             }
 
             SettingsIntent.DismissFeedback -> {
-                updateState { copy(feedbackMessage = null) }
+                updateState { copy(feedback = null) }
             }
         }
     }
 
     private fun updateThemeMode(mode: AppThemeMode) {
-        if (currentState.themeMode == mode) return
-        val previous = currentState.themeMode
+        if (currentState.themeMode == mode && pendingThemeMode == null) return
+        themeSaveJob?.cancel()
+        val requestSeq = ++themeSaveSeq
+        pendingThemeMode = mode
         updateState { copy(themeMode = mode) }
-        viewModelScope.launch {
+        themeSaveJob = viewModelScope.launch {
             try {
                 medicationRepository.updateThemeMode(mode)
+                if (themeSaveSeq == requestSeq) {
+                    confirmedThemeMode = mode
+                    pendingThemeMode = null
+                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Exception) {
-                updateState {
-                    copy(
-                        themeMode = previous,
-                        feedbackMessage = "화면 테마를 저장하지 못했어요. 다시 시도해 주세요.",
-                    )
+                if (themeSaveSeq == requestSeq) {
+                    pendingThemeMode = null
+                    updateState {
+                        copy(
+                            themeMode = confirmedThemeMode,
+                            feedback = SettingsFeedback.Error("화면 테마를 저장하지 못했어요. 다시 시도해 주세요."),
+                        )
+                    }
                 }
             }
         }
     }
 
     private fun resetAllMedicationData() {
-        if (isResettingInFlight || currentState.isResetting) return
-        isResettingInFlight = true
+        if (currentState.isResetting) return
         updateState {
             copy(
                 mutationState = SettingsMutationState.ResettingData,
-                feedbackMessage = null,
+                feedback = null,
             )
         }
         viewModelScope.launch {
             try {
-                medicationRepository.clearAllMedicationData()
-                withContext(NonCancellable) {
+                val alarmSyncResult = withContext(NonCancellable) {
+                    medicationRepository.clearAllMedicationData()
                     runCatching { alarmScheduler.syncUnifiedSlotAlarms(emptyList()) }
+                }
+                val resultFeedback = if (alarmSyncResult.isSuccess) {
+                    SettingsFeedback.Success("모든 복약 기록을 초기화했어요")
+                } else {
+                    SettingsFeedback.Error("복약 기록은 지웠지만 예약 알림 해제 중 문제가 생겼어요.")
                 }
                 updateState {
                     copy(
                         dialogState = SettingsDialogState.Hidden,
                         mutationState = SettingsMutationState.Idle,
-                        feedbackMessage = "모든 복약 기록을 초기화했어요",
+                        feedback = resultFeedback,
                     )
                 }
             } catch (ce: CancellationException) {
@@ -191,11 +225,9 @@ class SettingsViewModel(
                     copy(
                         dialogState = SettingsDialogState.Hidden,
                         mutationState = SettingsMutationState.Idle,
-                        feedbackMessage = "기록 초기화 중 문제가 생겼어요. 다시 시도해 주세요.",
+                        feedback = SettingsFeedback.Error("기록 초기화 중 문제가 생겼어요. 다시 시도해 주세요."),
                     )
                 }
-            } finally {
-                isResettingInFlight = false
             }
         }
     }

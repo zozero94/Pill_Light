@@ -1,7 +1,9 @@
 package zero.friends.pilllight.shared.di
 
+import kotlinx.coroutines.flow.Flow
 import me.tatarka.inject.annotations.Component
 import me.tatarka.inject.annotations.Provides
+import zero.friends.pilllight.core.model.AppThemeMode
 import zero.friends.pilllight.core.model.BagDetailTarget
 import zero.friends.pilllight.core.model.MonthlyCalendarLaunch
 import zero.friends.pilllight.core.mvi.ClockProvider
@@ -157,6 +159,8 @@ abstract class AppComponent(
         medicationRepository = medicationRepository,
         alarmScheduler = alarmScheduler,
     )
+
+    fun observeThemeMode(): Flow<AppThemeMode> = dataComponent.medicationRepository.observeThemeMode()
 
     abstract val onboardingViewModelFactory: () -> OnboardingViewModel
     abstract val homeViewModelFactory: () -> HomeViewModel

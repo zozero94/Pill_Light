@@ -19,11 +19,25 @@ appId: ${APP_ID}
     timeout: 5000
 - assertVisible: "화면 표시"
 - assertVisible: "복약 기록 관리"
-- assertVisible: "안내 및 정보"
+- extendedWaitUntil:
+    visible:
+      id: "settings_theme_option_dark"
+    timeout: 3000
 - tapOn:
     id: "settings_theme_option_dark"
 - tapOn:
     id: "settings_theme_option_system"
+- scrollUntilVisible:
+    element: "안내 및 정보"
+    direction: DOWN
+- tapOn:
+    id: "settings_disclaimer_row"
+- extendedWaitUntil:
+    visible:
+      id: "settings_sheet_confirm_btn"
+    timeout: 3000
+- tapOn:
+    id: "settings_sheet_confirm_btn"
 - tapOn:
     id: "settings_back_btn"
 - extendedWaitUntil:

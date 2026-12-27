@@ -386,6 +386,7 @@ object YakTestTags {
     const val SETTINGS_VERSION_TEXT = "settings_version_text"
     const val SETTINGS_BATTERY_SHEET_OPEN_BTN = "settings_battery_sheet_open_btn"
     const val SETTINGS_SHEET_CLOSE_BTN = "settings_sheet_close_btn"
+    const val SETTINGS_SHEET_CONFIRM_BTN = "settings_sheet_confirm_btn"
     const val SETTINGS_RESET_CONFIRM_DIALOG = "settings_reset_confirm_dialog"
     const val SETTINGS_RESET_CONFIRM_BTN = "settings_reset_confirm_btn"
     const val SETTINGS_RESET_CANCEL_BTN = "settings_reset_cancel_btn"

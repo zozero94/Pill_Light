@@ -9,6 +9,7 @@ import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -867,7 +868,7 @@ class RoomMedicationRepository(
         dao.incrementAndGetStreak()
 
     override fun observeThemeMode(): Flow<AppThemeMode> =
-        dao.observeThemeModeRaw().map(AppThemeMode::fromRaw)
+        dao.observeThemeModeRaw().map(AppThemeMode::fromRaw).distinctUntilChanged()
 
     override suspend fun getThemeMode(): AppThemeMode =
         AppThemeMode.fromRaw(dao.getThemeModeRaw())
@@ -876,8 +877,14 @@ class RoomMedicationRepository(
         dao.upsertThemeModeAtomic(mode.name)
     }
 
+    override fun observeStoredMedicationCount(): Flow<Int> =
+        dao.observeTotalMedicationCount().distinctUntilChanged()
+
+    override fun observeStoredFolderCount(): Flow<Int> =
+        dao.observeFolderCount().distinctUntilChanged()
+
     override suspend fun clearAllMedicationData() {
-        dao.clearAllUserDataAtomic()
+        dao.clearAllMedicationDataAtomic()
     }
 
     private suspend fun hydrateSlots(slotMinutes: List<Long>): List<DoseTimelineSlot> {

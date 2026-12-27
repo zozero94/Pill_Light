@@ -40,6 +40,7 @@ import zero.friends.pilllight.core.model.AppThemeMode
 import zero.friends.pilllight.core.model.BagDetailTarget
 import zero.friends.pilllight.core.model.BatteryOptimizationStatus
 import zero.friends.pilllight.core.model.CardGroupId
+import zero.friends.pilllight.core.model.DEFAULT_APP_VERSION_NAME
 import zero.friends.pilllight.core.model.DeviceSettingsPermissions
 import zero.friends.pilllight.core.model.DrugSummary
 import zero.friends.pilllight.core.model.EpochDay
@@ -228,8 +229,8 @@ fun PillLightApp(
     appComponent: AppComponent,
     initialCameraGranted: Boolean = false,
     initialNotificationGranted: Boolean = false,
-    initialBatteryOptimization: BatteryOptimizationStatus = BatteryOptimizationStatus.NotApplicable,
-    appVersionName: String = "1.0.0",
+    batteryOptimizationStatus: BatteryOptimizationStatus = BatteryOptimizationStatus.NotApplicable,
+    appVersionName: String = DEFAULT_APP_VERSION_NAME,
     privacyPolicyUrl: String = "",
     permissionResultSeq: Int = 0,
     onRequestPermissions: (() -> Unit)? = null,
@@ -253,7 +254,7 @@ fun PillLightApp(
     val currentOnDarkSystemBarsChanged by rememberUpdatedState(onDarkSystemBarsChanged)
 
     val themeMode by remember(appComponent) {
-        appComponent.dataComponent.medicationRepository.observeThemeMode()
+        appComponent.observeThemeMode()
     }.collectAsState(initial = AppThemeMode.SYSTEM)
 
     var mainSubRouteName by rememberSaveable { mutableStateOf(MainSubRoute.HOME.name) }
@@ -389,6 +390,7 @@ fun PillLightApp(
     val latestScanSessionId by rememberUpdatedState(scanSessionId)
     val latestCalendarSessionSeq by rememberUpdatedState(calendarSessionSeq)
     val latestBagDetailReturnRoute by rememberUpdatedState(safeBagDetailReturnRoute)
+    val latestSettingsReturnRoute by rememberUpdatedState(safeSettingsReturnRoute)
     val latestQuickSearchSessionId by rememberUpdatedState(
         when (val m = quickSearchModal) {
             QuickSearchModalState.Hidden -> null
@@ -1068,7 +1070,7 @@ fun PillLightApp(
                             settingsVm,
                             initialNotificationGranted,
                             initialCameraGranted,
-                            initialBatteryOptimization,
+                            batteryOptimizationStatus,
                             appVersionName,
                             privacyPolicyUrl,
                         ) {
@@ -1077,7 +1079,7 @@ fun PillLightApp(
                                     permissions = DeviceSettingsPermissions(
                                         notificationGranted = initialNotificationGranted,
                                         cameraGranted = initialCameraGranted,
-                                        batteryOptimization = initialBatteryOptimization,
+                                        batteryOptimization = batteryOptimizationStatus,
                                     ),
                                     appVersionName = appVersionName,
                                     privacyPolicyUrl = privacyPolicyUrl,
@@ -1092,7 +1094,7 @@ fun PillLightApp(
                                 settingsState.sheetState !is SettingsSheetState.Hidden ->
                                     settingsVm.onIntent(SettingsIntent.DismissSheet)
                                 !settingsState.isResetting ->
-                                    mainSubRouteName = safeSettingsReturnRoute.name
+                                    mainSubRouteName = latestSettingsReturnRoute.name
                             }
                         }
 
@@ -1101,7 +1103,7 @@ fun PillLightApp(
                                 when (eff) {
                                     SettingsEffect.NavigateBack -> {
                                         if (latestCurrentRoute == AppRootRoute.SETTINGS) {
-                                            mainSubRouteName = safeSettingsReturnRoute.name
+                                            mainSubRouteName = latestSettingsReturnRoute.name
                                         }
                                     }
                                     is SettingsEffect.OpenSystemSettings -> {
