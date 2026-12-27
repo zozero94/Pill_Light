@@ -267,18 +267,6 @@ class MyBagsViewModel(
                 }
             }
 
-            is MyBagsIntent.TakePrnDose -> {
-                launchMutation {
-                    medicationRepository.recordPrnDoseTaken(
-                        prescriptionId = intent.prescriptionId,
-                        takenAt = clockProvider.nowEpochMinutes(),
-                    )
-                    val msg = "방금 1회 복용 기록을 남겼어요 ✓"
-                    updateState { copy(feedbackBanner = msg) }
-                    sendEffect(MyBagsEffect.ShowToast(msg))
-                }
-            }
-
             MyBagsIntent.NavigateHome -> sendEffect(MyBagsEffect.NavigateToHome)
             MyBagsIntent.OpenCamera -> sendEffect(MyBagsEffect.NavigateToCamera)
             MyBagsIntent.OpenQuickAdd -> {

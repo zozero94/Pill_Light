@@ -452,7 +452,6 @@ fun MyBagsScreen(
                                 borderColor = animatedBorderColor,
                                 borderWidth = animatedBorderWidth,
                                 onCardClick = { onIntent(MyBagsIntent.OpenCardActionSheet(card.cardGroupId)) },
-                                onPrnTakeClick = { onIntent(MyBagsIntent.TakePrnDose(card.primaryPrescriptionId)) },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .zIndex(if (isDragged) 10f else 0f)
@@ -895,7 +894,6 @@ private fun MyBagCardItem(
     borderColor: Color,
     borderWidth: Dp,
     onCardClick: () -> Unit,
-    onPrnTakeClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var isDrugsExpanded by rememberSaveable(card.bagDetailTarget.storageKey) { mutableStateOf(false) }
@@ -1136,39 +1134,14 @@ private fun MyBagCardItem(
                     }
                 }
             } else {
-                // Secondary status / PRN take row
+                // Secondary status row
                 if (!card.alarmEnabled && !card.isCompleted) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = card.lastTakenLabel ?: "아직 복용 기록 없음",
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = YakColors.TextSecondary,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Box(
-                            modifier = Modifier
-                                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(YakColors.SafeGreenTint)
-                                .clickable(role = Role.Button, onClick = onPrnTakeClick)
-                                .padding(horizontal = 12.dp, vertical = 10.dp)
-                                .testTag("${YakTestTags.MY_BAGS_PRN_TAKE_PREFIX}${card.primaryPrescriptionId}"),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = "1회 먹음",
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = YakColors.OnSafeGreenTint,
-                            )
-                        }
-                    }
+                    Text(
+                        text = "알람 꺼짐",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = YakColors.TextSecondary,
+                    )
                 } else {
                     val progressLine = buildList {
                         card.doseProgressText?.takeIf { it.isNotBlank() }?.let(::add)

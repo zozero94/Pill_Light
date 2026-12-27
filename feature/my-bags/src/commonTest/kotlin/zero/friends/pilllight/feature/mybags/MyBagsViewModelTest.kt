@@ -209,7 +209,7 @@ class MyBagsViewModelTest {
     }
 
     @Test
-    fun prnTakeUpdatesLastTakenLabelWithoutCompletingCard() = runTest(dispatcher) {
+    fun alarmOffCardStaysActiveAndShowsZeroAlarmCount() = runTest(dispatcher) {
         val medRepo = FakeMedicationRepository()
         medRepo.registerPrnMedication(
             ActiveMedication(
@@ -225,14 +225,9 @@ class MyBagsViewModelTest {
         advanceUntilIdle()
 
         assertEquals("복용 중인 약 1개 · 알람 켜짐 0개", vm.state.value.summaryText)
-        assertEquals("아직 복용 기록 없음", vm.state.value.activeCards.single().lastTakenLabel)
-
-        vm.onIntent(MyBagsIntent.TakePrnDose(PrescriptionId("prn-tylenol")))
-        advanceUntilIdle()
-
         assertEquals(1, vm.state.value.activeCardCount)
+        assertFalse(vm.state.value.activeCards.single().alarmEnabled)
         assertTrue(vm.state.value.completedCards.isEmpty())
-        assertEquals("마지막 복용: 오늘 오후 2:10", vm.state.value.activeCards.single().lastTakenLabel)
     }
 
     @Test

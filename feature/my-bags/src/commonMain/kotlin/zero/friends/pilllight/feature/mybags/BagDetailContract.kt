@@ -75,7 +75,6 @@ sealed interface BagDetailIntent : UiIntent {
     data object OpenScheduleSheet : BagDetailIntent
     data class ApplySchedule(val spec: CustomScheduleSpec) : BagDetailIntent
     data object OpenAddDrugSearch : BagDetailIntent
-    data object TakePrnDose : BagDetailIntent
 
     data object UnmergeGroup : BagDetailIntent
     data object CompleteGroup : BagDetailIntent

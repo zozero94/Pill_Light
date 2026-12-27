@@ -254,13 +254,12 @@ sealed interface MyBagsIntent : UiIntent {
     data object EndDragAndCommit : MyBagsIntent
     data object CancelDrag : MyBagsIntent
 
-    // Card tap actions & PRN 1회 먹음
+    // Card tap actions
     data class OpenCardActionSheet(val cardGroupId: CardGroupId) : MyBagsIntent
     data object CloseCardActionSheet : MyBagsIntent
     data class UnmergeCardGroup(val cardGroupId: CardGroupId) : MyBagsIntent
     data class AssignCardToFolder(val cardGroupId: CardGroupId, val folderId: FolderId?) : MyBagsIntent
     data class CompleteCardGroup(val cardGroupId: CardGroupId) : MyBagsIntent
-    data class TakePrnDose(val prescriptionId: PrescriptionId) : MyBagsIntent
 
     // Navigation
     data object NavigateHome : MyBagsIntent

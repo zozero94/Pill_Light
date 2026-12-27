@@ -379,37 +379,11 @@ fun BagDetailScreen(
                                 }
                             }
                         } else {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = state.lastTakenLabel ?: "필요할 때 드시면 기록해 주세요",
-                                    fontSize = 13.sp,
-                                    color = YakColors.TextSecondary,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(YakColors.SafeGreenTint)
-                                        .clickable(enabled = !state.isMutating, role = Role.Button) {
-                                            onIntent(BagDetailIntent.TakePrnDose)
-                                        }
-                                        .testTag(YakTestTags.BAG_DETAIL_PRN_TAKE_BTN)
-                                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = "1회 먹음",
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = YakColors.OnSafeGreenTint,
-                                    )
-                                }
-                            }
+                            Text(
+                                text = "알람이 꺼져 있어요 · 스위치를 켜면 일정을 다시 이어가요",
+                                fontSize = 13.sp,
+                                color = YakColors.TextSecondary,
+                            )
                         }
                     }
                 }

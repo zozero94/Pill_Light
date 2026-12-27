@@ -132,21 +132,6 @@ class BagDetailViewModel(
                 sendEffect(BagDetailEffect.OpenAddDrugSearch(activeGroup.cardGroupId))
             }
 
-            BagDetailIntent.TakePrnDose -> {
-                val rxIds = currentState.medications
-                    .map { it.effectivePrescriptionId }
-                    .filter { it.isNotBlank() }
-                    .distinct()
-                if (rxIds.isEmpty()) return
-                launchMutation {
-                    val nowMin = clockProvider.nowEpochMinutes()
-                    for (rxId in rxIds) {
-                        medicationRepository.recordPrnDoseTaken(rxId, nowMin)
-                    }
-                    updateState { copy(feedbackBanner = "1회 복용 기록을 저장했어요") }
-                }
-            }
-
             BagDetailIntent.UnmergeGroup -> {
                 val activeGroup = target as? BagDetailTarget.ActiveGroup ?: return
                 launchMutation {
@@ -293,7 +278,7 @@ class BagDetailViewModel(
                     scheduleSpec = preservedSpec,
                 )
                 syncUpcomingAlarms(nowMin)
-                updateState { copy(feedbackBanner = "알람을 끄고 필요시 복용으로 바꿨어요") }
+                updateState { copy(feedbackBanner = "알람을 껐어요") }
             } else {
                 val fallbackDaily = currentState.dailyCount.coerceIn(1, CustomScheduleSpec.MAX_DAILY_COUNT)
                 val fallbackDays = if (currentState.totalDoses > 0) {
