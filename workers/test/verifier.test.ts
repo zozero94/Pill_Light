@@ -8,6 +8,7 @@ import {
   extractDosageNumbers,
   extractHangulJungseongSkeleton,
   extractReleaseModifier,
+  isExportOnlyDrugName,
   isLegacyBroadEfficacyGroup,
   isNonPillDosageForm,
   isSingleCharOcrTypoCandidate,
@@ -677,4 +678,65 @@ test("verifyExtractedDrugs extracts per-drug daily_count/total_days and picks re
   assert.equal(protoResult.acceptedDosageByName["toString"], undefined);
   assert.equal(Object.getPrototypeOf(protoResult.acceptedGuidanceByName), null);
   assert.equal(Object.getPrototypeOf(protoResult.acceptedDosageByName), null);
+});
+
+test("square-bracket ingredients, underscore unit suffixes, inhalers, and export-only filter work without regressions", () => {
+  // 1) 오티렌정 vs 오티렌F정 vs 수출용 오티론정
+  assert.equal(extractCoreProductStem("오티렌정[애엽이소프로판올연조엑스(20→1)]"), "오티렌");
+  assert.equal(extractCoreProductStem("오티렌F정[애엽이소프로판올연조엑스(20→1)]"), "오티렌F");
+  assert.equal(
+    isVerifiedProductNameMatch("오티렌정", "오티렌정[애엽이소프로판올연조엑스(20→1)]"),
+    true,
+  );
+  assert.equal(
+    isVerifiedProductNameMatch("오티렌정", "오티렌F정[애엽이소프로판올연조엑스(20→1)]"),
+    false,
+  );
+  // OCR 오독(오티론정)도 수출용 제외 후 오티렌정으로 정확히 복구
+  const recovered = pickBestMasterTypoMatch("오티론정", [
+    {
+      itemSeq: "201206163",
+      itemName: "오티렌정[애엽이소프로판올연조엑스(20→1)]",
+      formCat: "TABLET",
+      isEr: 0,
+      dosageKey: "",
+    },
+    {
+      itemSeq: "201504314",
+      itemName: "오티렌F정[애엽이소프로판올연조엑스(20→1)]",
+      formCat: "TABLET",
+      isEr: 0,
+      dosageKey: "",
+    },
+  ]);
+  assert.equal(recovered?.itemSeq, "201206163");
+
+  // 2) 시네츄라시럽_(15mL) 밑줄 단일 포장단위 제거 & 어간 일치
+  assert.equal(sanitizeDrugName("시네츄라시럽_(15mL)"), "시네츄라시럽");
+  assert.equal(sanitizeDrugName("렐바100엘립타_(30회)"), "렐바100엘립타");
+  // 밑줄 없는 일반 괄호 용량은 그대로 유지
+  assert.equal(sanitizeDrugName("삼아세트아미노펜정(0.3g)"), "삼아세트아미노펜정(0.3g)");
+  assert.equal(extractCoreProductStem("시네츄라시럽_(15mL)"), "시네츄라");
+  assert.equal(isVerifiedProductNameMatch("시네츄라시럽_(15mL)", "시네츄라시럽"), true);
+
+  // 3) 대괄호 복합 항생제, 유니코드 단위, 말줄임표, 법인 접두사, 흡입기
+  const augIdx = buildMasterIndexFields("아모클라건조시럽[아목시실린-클라불란산칼륨(7:1)]");
+  assert.equal(augIdx.stem, "아모클라");
+  const croIdx = buildMasterIndexFields("크로아난정625㎎[아목시실린수화물.클라불란산칼륨(4:1)]");
+  assert.equal(croIdx.stem, "크로아난");
+  assert.equal(croIdx.dosageKey, "625");
+  assert.equal(extractCoreProductStem("트루셋정20/2.5/6.2.."), "트루셋");
+  assert.equal(extractCoreProductStem("(주)창신의료용산소"), "창신의료용산소");
+  assert.equal(isNonPillDosageForm("렐바100엘립타_(30회)"), true);
+  assert.equal(isNonPillDosageForm("오티렌정[애엽이소프로판올연조엑스(20→1)]"), false);
+
+  // 4) 수출 전용 vs 국내 시판 수출명 엄격 구분
+  assert.equal(isExportOnlyDrugName("오티론정(브롬화옥틸로늄)(수출용)"), true);
+  assert.equal(isExportOnlyDrugName("뮤토스정[수출명: DAEHANMUTOSE Tab.][수출용]"), true);
+  assert.equal(isExportOnlyDrugName("원비디(동남아수출용)"), true);
+  assert.equal(isExportOnlyDrugName("니트로주사1퍼센트-수출용"), true);
+  assert.equal(isExportOnlyDrugName("하이퀸정(히드록시클로로퀸황산염)(수출\r\n용)"), true);
+  assert.equal(isExportOnlyDrugName("신신티눈고(살리실산반창고)(수출명:SINSINCORNPLASTER)"), false);
+  assert.equal(isExportOnlyDrugName("제놀골드플라스타(케토프로펜)(수출, 군납명:케넨서플라스타)"), false);
+  assert.equal(isExportOnlyDrugName("오티렌정[애엽이소프로판올연조엑스(20→1)]"), false);
 });

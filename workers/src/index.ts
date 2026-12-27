@@ -20,6 +20,7 @@ import {
   extractHangulJungseongSkeleton,
   extractReleaseModifier,
   type GeminiExtractedPrescription,
+  isExportOnlyDrugName,
   isLegacyBroadEfficacyGroup,
   isNonPillDosageForm,
   isSingleCharOcrTypoCandidate,
@@ -1033,13 +1034,16 @@ async function handleDrugSearch(
     });
   }
 
-  const items: DrugSummaryDto[] = rows.map(rowToDrugDto);
+  const items: DrugSummaryDto[] = rows
+    .filter((r) => !isExportOnlyDrugName(r.item_name))
+    .map(rowToDrugDto);
   const seenSeq = new Set(items.map((item) => item.itemSeq));
 
   if (items.length < 20) {
     try {
       const masterRows = await searchDrugMasterRows(env.PILL_LIGHT_DB, effectiveQ, compactQ);
       for (const mRow of masterRows) {
+        if (isExportOnlyDrugName(mRow.item_name)) continue;
         if (!seenSeq.has(mRow.item_seq)) {
           seenSeq.add(mRow.item_seq);
           items.push(masterRowToDrugDto(mRow));
@@ -1172,6 +1176,7 @@ async function handleDrugEnrich(
 
     if (
       cached &&
+      !isExportOnlyDrugName(cached.item_name) &&
       isCacheFresh(cached.updated_at) &&
       hasVerifiedDurIngredient(cached.ingr_code) &&
       !isLegacyBroadEfficacyGroup(cached.efficacy_group)
@@ -1476,7 +1481,7 @@ async function extractPrescriptionWithGemini(
 }> {
   const systemInstruction =
     "당신은 한국 약봉투 OCR 검증기입니다. 사진에 실제로 인쇄된 글자만 읽고 절대 추측하거나 없는 상표명을 지어내지 마세요. " +
-    "비슷하게 생긴 한글 자모(예: 정/전, 엘/앨/렐, 탄/단/란/만, ㅍ/ㅋ, ㄹ/ㅌ, ㅁ/ㅂ, ㅅ/ㅈ)는 약품명 문맥과 글자 획을 자세히 확대해 확인하고 정확히 전사하세요. " +
+    "비슷하게 생긴 한글 자모(예: 정/전, 엘/앨/렐, 탄/단/란/만, 렌/론/란, ㅍ/ㅋ, ㄹ/ㅌ, ㅁ/ㅂ, ㅅ/ㅈ)는 약품명 문맥과 글자 획을 자세히 확대해 확인하고 정확히 전사하세요. " +
     "특히 복약 주의사항 문구(예: '타이레놀 등 타 진통제와 중복 복용 금지', '아스피린 복용 환자 주의')에 예시로 적힌 약이나 성분 설명은 조제 약품이 아니므로 반드시 CAUTION_NOTE 또는 INGREDIENT_DESC로 분류하세요. " +
     "사진에 성분명(예: 아세트아미노펜)만 적혀 있을 때 임의의 유명 상표명(예: 타이레놀)으로 바꾸지 마세요.";
 
@@ -1630,9 +1635,10 @@ function findVerifiedMfdsItem(
   res: PromiseSettledResult<MfdsFetchResult>,
   rawName: string,
 ): Record<string, unknown> | undefined {
-  const candidates = allOf(res).filter((item) =>
-    isVerifiedProductNameMatch(rawName, str(item.ITEM_NAME)),
-  );
+  const candidates = allOf(res).filter((item) => {
+    const itemName = str(item.ITEM_NAME);
+    return !isExportOnlyDrugName(itemName) && isVerifiedProductNameMatch(rawName, itemName);
+  });
   if (candidates.length <= 1) return candidates[0];
 
   const targetNums = extractDosageNumbers(rawName);
@@ -1727,6 +1733,7 @@ async function resolveAndEnrichDrug(
   // Only treat cached row as a DUR-complete hit if it has a real MFDS ingredient code and clean efficacy group
   if (
     cached &&
+    !isExportOnlyDrugName(cached.item_name) &&
     isCacheFresh(cached.updated_at) &&
     hasVerifiedDurIngredient(cached.ingr_code) &&
     !isLegacyBroadEfficacyGroup(cached.efficacy_group) &&
@@ -1857,7 +1864,8 @@ async function resolveAndEnrichDrug(
   const activePermitItems = allOf(permitRes).filter((item) => {
     const cancelDate = str(item.CANCEL_DATE);
     const cancelName = str(item.CANCEL_NAME);
-    return !cancelDate && (!cancelName || cancelName === "정상");
+    const itemName = str(item.ITEM_NAME);
+    return !cancelDate && (!cancelName || cancelName === "정상") && !isExportOnlyDrugName(itemName);
   });
   const activePermitRes: PromiseSettledResult<MfdsFetchResult> = {
     status: "fulfilled",
@@ -1866,7 +1874,10 @@ async function resolveAndEnrichDrug(
 
   const pillItem = findVerifiedMfdsItem(pillRes, effectiveRawName);
   const durPrdItem = findVerifiedMfdsItem(durPrdRes, effectiveRawName);
-  const tabooItems = allOf(tabooRes).filter((item) => isVerifiedProductNameMatch(effectiveRawName, str(item.ITEM_NAME)));
+  const tabooItems = allOf(tabooRes).filter((item) => {
+    const itemName = str(item.ITEM_NAME);
+    return !isExportOnlyDrugName(itemName) && isVerifiedProductNameMatch(effectiveRawName, itemName);
+  });
   const tabooFirst = tabooItems[0];
   const efcyItem = findVerifiedMfdsItem(efcyRes, effectiveRawName);
   const permitItem = findVerifiedMfdsItem(activePermitRes, effectiveRawName);
@@ -2019,12 +2030,12 @@ async function tryRecoverSingleCharOcrTypo(
   if (scannedStem.length < 3) return null;
   const prefix2 = scannedStem.slice(0, 2);
   const prefix3 = scannedStem.length >= 4 ? scannedStem.slice(0, 3) : "";
-  const parenIngrMatch = /\(([^()]{3,})\)/.exec(rawName);
+  const parenIngrMatch = /[(\[]([^()[\]]{3,})[)\]]/.exec(rawName);
   const parenIngr = parenIngrMatch ? parenIngrMatch[1].trim() : "";
 
   const candidatesByStem = new Map<string, string>();
   const registerCandidate = (candName: string): void => {
-    if (!candName || !isSingleCharOcrTypoCandidate(rawName, candName)) return;
+    if (!candName || isExportOnlyDrugName(candName) || !isSingleCharOcrTypoCandidate(rawName, candName)) return;
     const stem = extractCoreProductStem(candName);
     if (!candidatesByStem.has(stem)) {
       candidatesByStem.set(stem, candName);
@@ -2115,7 +2126,7 @@ async function searchMfdsPillsByName(
   for (const item of items) {
     const itemSeq = str(item.ITEM_SEQ);
     const itemName = str(item.ITEM_NAME);
-    if (!itemSeq || !itemName) continue;
+    if (!itemSeq || !itemName || isExportOnlyDrugName(itemName)) continue;
     const formName = str(item.FORM_CODE_NAME);
     const isExtendedRelease = extractReleaseModifier(itemName, formName) === "ER";
     const className = normalizeDrugClassLabel(str(item.CLASS_NAME));
@@ -2150,7 +2161,7 @@ async function searchMfdsEasyDrugsByName(
   for (const item of items) {
     const itemSeq = str(item.itemSeq) || str(item.ITEM_SEQ);
     const itemName = str(item.itemName) || str(item.ITEM_NAME);
-    if (!itemSeq || !itemName) continue;
+    if (!itemSeq || !itemName || isExportOnlyDrugName(itemName)) continue;
     const isExtendedRelease = extractReleaseModifier(itemName) === "ER";
     const rawEfficacy = str(item.efcyQesitm) || str(item.EFCY_QESITM);
     out.push({
@@ -2184,7 +2195,7 @@ async function searchMfdsDurDrugsByName(
   for (const item of items) {
     const itemSeq = str(item.ITEM_SEQ);
     const itemName = str(item.ITEM_NAME);
-    if (!itemSeq || !itemName) continue;
+    if (!itemSeq || !itemName || isExportOnlyDrugName(itemName)) continue;
     const formName = str(item.FORM_CODE_NAME);
     const isExtendedRelease = extractReleaseModifier(itemName, formName) === "ER";
     const primaryIngr = parsePrimaryMaterialName(str(item.MATERIAL_NAME));
@@ -2223,7 +2234,7 @@ async function searchMfdsProductPermitByName(
     if (cancelDate || (cancelName && cancelName !== "정상")) continue;
     const itemSeq = str(item.ITEM_SEQ);
     const itemName = str(item.ITEM_NAME);
-    if (!itemSeq || !itemName) continue;
+    if (!itemSeq || !itemName || isExportOnlyDrugName(itemName)) continue;
     const isExtendedRelease = extractReleaseModifier(itemName) === "ER";
     const rawIngr = str(item.ITEM_INGR_NAME)
       .split("/")
@@ -2725,6 +2736,7 @@ async function resolveCanonicalFromDrugMaster(
   const exactBySeq = new Map<string, DrugMasterRow>();
   for (const batch of exactBatches) {
     for (const row of batch.results ?? []) {
+      if (isExportOnlyDrugName(row.item_name)) continue;
       if (!exactBySeq.has(row.item_seq)) exactBySeq.set(row.item_seq, row);
     }
   }
@@ -2824,6 +2836,7 @@ async function resolveCanonicalFromDrugMaster(
   const bySeq = new Map<string, DrugMasterRow>();
   for (const res of batchResults) {
     for (const row of res.results ?? []) {
+      if (isExportOnlyDrugName(row.item_name)) continue;
       if (!bySeq.has(row.item_seq)) bySeq.set(row.item_seq, row);
     }
   }
@@ -3091,7 +3104,7 @@ async function syncDrugMasterRollingChunk(env: WorkerEnv): Promise<void> {
     if (!itemSeq || !itemName) continue;
     const cancelDate = str(item.CANCEL_DATE);
     const cancelName = str(item.CANCEL_NAME);
-    const isCancelled = Boolean(cancelDate || (cancelName && cancelName !== "정상"));
+    const isCancelled = Boolean(cancelDate || (cancelName && cancelName !== "정상") || isExportOnlyDrugName(itemName));
     const prev = existingForPermit.get(itemSeq);
 
     if (isCancelled) {

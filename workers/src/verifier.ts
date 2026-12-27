@@ -47,7 +47,7 @@ const FORM_SUFFIX_REGEX =
 const SALT_HYDRATE_SUFFIX_REGEX =
   /^(나트륨|칼륨|칼슘|마그네슘|일수화물|이수화물|삼수화물|반수화물|수화물|무수물|염산염|말레산염|베실산염|메실산염|타르타르산염|인산염|황산염|시트르산염|푸마르산염|브롬화수소산염|아세테이트|숙시네이트)+$/;
 const NON_PILL_NAME_REGEX =
-  /(건조시럽|시럽|현탁액|과립|세립|연고|크림|점안액|점안제|점이액|점비액|비강분무액|비강분무제|분무액|흡입액|가글액|엘릭서|카타플라스마|플라스타|프라스타|패취|패치|주사액?|로션|외용액|산제|좌제|좌약|가글|액|산|겔)$/;
+  /(건조시럽|시럽|현탁액|과립|세립|연고|크림|점안액|점안제|점이액|점비액|비강분무액|비강분무제|분무액|흡입액|가글액|엘릭서|카타플라스마|플라스타|프라스타|패취|패치|주사액?|로션|외용액|산제|좌제|좌약|가글|액|산|겔|엘립타|터부할러|디스커스|레스피맷|브리즈할러|에보할러|흡입제|흡입기)$/;
 const NON_PILL_FORM_REGEX =
   /(시럽|현탁|과립|세립|연고|크림|점안|점이|점비|분무|흡입|가글|엘릭서|패취|패치|플라스타|프라스타|카타플라스마|주사|로션|외용|내복액|액제|산제|좌제|좌약|겔)/;
 
@@ -334,6 +334,24 @@ export function compactHangulAlnum(text: string): string {
   return text.replace(/[^가-힣a-zA-Z0-9]/g, "").toUpperCase();
 }
 
+function normalizeCompatibilityUnits(text: string): string {
+  return text
+    .replace(/㎎/g, "mg")
+    .replace(/㎖/g, "ml")
+    .replace(/㎍/g, "mcg")
+    .replace(/㎏/g, "kg")
+    .replace(/ｇ/g, "g");
+}
+
+function extractProductPrefixBeforeBracket(name: string): string {
+  const withoutCorp = normalizeCompatibilityUnits(name).replace(/^\s*\((?:주|유|합)\)\s*/, "");
+  return withoutCorp.split(/[(\[]/)[0] ?? withoutCorp;
+}
+
+export function isExportOnlyDrugName(name: string): boolean {
+  return /수출\s*전?용/.test(name);
+}
+
 function removeDosageTokens(beforeParen: string): string {
   return beforeParen
     .replace(DOSAGE_UNIT_REGEX, "")
@@ -342,15 +360,15 @@ function removeDosageTokens(beforeParen: string): string {
 }
 
 export function extractCoreProductStem(name: string): string {
-  const beforeParen = name.split("(")[0] ?? name;
-  const withoutDosage = removeDosageTokens(beforeParen);
+  const beforeParen = extractProductPrefixBeforeBracket(name);
+  const withoutDosage = removeDosageTokens(beforeParen).replace(/[^가-힣a-zA-Z0-9]+$/g, "");
   const withoutForm = withoutDosage.replace(FORM_SUFFIX_REGEX, "");
   const candidate = withoutForm.trim().length >= 2 ? withoutForm : withoutDosage;
   return compactHangulAlnum(candidate);
 }
 
 export function extractDosageFormCategory(name: string, formName: string = ""): DosageFormCategory {
-  const beforeParen = name.split(/[(\[]/)[0] ?? name;
+  const beforeParen = extractProductPrefixBeforeBracket(name);
   const withoutDosage = removeDosageTokens(beforeParen);
   const compact = compactHangulAlnum(withoutDosage);
   const match = FORM_SUFFIX_REGEX.exec(compact);
@@ -374,7 +392,7 @@ export function extractDosageFormCategory(name: string, formName: string = ""): 
 }
 
 export function extractReleaseModifier(name: string, formName: string = ""): "ER" | "IR" {
-  const beforeParen = name.split(/[(\[]/)[0] ?? name;
+  const beforeParen = extractProductPrefixBeforeBracket(name);
   return /이알|서방|지속정|지속성|지속캡슐|지속방출|엑스엘|\b(ER|XR|SR|CR)\b/i.test(beforeParen) || /서방|지속/.test(formName) ? "ER" : "IR";
 }
 
@@ -547,7 +565,7 @@ function isExactDosageMatch(scannedNums: string[], candNums: string[]): boolean 
 }
 
 function extractPrimaryDosageUnit(name: string): string | null {
-  const beforeParen = name.split(/[(\[]/)[0] ?? name;
+  const beforeParen = extractProductPrefixBeforeBracket(name);
   const match = /\d+(?:\.\d+)?\s*(mcg|mg|ml|밀리리터|밀리그램|밀리그람|밀리그|밀리리|밀리|g|그램|그람|iu|%)/i.exec(beforeParen);
   if (!match) return null;
   const unit = (match[1] ?? "").toLowerCase();
@@ -826,6 +844,7 @@ export function sanitizeDrugName(raw: string): string {
   return raw
     .replace(/\s+/g, " ")
     .replace(/_?\(\s*\d+(\.\d+)?\s*(mg|mcg|g|ml|iu|밀리그램|밀리그람|그램)\s*\/\s*\d*\s*(정|캡슐|포|ml|mL)\s*\)/gi, "")
+    .replace(/_\(\s*\d+(?:\.\d+)?\s*(?:mg|mcg|g|ml|iu|%|밀리리터|밀리그램|밀리그람|그램|정|캡슐|포|회|번|병|튜브|개)\s*\)/gi, "")
     .replace(/\s*(1정|2정|1캡슐|1포|1일\s*\d+회).*$/g, "")
     .replace(/_?\([^)]*$/g, "")
     .replace(/[_/(\[\s-]+$/g, "")
@@ -833,7 +852,7 @@ export function sanitizeDrugName(raw: string): string {
 }
 
 export function stripDosageSuffix(name: string): string {
-  const beforeParen = name.split(/[(\[]/)[0] ?? name;
+  const beforeParen = extractProductPrefixBeforeBracket(name);
   const cleaned = removeDosageTokens(beforeParen)
     .replace(/[^가-힣a-zA-Z0-9\s]+/g, " ")
     .replace(/\s+/g, " ")
@@ -844,7 +863,7 @@ export function stripDosageSuffix(name: string): string {
 }
 
 export function extractDosageNumbers(name: string): string[] {
-  const beforeParen = name.split(/[(\[]/)[0] ?? name;
+  const beforeParen = extractProductPrefixBeforeBracket(name);
   const matches = beforeParen.match(/\d+(?:\.\d+)?/g);
   return matches ?? [];
 }
