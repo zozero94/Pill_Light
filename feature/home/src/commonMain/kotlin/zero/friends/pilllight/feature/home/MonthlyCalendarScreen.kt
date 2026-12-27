@@ -58,13 +58,14 @@ import zero.friends.pilllight.core.model.epochDayToCivilDate
 
 /**
  * Independent Monthly Medication Calendar screen matching Stitch `2d25425b232a40d79ac5f74b1511a67b`.
- * Read-only history + Bag Detail navigation. Strictly NO bottom navigation bar and NO banner ads.
+ * Read-only history + Bag Detail navigation with an inline bottom native ad slot and no bottom nav bar.
  */
 @Composable
 fun MonthlyCalendarScreen(
     state: MonthlyCalendarUiState,
     onIntent: (MonthlyCalendarIntent) -> Unit,
     modifier: Modifier = Modifier,
+    bannerSlot: (@Composable (Modifier) -> Unit)? = null,
 ) {
     val selectedDay = state.selectedEpochDay
     Column(
@@ -245,6 +246,14 @@ fun MonthlyCalendarScreen(
                         )
                     }
                 }
+            }
+
+            if (bannerSlot != null) {
+                bannerSlot(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                )
             }
 
             Spacer(Modifier.height(16.dp))

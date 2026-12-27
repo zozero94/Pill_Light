@@ -85,6 +85,7 @@ import zero.friends.pilllight.feature.onboarding.OnboardingScreen
 import zero.friends.pilllight.feature.onboarding.OnboardingViewModel
 import zero.friends.pilllight.shared.bridge.AnalyticsRegistry
 import zero.friends.pilllight.shared.bridge.BannerAdSlotRegistry
+import zero.friends.pilllight.shared.bridge.NativeAdPlacement
 import zero.friends.pilllight.shared.bridge.CameraPreviewRegistry
 import zero.friends.pilllight.shared.di.AppComponent
 
@@ -505,7 +506,7 @@ fun PillLightApp(
                         state = homeState,
                         onIntent = homeVm::onIntent,
                         bannerSlot = { adModifier ->
-                            BannerAdSlotRegistry.current().HomeBannerSlot(adModifier)
+                            BannerAdSlotRegistry.current().NativeBannerSlot(NativeAdPlacement.HOME, adModifier)
                         },
                     )
                 }
@@ -561,6 +562,10 @@ fun PillLightApp(
                         MonthlyCalendarScreen(
                             state = calendarState,
                             onIntent = calendarVm::onIntent,
+                            bannerSlot = { adModifier ->
+                                BannerAdSlotRegistry.current()
+                                    .NativeBannerSlot(NativeAdPlacement.MONTHLY_CALENDAR, adModifier)
+                            },
                         )
                     }
                 }
@@ -618,6 +623,10 @@ fun PillLightApp(
                     MyBagsScreen(
                         state = myBagsState,
                         onIntent = myBagsVm::onIntent,
+                        bannerSlot = { adModifier ->
+                            BannerAdSlotRegistry.current()
+                                .NativeBannerSlot(NativeAdPlacement.MY_BAGS, adModifier)
+                        },
                     )
                 }
 

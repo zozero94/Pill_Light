@@ -128,6 +128,7 @@ fun MyBagsScreen(
     state: MyBagsUiState,
     onIntent: (MyBagsIntent) -> Unit,
     modifier: Modifier = Modifier,
+    bannerSlot: (@Composable (Modifier) -> Unit)? = null,
 ) {
     val scrollState = rememberScrollState()
     val density = LocalDensity.current
@@ -535,12 +536,20 @@ fun MyBagsScreen(
                     }
                 }
 
+                if (bannerSlot != null) {
+                    bannerSlot(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp),
+                    )
+                }
+
                 Spacer(Modifier.height(16.dp))
                 }
                 }
             }
 
-            // Shared 3-tab BottomNavBar (no ad banner on MyBags per AGENTS.md)
+            // Shared 3-tab BottomNavBar
             YakBottomNavBar(
                 selectedTab = YakMainTab.MY_BAGS,
                 onSelectTab = { tab ->

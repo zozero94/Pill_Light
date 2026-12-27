@@ -24,22 +24,33 @@ import com.google.android.libraries.ads.mobile.sdk.nativead.NativeAdRequest
 import timber.log.Timber
 import zero.friends.pilllight.BuildConfig
 import zero.friends.pilllight.shared.bridge.BannerAdSlotProvider
+import zero.friends.pilllight.shared.bridge.NativeAdPlacement
 
 class AndroidBannerAdSlotProvider : BannerAdSlotProvider {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     @Composable
     override fun HomeBannerSlot(modifier: Modifier) {
+        NativeBannerSlot(placement = NativeAdPlacement.HOME, modifier = modifier)
+    }
+
+    @Composable
+    override fun NativeBannerSlot(placement: NativeAdPlacement, modifier: Modifier) {
         val context = LocalContext.current
         val isSdkInitialized by MobileAdsSdkInitializer.isInitialized.collectAsState()
-        val adUnitId = BuildConfig.HOME_NATIVE_AD_UNIT_ID
+        val adUnitId = when (placement) {
+            NativeAdPlacement.HOME,
+            NativeAdPlacement.MY_BAGS,
+            NativeAdPlacement.MONTHLY_CALENDAR,
+            -> BuildConfig.HOME_NATIVE_AD_UNIT_ID
+        }
         val isConfigured = adUnitId.isNotBlank() && !adUnitId.startsWith("REPLACE_")
 
-        var nativeAd by remember { mutableStateOf<NativeAd?>(null) }
-        var isLoading by remember { mutableStateOf(false) }
-        var isDisposed by remember { mutableStateOf(false) }
+        var nativeAd by remember(placement) { mutableStateOf<NativeAd?>(null) }
+        var isLoading by remember(placement) { mutableStateOf(false) }
+        var isDisposed by remember(placement) { mutableStateOf(false) }
 
-        DisposableEffect(Unit) {
+        DisposableEffect(placement) {
             onDispose {
                 isDisposed = true
                 nativeAd?.destroy()
@@ -47,7 +58,7 @@ class AndroidBannerAdSlotProvider : BannerAdSlotProvider {
             }
         }
 
-        LaunchedEffect(isSdkInitialized, isConfigured) {
+        LaunchedEffect(placement, isSdkInitialized, isConfigured) {
             if (!isConfigured) return@LaunchedEffect
             if (!isSdkInitialized) {
                 MobileAdsSdkInitializer.ensureInitialized(context)
@@ -82,7 +93,7 @@ class AndroidBannerAdSlotProvider : BannerAdSlotProvider {
                                 isLoading = false
                                 nativeAd?.destroy()
                                 nativeAd = ad
-                                Timber.d("Home native ad loaded")
+                                Timber.d("Native ad loaded: placement=%s", placement.name)
                             }
                         }
 
@@ -90,7 +101,8 @@ class AndroidBannerAdSlotProvider : BannerAdSlotProvider {
                             mainHandler.post {
                                 isLoading = false
                                 Timber.w(
-                                    "Home native ad failed: code=%s message=%s",
+                                    "Native ad failed: placement=%s code=%s message=%s",
+                                    placement.name,
                                     adError.code,
                                     adError.message,
                                 )
@@ -100,7 +112,7 @@ class AndroidBannerAdSlotProvider : BannerAdSlotProvider {
                 )
             }.onFailure { error ->
                 isLoading = false
-                Timber.e(error, "NativeAdLoader.load threw")
+                Timber.e(error, "NativeAdLoader.load threw: placement=%s", placement.name)
             }
         }
 
