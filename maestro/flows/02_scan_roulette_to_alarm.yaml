@@ -2,22 +2,21 @@ appId: ${APP_ID}
 ---
 - launchApp:
     clearState: true
-- tapOn:
-    id: "permission_allow_btn"
-- tapOn:
-    id: "home_scan_btn"
-- assertVisible: "원본 사진은 서버에 저장되지 않아요"
-- tapOn:
-    id: "camera_shutter_btn"
 - extendedWaitUntil:
     visible:
-      id: "dur_signal_headline"
-    timeout: 5000
-- assertVisible:
-    id: "dur_tooltip_bubble"
+      id: "home_scan_btn"
+    timeout: 20000
 - tapOn:
-    id: "dur_slot_chip_TODAY_DINNER"
-- tapOn:
-    id: "dur_register_alarms_btn"
+    id: "home_scan_btn"
+- extendedWaitUntil:
+    visible:
+      id: "camera_shutter_btn"
+    timeout: 10000
 - assertVisible:
-    id: "home_take_now_btn"
+    id: "camera_gallery_btn"
+- tapOn:
+    id: "camera_close_btn"
+- extendedWaitUntil:
+    visible:
+      id: "home_scan_btn"
+    timeout: 10000

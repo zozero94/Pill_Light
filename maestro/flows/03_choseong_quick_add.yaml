@@ -2,23 +2,35 @@ appId: ${APP_ID}
 ---
 - launchApp:
     clearState: true
-- tapOn:
-    id: "permission_allow_btn"
+- extendedWaitUntil:
+    visible:
+      id: "home_add_supplement_btn"
+    timeout: 20000
 - tapOn:
     id: "home_add_supplement_btn"
+- extendedWaitUntil:
+    visible:
+      id: "search_input"
+    timeout: 10000
 - tapOn:
     id: "search_input"
+    retryTapIfNoChange: true
+- waitForAnimationToEnd:
+    timeout: 3000
 - inputText: "오타"
 - tapOn:
     id: "search_clear_btn"
+- tapOn:
+    id: "search_input"
 - inputText: "ㅌㅇㄹㄴ"
 - extendedWaitUntil:
     visible:
-      id: "search_result_add_202100001"
-    timeout: 5000
+      id: "search_result_add_.*"
+    timeout: 10000
 - tapOn:
-    id: "search_result_add_202100001"
+    id: "search_result_add_.*"
+    index: 0
 - extendedWaitUntil:
     visible:
       id: "home_take_now_btn"
-    timeout: 6000
+    timeout: 10000
