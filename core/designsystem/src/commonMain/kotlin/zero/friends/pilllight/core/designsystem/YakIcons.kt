@@ -198,3 +198,56 @@ fun YakCloseIconButton(
         )
     }
 }
+
+@Composable
+fun YakEditPencilIcon(
+    tint: Color,
+    modifier: Modifier = Modifier,
+) {
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val stroke = Stroke(width = 1.65.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            val w = size.width
+            val h = size.height
+            val body = Path().apply {
+                moveTo(w * 0.13f, h * 0.87f)
+                lineTo(w * 0.19f, h * 0.65f)
+                lineTo(w * 0.68f, h * 0.16f)
+                quadraticTo(w * 0.77f, h * 0.08f, w * 0.85f, h * 0.15f)
+                quadraticTo(w * 0.92f, h * 0.23f, w * 0.84f, h * 0.32f)
+                lineTo(w * 0.35f, h * 0.81f)
+                close()
+            }
+            val capLine = Path().apply {
+                moveTo(w * 0.60f, h * 0.24f)
+                lineTo(w * 0.76f, h * 0.40f)
+            }
+            onDrawBehind {
+                drawPath(path = body, color = tint, style = stroke)
+                drawPath(path = capLine, color = tint, style = stroke)
+            }
+        },
+    )
+}
+
+@Composable
+fun YakChevronDownIcon(
+    tint: Color,
+    modifier: Modifier = Modifier,
+) {
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val stroke = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            val w = size.width
+            val h = size.height
+            val chevron = Path().apply {
+                moveTo(w * 0.22f, h * 0.36f)
+                lineTo(w * 0.50f, h * 0.66f)
+                lineTo(w * 0.78f, h * 0.36f)
+            }
+            onDrawBehind {
+                drawPath(path = chevron, color = tint, style = stroke)
+            }
+        },
+    )
+}

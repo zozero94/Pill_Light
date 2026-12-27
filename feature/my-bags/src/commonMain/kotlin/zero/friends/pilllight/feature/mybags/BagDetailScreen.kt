@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -57,9 +58,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import zero.friends.pilllight.core.designsystem.PillThumbnail
+import zero.friends.pilllight.core.designsystem.YakChevronDownIcon
 import zero.friends.pilllight.core.designsystem.YakCloseIconButton
 import zero.friends.pilllight.core.designsystem.YakColors
 import zero.friends.pilllight.core.designsystem.YakCustomScheduleScreen
+import zero.friends.pilllight.core.designsystem.YakEditPencilIcon
 import zero.friends.pilllight.core.designsystem.YakTestTags
 import zero.friends.pilllight.core.model.BagFolder
 import zero.friends.pilllight.core.model.CustomScheduleSpec
@@ -142,12 +145,19 @@ fun BagDetailScreen(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    Text(
-                        text = "✎",
-                        fontSize = 14.sp,
-                        color = YakColors.TextMuted,
-                        modifier = Modifier.clearAndSetSemantics {},
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .background(YakColors.SoftSurfaceChip)
+                            .clearAndSetSemantics {},
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        YakEditPencilIcon(
+                            tint = YakColors.TextSecondary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
                 }
 
                 if (!state.isCompleted && state.folders.isNotEmpty()) {
@@ -155,21 +165,37 @@ fun BagDetailScreen(
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(999.dp))
-                            .background(YakColors.SoftSurfaceChip)
                             .clickable(enabled = !state.isMutating, role = Role.Button) {
                                 onIntent(BagDetailIntent.OpenFolderSheet)
                             }
-                            .testTag(YakTestTags.BAG_DETAIL_FOLDER_BTN)
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                            .testTag(YakTestTags.BAG_DETAIL_FOLDER_BTN),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            text = "${state.currentFolderName ?: "전체"} ▾",
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = YakColors.TextSecondary,
-                            maxLines = 1,
-                        )
+                        Row(
+                            modifier = Modifier
+                                .height(34.dp)
+                                .widthIn(min = 78.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(YakColors.SoftSurfaceChip)
+                                .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(999.dp))
+                                .padding(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = state.currentFolderName ?: "전체",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = YakColors.TextSecondary,
+                                maxLines = 1,
+                            )
+                            YakChevronDownIcon(
+                                tint = YakColors.TextSecondary,
+                                modifier = Modifier
+                                    .size(12.dp)
+                                    .clearAndSetSemantics {},
+                            )
+                        }
                     }
                 }
             }
