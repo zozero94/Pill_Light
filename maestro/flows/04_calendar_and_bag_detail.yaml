@@ -22,10 +22,14 @@ appId: ${APP_ID}
     id: "home_open_monthly_calendar_btn"
 - assertVisible:
     id: "calendar_month_label"
+- copyTextFrom:
+    id: "calendar_month_label"
 - tapOn:
     id: "calendar_prev_month_btn"
+- assertNotVisible: "${maestro.copiedText}"
 - tapOn:
     id: "calendar_today_btn"
+- assertVisible: "${maestro.copiedText}"
 - tapOn:
     id: "calendar_back_btn"
 - tapOn:

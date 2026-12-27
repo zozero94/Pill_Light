@@ -71,7 +71,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
 import kotlinx.coroutines.launch
 import zero.friends.pilllight.core.model.CustomScheduleSpec
@@ -87,11 +86,10 @@ import zero.friends.pilllight.core.model.evaluateWindowPreview
 import zero.friends.pilllight.core.model.formatKoreanClockMinute
 import zero.friends.pilllight.core.model.formatMonthDayShortKorean
 
-private val MINUTES_IN_DAY: Int = 1.days.inWholeMinutes.toInt()
-private val MINUTES_IN_HOUR: Int = 1.hours.inWholeMinutes.toInt()
 private val DEFAULT_ADDITIONAL_SLOT_GAP_MINUTES: Int = 3.hours.inWholeMinutes.toInt()
-private val LATEST_PICKER_MINUTE_OF_DAY: Int = clockTime(23, 55).inWholeMinutes.toInt()
+private val LATEST_PICKER_MINUTE_OF_DAY: Int = clockTime(23, 59).inWholeMinutes.toInt()
 private val PICKER_STEP_MINUTES: Int = clockTime(0, 5).inWholeMinutes.toInt()
+private val DEFAULT_FALLBACK_SLOT_MINUTE_OF_DAY: Int = clockTime(8, 0).inWholeMinutes.toInt()
 
 private val IntListSaver = listSaver<List<Int>, Int>(
     save = { it.toList() },
@@ -132,7 +130,7 @@ private fun pickNextNonCollidingSlotMinute(
     val base = if (preferredCandidate > prev && preferredCandidate !in used) {
         preferredCandidate
     } else {
-        (prev + DEFAULT_ADDITIONAL_SLOT_GAP_MINUTES).coerceAtMost(LATEST_PICKER_MINUTE_OF_DAY)
+        (prev + DEFAULT_ADDITIONAL_SLOT_GAP_MINUTES).coerceIn(prev, LATEST_PICKER_MINUTE_OF_DAY)
     }
     if (base !in used) return base
     var forward = base
@@ -852,7 +850,7 @@ fun YakCustomScheduleScreen(
         }
         YakWheelTimePickerDialog(
             title = "$slotLabel 알림 시간",
-            initialMinuteOfDay = timesList.getOrElse(slotIdx) { 480 },
+            initialMinuteOfDay = timesList.getOrElse(slotIdx) { DEFAULT_FALLBACK_SLOT_MINUTE_OF_DAY },
             forbiddenMinutesOfDay = otherUsedMinutes,
             onConfirm = { pickedMinute ->
                 val updated = timesList.toMutableList()
@@ -1017,12 +1015,6 @@ private fun MonthlyCalendarDialog(
     val pagerState = rememberPagerState(initialPage = initialPage) { pageCount }
     val coroutineScope = rememberCoroutineScope()
 
-    val displayedMonthIndex = minMonthIndex + pagerState.currentPage
-    val displayYear = displayedMonthIndex / 12
-    val displayMonth = (displayedMonthIndex % 12) + 1
-    val canPrev = pagerState.currentPage > 0
-    val canNext = pagerState.currentPage < pageCount - 1
-
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -1039,83 +1031,22 @@ private fun MonthlyCalendarDialog(
                 .testTag(YakTestTags.CUSTOM_SCHEDULE_CALENDAR_DIALOG),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .clickable(enabled = canPrev, role = Role.Button) {
-                            coroutineScope.launch {
-                                pagerState.animateScrollToPage((pagerState.currentPage - 1).coerceAtLeast(0))
-                            }
-                        }
-                        .semantics { contentDescription = "이전 달" }
-                        .testTag(YakTestTags.CUSTOM_SCHEDULE_CALENDAR_PREV_BTN),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(YakColors.CanvasBg),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "‹",
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (canPrev) YakColors.TextPrimary else YakColors.TextMuted.copy(alpha = 0.4f),
-                        )
+            MonthlyCalendarDialogHeader(
+                minMonthIndex = minMonthIndex,
+                pageCount = pageCount,
+                pagerState = pagerState,
+                todayEpochDay = todayEpochDay,
+                onPrevClick = {
+                    coroutineScope.launch {
+                        pagerState.animateScrollToPage((pagerState.currentPage - 1).coerceAtLeast(0))
                     }
-                }
-
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = "${displayYear}년 ${displayMonth}월",
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = YakColors.TextPrimary,
-                    )
-                    Text(
-                        text = "기준일 오늘 ${formatMonthDayShortKorean(todayEpochDay)}",
-                        fontSize = 11.5.sp,
-                        color = YakColors.TextSecondary,
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .clickable(enabled = canNext, role = Role.Button) {
-                            coroutineScope.launch {
-                                pagerState.animateScrollToPage((pagerState.currentPage + 1).coerceAtMost(pageCount - 1))
-                            }
-                        }
-                        .semantics { contentDescription = "다음 달" }
-                        .testTag(YakTestTags.CUSTOM_SCHEDULE_CALENDAR_NEXT_BTN),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(YakColors.CanvasBg),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "›",
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (canNext) YakColors.TextPrimary else YakColors.TextMuted.copy(alpha = 0.4f),
-                        )
+                },
+                onNextClick = {
+                    coroutineScope.launch {
+                        pagerState.animateScrollToPage((pagerState.currentPage + 1).coerceAtMost(pageCount - 1))
                     }
-                }
-            }
+                },
+            )
 
             Row(modifier = Modifier.fillMaxWidth()) {
                 KOREAN_WEEKDAYS.forEachIndexed { idx, dayName ->
@@ -1124,7 +1055,7 @@ private fun MonthlyCalendarDialog(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         color = when (idx) {
-                            0 -> YakColors.DangerRed
+                            0 -> YakColors.CalendarSundayRed
                             6 -> YakColors.CalendarSaturdayBlue
                             else -> YakColors.TextMuted
                         },
@@ -1140,98 +1071,20 @@ private fun MonthlyCalendarDialog(
                 verticalAlignment = Alignment.Top,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .animateContentSize(),
+                    .animateContentSize()
+                    .testTag(YakTestTags.CUSTOM_SCHEDULE_CALENDAR_PAGER),
             ) { page ->
                 val pageMonthIndex = minMonthIndex + page
-                val pageYear = pageMonthIndex / 12
-                val pageMonth = (pageMonthIndex % 12) + 1
-                val daysCount = daysInCivilMonth(pageYear, pageMonth)
-                val firstDayEpoch = civilDateToEpochDay(pageYear, pageMonth, 1)
-                val leadingBlanks = dayOfWeekSunday0(firstDayEpoch)
-                val totalCells = leadingBlanks + daysCount
-                val rowCount = (totalCells + 6) / 7
-                val isSettledPage = page == pagerState.settledPage
-
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    for (row in 0 until rowCount) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            for (col in 0 until 7) {
-                                val cellIndex = row * 7 + col
-                                val dayNum = cellIndex - leadingBlanks + 1
-                                if (dayNum < 1 || dayNum > daysCount) {
-                                    Spacer(modifier = Modifier.weight(1f).height(44.dp))
-                                } else {
-                                    val cellEpoch = firstDayEpoch + (dayNum - 1).toLong()
-                                    val enabled = cellEpoch in todayEpochDay..maxEpochDay
-                                    val isToday = cellEpoch == todayEpochDay
-                                    val isSelected = cellEpoch == selectedEpochDay
-
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .heightIn(min = 44.dp)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(
-                                                when {
-                                                    isSelected -> YakColors.SafeGreen
-                                                    isToday -> YakColors.SafeGreenTint
-                                                    else -> Color.Transparent
-                                                },
-                                            )
-                                            .border(
-                                                width = if (isToday && !isSelected) 1.dp else 0.dp,
-                                                color = if (isToday && !isSelected) YakColors.SafeGreen else Color.Transparent,
-                                                shape = RoundedCornerShape(12.dp),
-                                            )
-                                            .clickable(enabled = enabled, role = Role.Button) {
-                                                onSelectDate(cellEpoch)
-                                            }
-                                            .semantics {
-                                                contentDescription = "${pageMonth}월 ${dayNum}일" +
-                                                    if (isToday) ", 오늘" else ""
-                                            }
-                                            .then(
-                                                if (isSettledPage) {
-                                                    Modifier.testTag("${YakTestTags.CUSTOM_SCHEDULE_CALENDAR_DAY_PREFIX}$dayNum")
-                                                } else {
-                                                    Modifier
-                                                },
-                                            ),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                            Text(
-                                                text = dayNum.toString(),
-                                                fontSize = 14.sp,
-                                                fontWeight = if (isSelected || isToday) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                                color = when {
-                                                    isSelected -> Color.White
-                                                    !enabled -> YakColors.TextMuted.copy(alpha = 0.45f)
-                                                    isToday -> YakColors.OnSafeGreenTint
-                                                    else -> YakColors.TextPrimary
-                                                },
-                                            )
-                                            if (isToday) {
-                                                Text(
-                                                    text = "오늘",
-                                                    fontSize = 9.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = if (isSelected) Color.White else YakColors.OnSafeGreenTint,
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                // Tag only the target page so adjacent pages kept in composition never duplicate day testTags.
+                val isTargetPage = page == pagerState.targetPage
+                MonthlyCalendarDialogPage(
+                    pageMonthIndex = pageMonthIndex,
+                    todayEpochDay = todayEpochDay,
+                    selectedEpochDay = selectedEpochDay,
+                    maxEpochDay = maxEpochDay,
+                    attachDayTestTags = isTargetPage,
+                    onSelectDate = onSelectDate,
+                )
             }
 
             Box(
@@ -1250,6 +1103,197 @@ private fun MonthlyCalendarDialog(
                     fontWeight = FontWeight.Bold,
                     color = YakColors.TextSecondary,
                 )
+            }
+        }
+    }
+}
+
+private fun monthIndexToYearMonth(monthIndex: Int): Pair<Int, Int> =
+    (monthIndex / 12) to ((monthIndex % 12) + 1)
+
+@Composable
+private fun MonthlyCalendarDialogHeader(
+    minMonthIndex: Int,
+    pageCount: Int,
+    pagerState: androidx.compose.foundation.pager.PagerState,
+    todayEpochDay: Long,
+    onPrevClick: () -> Unit,
+    onNextClick: () -> Unit,
+) {
+    val displayedMonthIndex = minMonthIndex + pagerState.currentPage
+    val (displayYear, displayMonth) = monthIndexToYearMonth(displayedMonthIndex)
+    val canPrev = pagerState.currentPage > 0
+    val canNext = pagerState.currentPage < pageCount - 1
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .clickable(enabled = canPrev, role = Role.Button, onClick = onPrevClick)
+                .semantics { contentDescription = "이전 달" }
+                .testTag(YakTestTags.CUSTOM_SCHEDULE_CALENDAR_PREV_BTN),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(YakColors.CanvasBg),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "‹",
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (canPrev) YakColors.TextPrimary else YakColors.TextMuted.copy(alpha = 0.4f),
+                )
+            }
+        }
+
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = "${displayYear}년 ${displayMonth}월",
+                fontSize = 17.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = YakColors.TextPrimary,
+                modifier = Modifier.testTag(YakTestTags.CUSTOM_SCHEDULE_CALENDAR_MONTH_LABEL),
+            )
+            Text(
+                text = "기준일 오늘 ${formatMonthDayShortKorean(todayEpochDay)}",
+                fontSize = 11.5.sp,
+                color = YakColors.TextSecondary,
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .clickable(enabled = canNext, role = Role.Button, onClick = onNextClick)
+                .semantics { contentDescription = "다음 달" }
+                .testTag(YakTestTags.CUSTOM_SCHEDULE_CALENDAR_NEXT_BTN),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(YakColors.CanvasBg),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "›",
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (canNext) YakColors.TextPrimary else YakColors.TextMuted.copy(alpha = 0.4f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MonthlyCalendarDialogPage(
+    pageMonthIndex: Int,
+    todayEpochDay: Long,
+    selectedEpochDay: Long,
+    maxEpochDay: Long,
+    attachDayTestTags: Boolean,
+    onSelectDate: (Long) -> Unit,
+) {
+    val metrics = remember(pageMonthIndex) {
+        val (year, month) = monthIndexToYearMonth(pageMonthIndex)
+        val daysCount = daysInCivilMonth(year, month)
+        val firstDayEpoch = civilDateToEpochDay(year, month, 1)
+        val leadingBlanks = dayOfWeekSunday0(firstDayEpoch)
+        Triple(month, daysCount, firstDayEpoch to leadingBlanks)
+    }
+    val (pageMonth, daysCount, epochAndBlanks) = metrics
+    val (firstDayEpoch, leadingBlanks) = epochAndBlanks
+    val rowCount = (leadingBlanks + daysCount + 6) / 7
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        for (row in 0 until rowCount) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                for (col in 0 until 7) {
+                    val cellIndex = row * 7 + col
+                    val dayNum = cellIndex - leadingBlanks + 1
+                    if (dayNum < 1 || dayNum > daysCount) {
+                        Spacer(modifier = Modifier.weight(1f).height(48.dp))
+                    } else {
+                        val cellEpoch = firstDayEpoch + (dayNum - 1).toLong()
+                        val enabled = cellEpoch in todayEpochDay..maxEpochDay
+                        val isToday = cellEpoch == todayEpochDay
+                        val isSelected = cellEpoch == selectedEpochDay
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    when {
+                                        isSelected -> YakColors.SafeGreen
+                                        isToday -> YakColors.SafeGreenTint
+                                        else -> Color.Transparent
+                                    },
+                                )
+                                .border(
+                                    width = if (isToday && !isSelected) 1.dp else 0.dp,
+                                    color = if (isToday && !isSelected) YakColors.SafeGreen else Color.Transparent,
+                                    shape = RoundedCornerShape(12.dp),
+                                )
+                                .clickable(enabled = enabled, role = Role.Button) {
+                                    onSelectDate(cellEpoch)
+                                }
+                                .semantics {
+                                    contentDescription = "${pageMonth}월 ${dayNum}일" +
+                                        if (isToday) ", 오늘" else ""
+                                }
+                                .then(
+                                    if (attachDayTestTags) {
+                                        Modifier.testTag("${YakTestTags.CUSTOM_SCHEDULE_CALENDAR_DAY_PREFIX}$dayNum")
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    text = dayNum.toString(),
+                                    fontSize = 14.sp,
+                                    fontWeight = if (isSelected || isToday) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                    color = when {
+                                        isSelected -> Color.White
+                                        !enabled -> YakColors.TextMuted.copy(alpha = 0.45f)
+                                        isToday -> YakColors.OnSafeGreenTint
+                                        else -> YakColors.TextPrimary
+                                    },
+                                )
+                                if (isToday) {
+                                    Text(
+                                        text = "오늘",
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isSelected) Color.White else YakColors.OnSafeGreenTint,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

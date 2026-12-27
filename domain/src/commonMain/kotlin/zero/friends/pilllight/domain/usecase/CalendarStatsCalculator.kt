@@ -89,25 +89,35 @@ object CalendarStatsCalculator {
         todayStart: EpochMinute,
     ): List<CalendarDaySummary> {
         val recordsByDay = records.groupBy { epochDayForSlot(it.scheduledAt, todayEpochDay, todayStart) }
-        return dayRange.map { day ->
-            val dayRecords = recordsByDay[day].orEmpty()
-            val total = dayRecords.size
-            val taken = dayRecords.count { it.status == DoseScheduleStatus.TAKEN }
-            CalendarDaySummary(
+        return buildDaySummariesFromGrouped(
+            dayRange = dayRange,
+            recordsByDay = recordsByDay,
+            todayEpochDay = todayEpochDay,
+        )
+    }
+
+    fun buildDaySummariesFromGrouped(
+        dayRange: List<EpochDay>,
+        recordsByDay: Map<EpochDay, List<DoseScheduleRecord>>,
+        todayEpochDay: EpochDay,
+    ): List<CalendarDaySummary> = dayRange.map { day ->
+        val dayRecords = recordsByDay[day].orEmpty()
+        val total = dayRecords.size
+        val taken = dayRecords.count { it.status == DoseScheduleStatus.TAKEN }
+        CalendarDaySummary(
+            epochDay = day,
+            date = epochDayToCivilDate(day.value),
+            weekdaySunday0 = dayOfWeekSunday0(day.value),
+            status = classifyDayStatus(
                 epochDay = day,
-                date = epochDayToCivilDate(day.value),
-                weekdaySunday0 = dayOfWeekSunday0(day.value),
-                status = classifyDayStatus(
-                    epochDay = day,
-                    todayEpochDay = todayEpochDay,
-                    takenCount = taken,
-                    totalCount = total,
-                ),
+                todayEpochDay = todayEpochDay,
                 takenCount = taken,
                 totalCount = total,
-                isToday = day == todayEpochDay,
-            )
-        }
+            ),
+            takenCount = taken,
+            totalCount = total,
+            isToday = day == todayEpochDay,
+        )
     }
 
     /**

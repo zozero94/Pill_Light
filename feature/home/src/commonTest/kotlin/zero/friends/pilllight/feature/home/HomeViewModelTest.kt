@@ -859,7 +859,9 @@ class HomeViewModelTest {
         val todayDay = zero.friends.pilllight.core.model.EpochDay(
             zero.friends.pilllight.core.model.civilDateToEpochDay(2026, 12, 27),
         ) // Sunday
-        val todayStart = EpochMinute(todayDay.value * 1440L)
+        val minutesPerDay = 1440L
+        val todayStart = EpochMinute(todayDay.value * minutesPerDay)
+        val nextWeekTuesdaySlot = todayStart + 9 * minutesPerDay + 8 * 60L
         assertEquals(todayDay, weekPageIndexToSundayEpochDay(epochDayToWeekPageIndex(todayDay)))
 
         medRepo.registerPrescriptionSchedule(
@@ -868,10 +870,10 @@ class HomeViewModelTest {
                     id = MedicationId("rx-week-swipe"),
                     prescriptionId = PrescriptionId("rx-week-swipe"),
                     drug = DrugSummary(ItemSeq("1"), "감기약"),
-                    schedule = DosageSchedule.Scheduled(1, 1, 1, todayStart + 8 * 60L),
+                    schedule = DosageSchedule.Scheduled(1, 2, 2, todayStart + 8 * 60L),
                 ),
             ),
-            alarmEpochMinutes = listOf(todayStart + 8 * 60L),
+            alarmEpochMinutes = listOf(todayStart + 8 * 60L, nextWeekTuesdaySlot),
         )
 
         val vm = HomeViewModel(
@@ -896,18 +898,44 @@ class HomeViewModelTest {
         advanceUntilIdle()
         assertEquals(tuesday, vm.state.value.selectedEpochDay)
 
-        // Swiping to next week updates weeklyDays without showing empty-day notice
+        // Swiping to next week preserves Tuesday offset and focuses the in-window dose card on that day
         val nextSunday = todayDay + 7L
+        val prevFocusSeq = vm.state.value.focusRequestSeq
         vm.onIntent(HomeIntent.SwipeCalendarWeek(nextSunday))
         advanceUntilIdle()
         assertEquals(7, vm.state.value.weeklyDays.size)
         assertEquals(nextSunday, vm.state.value.weeklyDays.first().epochDay)
+        assertEquals(todayDay + 9L, vm.state.value.selectedEpochDay)
+        assertEquals(DoseCardId("slot-$nextWeekTuesdaySlot"), vm.state.value.focusTargetCardId)
+        assertTrue(vm.state.value.focusRequestSeq > prevFocusSeq)
         assertEquals(null, vm.state.value.calendarNotice)
         assertEquals("2027년 1월", vm.state.value.calendarMonthLabel)
+
+        // Swiping to a past week without today preserves Tuesday weekday offset (no empty-day notice)
+        val prevSunday = todayDay - 7L
+        vm.onIntent(HomeIntent.SwipeCalendarWeek(prevSunday))
+        advanceUntilIdle()
+        assertEquals(prevSunday + 2L, vm.state.value.selectedEpochDay)
+        assertEquals(null, vm.state.value.calendarNotice)
 
         // Swiping back to today's week selects todayDay
         vm.onIntent(HomeIntent.SwipeCalendarWeek(todayDay))
         advanceUntilIdle()
         assertEquals(todayDay, vm.state.value.selectedEpochDay)
+
+        // Out-of-bounds week swipe is ignored
+        val beforeOutOfBounds = vm.state.value.selectedEpochDay
+        val minDay = zero.friends.pilllight.core.model.EpochDay(
+            zero.friends.pilllight.core.model.civilDateToEpochDay(CALENDAR_MIN_YEAR, 1, 1),
+        )
+        vm.onIntent(HomeIntent.SwipeCalendarWeek(minDay - 14L))
+        advanceUntilIdle()
+        assertEquals(beforeOutOfBounds, vm.state.value.selectedEpochDay)
+
+        // OnPagerCardVisible moving back to next week's card keeps selected day in sync without notice
+        vm.onIntent(HomeIntent.OnPagerCardVisible(DoseCardId("slot-$nextWeekTuesdaySlot")))
+        advanceUntilIdle()
+        assertEquals(todayDay + 9L, vm.state.value.selectedEpochDay)
+        assertEquals(null, vm.state.value.calendarNotice)
     }
 }

@@ -26,20 +26,13 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,7 +49,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.flow.distinctUntilChanged
 import zero.friends.pilllight.core.designsystem.YakColors
 import zero.friends.pilllight.core.designsystem.YakTestTags
 import zero.friends.pilllight.core.model.CalendarDayStatus
@@ -448,43 +440,14 @@ private fun MonthlyGridCard(
     val targetPage = remember(displayedYear, displayedMonth) {
         yearMonthToPageIndex(displayedYear, displayedMonth)
     }
-    val pagerState = rememberPagerState(
-        initialPage = targetPage,
-        pageCount = { CALENDAR_TOTAL_MONTH_PAGES },
+    val pagerState = rememberSyncedCalendarPagerState(
+        targetPage = targetPage,
+        pageCount = CALENDAR_TOTAL_MONTH_PAGES,
+        onUserSettledPage = { settled ->
+            val (year, month) = pageIndexToYearMonth(settled)
+            onSelectMonth(year, month)
+        },
     )
-    var programmaticTargetPage by remember { mutableStateOf<Int?>(null) }
-    val currentTargetPage by rememberUpdatedState(targetPage)
-    val currentOnSelectMonth by rememberUpdatedState(onSelectMonth)
-
-    LaunchedEffect(targetPage) {
-        if (pagerState.currentPage != targetPage) {
-            programmaticTargetPage = targetPage
-            try {
-                if (kotlin.math.abs(pagerState.currentPage - targetPage) <= 2) {
-                    pagerState.animateScrollToPage(targetPage)
-                } else {
-                    pagerState.scrollToPage(targetPage)
-                }
-            } finally {
-                if (programmaticTargetPage == targetPage) {
-                    programmaticTargetPage = null
-                }
-            }
-        }
-    }
-
-    LaunchedEffect(pagerState) {
-        snapshotFlow { pagerState.settledPage }
-            .distinctUntilChanged()
-            .collect { settled ->
-                val pendingTarget = programmaticTargetPage
-                if (pendingTarget != null && settled != pendingTarget) return@collect
-                if (settled != currentTargetPage) {
-                    val (year, month) = pageIndexToYearMonth(settled)
-                    currentOnSelectMonth(year, month)
-                }
-            }
-    }
 
     Column(
         modifier = Modifier
@@ -515,17 +478,15 @@ private fun MonthlyGridCard(
             key = { it },
             modifier = Modifier
                 .fillMaxWidth()
-                .animateContentSize(),
+                .animateContentSize()
+                .testTag(YakTestTags.CALENDAR_MONTH_PAGER),
         ) { page ->
+            val fallbackDays = remember(page, todayEpochDay) {
+                val (year, month) = pageIndexToYearMonth(page)
+                buildSkeletonMonthDays(year = year, month = month, todayEpochDay = todayEpochDay)
+            }
             val pageDays = monthDaysByPage[page]
-                ?: if (page == targetPage && monthDays.isNotEmpty()) {
-                    monthDays
-                } else {
-                    remember(page, todayEpochDay) {
-                        val (year, month) = pageIndexToYearMonth(page)
-                        buildSkeletonMonthDays(year = year, month = month, todayEpochDay = todayEpochDay)
-                    }
-                }
+                ?: if (page == targetPage && monthDays.isNotEmpty()) monthDays else fallbackDays
             val weeks = remember(pageDays) {
                 val leadingBlanks = pageDays.firstOrNull()?.weekdaySunday0 ?: 0
                 val cells: List<CalendarDaySummary?> = List(leadingBlanks) { null } + pageDays
@@ -641,9 +602,9 @@ private fun MonthlyDayCell(
             maxLines = 1,
             softWrap = false,
         )
-        // Reserve identical slot height on every cell so the row containing Today stays perfectly aligned
+        // Reserve identical minimum slot height on every cell while letting large font scales grow cleanly
         Box(
-            modifier = Modifier.height(13.dp),
+            modifier = Modifier.heightIn(min = 13.dp),
             contentAlignment = Alignment.Center,
         ) {
             if (day.isToday) {

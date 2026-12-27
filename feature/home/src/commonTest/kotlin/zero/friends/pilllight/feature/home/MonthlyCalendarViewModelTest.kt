@@ -200,7 +200,14 @@ class MonthlyCalendarViewModelTest {
         advanceUntilIdle()
         assertEquals(midMonthDay, vm.state.value.selectedEpochDay)
 
-        // Moving to another month via swipe updates label, selects day 1, and shifts prefetched window
+        // Moving to previous month via swipe updates label and shifts prefetched window
+        vm.onIntent(MonthlyCalendarIntent.SelectMonth(2026, 11))
+        advanceUntilIdle()
+        assertEquals("2026년 11월", vm.state.value.monthLabel)
+        assertEquals(EpochDay(civilDateToEpochDay(2026, 11, 1)), vm.state.value.selectedEpochDay)
+        assertTrue(yearMonthToPageIndex(2026, 10) in vm.state.value.monthDaysByPage)
+
+        // Moving to next month via swipe updates label, selects day 1, and shifts prefetched window
         vm.onIntent(MonthlyCalendarIntent.SelectMonth(2027, 1))
         advanceUntilIdle()
         assertEquals("2027년 1월", vm.state.value.monthLabel)
@@ -213,9 +220,33 @@ class MonthlyCalendarViewModelTest {
         assertEquals("2026년 12월", vm.state.value.monthLabel)
         assertEquals(todayDay, vm.state.value.selectedEpochDay)
 
-        // Out-of-bounds year is ignored
+        // Out-of-bounds year and invalid month values are ignored
         vm.onIntent(MonthlyCalendarIntent.SelectMonth(CALENDAR_MAX_YEAR + 1, 1))
+        vm.onIntent(MonthlyCalendarIntent.SelectMonth(CALENDAR_MIN_YEAR - 1, 12))
+        vm.onIntent(MonthlyCalendarIntent.SelectMonth(2026, 0))
+        vm.onIntent(MonthlyCalendarIntent.SelectMonth(2026, 13))
         advanceUntilIdle()
         assertEquals("2026년 12월", vm.state.value.monthLabel)
+    }
+
+    @Test
+    fun timelineVersionChangeInvalidatesThreeMonthCacheAndRecomputesStats() = runTest(dispatcher) {
+        val repo = seedStandardMonthRepo()
+        val vm = MonthlyCalendarViewModel(
+            launch = MonthlyCalendarLaunch(initialEpochDay = todayDay),
+            medicationRepository = repo,
+            clockProvider = FakeClockProvider(epochMinutes = todayStart + 12.hours, hour = 12, minute = 0),
+            calendarDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+        assertEquals(50, vm.state.value.stats.completionRatePercent)
+
+        // Taking today's lunch dose (12:00) bumps timelineVersion, shifts the pending 10:00 slot to 15:30 (future),
+        // and invalidates the cached 3-month window (3/3 elapsed taken = 100%).
+        repo.takeTimelineSlot(todayStart + 12.hours, todayStart + 12.hours)
+        advanceUntilIdle()
+        assertEquals(100, vm.state.value.stats.completionRatePercent)
+        val decDays = vm.state.value.monthDaysByPage[yearMonthToPageIndex(2026, 12)].orEmpty()
+        assertEquals(2, decDays.first { it.epochDay == todayDay }.takenCount)
     }
 }

@@ -15,10 +15,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -39,17 +42,25 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -58,17 +69,26 @@ import kotlin.math.abs
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import zero.friends.pilllight.core.model.formatKoreanClockMinute
 
 private val WHEEL_MINUTES_PER_DAY: Int = 1.days.inWholeMinutes.toInt()
 private val WHEEL_MINUTES_PER_HOUR: Int = 1.hours.inWholeMinutes.toInt()
 private const val WHEEL_VISIBLE_ROWS = 5
+// Keep fade strictly within outer rows (0 and 4) so adjacent rows (1 and 3) stay crisp and readable.
+private const val WHEEL_FADE_HEIGHT_MULTIPLIER = 0.85f
+private const val WHEEL_SCALE_DROP_PER_HALF_VIEWPORT = 0.14f
+private val WHEEL_MIN_ITEM_HEIGHT: Dp = 48.dp
+private val WHEEL_CENTER_FONT_SIZE = 21.sp
+private val WHEEL_ADJACENT_FONT_SIZE = 17.sp
+private val WHEEL_OUTER_FONT_SIZE = 15.sp
 private val AMPM_LABELS = listOf("오전", "오후")
 private val HOUR_LABELS = (1..12).map { it.toString().padStart(2, '0') }
 private val MINUTE_LABELS = (0..59).map { it.toString().padStart(2, '0') }
 
-internal const val CYCLIC_WHEEL_REPEAT_BLOCKS = 200
+// 40 blocks keeps infinite drum-roll headroom while avoiding 10k+ virtual rows in scrollbars/A11y trees.
+internal const val CYCLIC_WHEEL_REPEAT_BLOCKS = 40
 
 internal data class Time12hParts(
     val isPm: Boolean,
@@ -129,6 +149,7 @@ internal fun cyclicWheelRecenterTarget(
     itemCount: Int,
     repeatBlocks: Int = CYCLIC_WHEEL_REPEAT_BLOCKS,
 ): Int? {
+    // Need at least 4 blocks so maxDrift (= repeatBlocks / 4) is >= 1 full cycle from center.
     if (itemCount <= 0 || repeatBlocks < 4) return null
     val centerBlockStart = (repeatBlocks / 2) * itemCount
     val maxDrift = itemCount * (repeatBlocks / 4)
@@ -152,6 +173,27 @@ internal fun findCenteredWheelItemIndex(
     }?.index ?: fallbackIndex
 }
 
+private fun findCenteredVisibleItemIndexZeroAlloc(
+    listState: LazyListState,
+    fallbackIndex: Int,
+): Int {
+    val layoutInfo = listState.layoutInfo
+    val items = layoutInfo.visibleItemsInfo
+    if (items.isEmpty()) return fallbackIndex
+    val viewportCenter = (layoutInfo.viewportStartOffset + layoutInfo.viewportEndOffset) / 2
+    var bestIndex = fallbackIndex
+    var bestDistance = Int.MAX_VALUE
+    for (i in items.indices) {
+        val item = items[i]
+        val distance = abs((item.offset + item.size / 2) - viewportCenter)
+        if (distance < bestDistance) {
+            bestDistance = distance
+            bestIndex = item.index
+        }
+    }
+    return bestIndex
+}
+
 /**
  * Shared KMP 3-column drum-roll wheel time picker (`오전/오후 · 시 · 분`)
  * used identically across Android and iOS.
@@ -167,7 +209,9 @@ fun YakWheelTimePickerDialog(
     var selectedMinuteOfDay by rememberSaveable(initialMinuteOfDay) {
         mutableIntStateOf(normalizeMinuteOfDay(initialMinuteOfDay))
     }
+    var isAnyWheelScrolling by remember { mutableStateOf(false) }
     val isDuplicateTime = selectedMinuteOfDay in forbiddenMinutesOfDay
+    val canConfirm = !isDuplicateTime && !isAnyWheelScrolling
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -180,6 +224,7 @@ fun YakWheelTimePickerDialog(
                 .clip(RoundedCornerShape(24.dp))
                 .background(YakColors.CardWhite)
                 .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(24.dp))
+                .verticalScroll(rememberScrollState())
                 .padding(20.dp)
                 .animateContentSize()
                 .testTag(YakTestTags.CUSTOM_SCHEDULE_TIME_DIALOG),
@@ -195,12 +240,15 @@ fun YakWheelTimePickerDialog(
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
                     color = YakColors.TextSecondary,
+                    textAlign = TextAlign.Center,
                 )
                 Text(
                     text = formatKoreanClockMinute(selectedMinuteOfDay, padHour = true),
                     fontSize = 26.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = if (isDuplicateTime) YakColors.DangerRed else YakColors.OnSafeGreenTint,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.testTag(YakTestTags.CUSTOM_SCHEDULE_TIME_SELECTED_TEXT),
                 )
                 if (isDuplicateTime) {
                     Text(
@@ -216,6 +264,7 @@ fun YakWheelTimePickerDialog(
             YakWheelTimePicker(
                 selectedMinuteOfDay = selectedMinuteOfDay,
                 onMinuteOfDayChanged = { selectedMinuteOfDay = it },
+                onScrollingChanged = { isAnyWheelScrolling = it },
                 modifier = Modifier.fillMaxWidth(),
             )
 
@@ -246,9 +295,9 @@ fun YakWheelTimePickerDialog(
                         .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(
-                            if (isDuplicateTime) YakColors.SafeGreen.copy(alpha = 0.4f) else YakColors.SafeGreen,
+                            if (canConfirm) YakColors.SafeGreen else YakColors.SafeGreen.copy(alpha = 0.4f),
                         )
-                        .clickable(enabled = !isDuplicateTime, role = Role.Button) {
+                        .clickable(enabled = canConfirm, role = Role.Button) {
                             onConfirm(selectedMinuteOfDay)
                         }
                         .testTag(YakTestTags.CUSTOM_SCHEDULE_TIME_CONFIRM_BTN),
@@ -271,21 +320,52 @@ fun YakWheelTimePicker(
     selectedMinuteOfDay: Int,
     onMinuteOfDayChanged: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    onScrollingChanged: (Boolean) -> Unit = {},
 ) {
-    val initialParts = remember { decomposeMinuteOfDay12h(selectedMinuteOfDay) }
-    val currentParts by rememberUpdatedState(decomposeMinuteOfDay12h(selectedMinuteOfDay))
+    val normalizedSelected = normalizeMinuteOfDay(selectedMinuteOfDay)
+    val selectedParts = remember(normalizedSelected) { decomposeMinuteOfDay12h(normalizedSelected) }
+    // Synchronous holder prevents simultaneous multi-column flings from overwriting each other with stale state.
+    val latestPartsHolder = remember { mutableStateOf(selectedParts) }
+    LaunchedEffect(selectedParts) {
+        latestPartsHolder.value = selectedParts
+    }
+
     val currentOnChange by rememberUpdatedState(onMinuteOfDayChanged)
+    val currentOnScrollingChanged by rememberUpdatedState(onScrollingChanged)
+
+    var amPmScrolling by remember { mutableStateOf(false) }
+    var hourScrolling by remember { mutableStateOf(false) }
+    var minuteScrolling by remember { mutableStateOf(false) }
+    LaunchedEffect(amPmScrolling, hourScrolling, minuteScrolling) {
+        currentOnScrollingChanged(amPmScrolling || hourScrolling || minuteScrolling)
+    }
 
     val density = LocalDensity.current
-    val itemHeight: Dp = maxOf(48.dp, with(density) { 28.sp.toDp() })
+    val itemHeight: Dp = maxOf(WHEEL_MIN_ITEM_HEIGHT, with(density) { 28.sp.toDp() })
     val wheelHeight: Dp = itemHeight * WHEEL_VISIBLE_ROWS
-    val fadeHeight: Dp = itemHeight * 1.6f
+    val fadeHeight: Dp = itemHeight * WHEEL_FADE_HEIGHT_MULTIPLIER
     val cardBg = YakColors.CardWhite
+    // Consume leftover vertical drag/fling inside the wheel so the non-cyclic AM/PM column never moves the parent dialog scroll.
+    val consumeWheelOverflow = remember {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset = available.copy(x = 0f)
+
+            override suspend fun onPostFling(
+                consumed: Velocity,
+                available: Velocity,
+            ): Velocity = available.copy(x = 0f)
+        }
+    }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(wheelHeight),
+            .height(wheelHeight)
+            .nestedScroll(consumeWheelOverflow),
         contentAlignment = Alignment.Center,
     ) {
         // Shared center selection highlight bar across all 3 columns
@@ -305,35 +385,41 @@ fun YakWheelTimePicker(
         ) {
             WheelColumn(
                 labels = AMPM_LABELS,
-                initialValueIndex = if (initialParts.isPm) 1 else 0,
+                selectedValueIndex = if (selectedParts.isPm) 1 else 0,
                 cyclic = false,
                 itemHeight = itemHeight,
                 columnDescription = "오전 오후 선택",
                 valueDescription = { it },
                 testTag = YakTestTags.CUSTOM_SCHEDULE_TIME_WHEEL_AMPM,
+                onScrollingChanged = { amPmScrolling = it },
                 onValueIndexSelected = { amPmIdx ->
                     val nextPm = amPmIdx == 1
-                    val parts = currentParts
+                    val parts = latestPartsHolder.value
                     if (nextPm != parts.isPm) {
-                        currentOnChange(composeMinuteOfDay12h(nextPm, parts.hour12, parts.minute))
+                        val updated = parts.copy(isPm = nextPm)
+                        latestPartsHolder.value = updated
+                        currentOnChange(composeMinuteOfDay12h(updated.isPm, updated.hour12, updated.minute))
                     }
                 },
-                modifier = Modifier.weight(1.1f),
+                modifier = Modifier.weight(1.25f),
             )
 
             WheelColumn(
                 labels = HOUR_LABELS,
-                initialValueIndex = initialParts.hour12 - 1,
+                selectedValueIndex = selectedParts.hour12 - 1,
                 cyclic = true,
                 itemHeight = itemHeight,
                 columnDescription = "시 선택",
                 valueDescription = { "${it.toInt()}시" },
                 testTag = YakTestTags.CUSTOM_SCHEDULE_TIME_WHEEL_HOUR,
+                onScrollingChanged = { hourScrolling = it },
                 onValueIndexSelected = { hourIdx ->
                     val nextHour12 = hourIdx + 1
-                    val parts = currentParts
+                    val parts = latestPartsHolder.value
                     if (nextHour12 != parts.hour12) {
-                        currentOnChange(composeMinuteOfDay12h(parts.isPm, nextHour12, parts.minute))
+                        val updated = parts.copy(hour12 = nextHour12)
+                        latestPartsHolder.value = updated
+                        currentOnChange(composeMinuteOfDay12h(updated.isPm, updated.hour12, updated.minute))
                     }
                 },
                 modifier = Modifier.weight(1f),
@@ -352,16 +438,19 @@ fun YakWheelTimePicker(
 
             WheelColumn(
                 labels = MINUTE_LABELS,
-                initialValueIndex = initialParts.minute,
+                selectedValueIndex = selectedParts.minute,
                 cyclic = true,
                 itemHeight = itemHeight,
                 columnDescription = "분 선택",
                 valueDescription = { "${it.toInt()}분" },
                 testTag = YakTestTags.CUSTOM_SCHEDULE_TIME_WHEEL_MINUTE,
+                onScrollingChanged = { minuteScrolling = it },
                 onValueIndexSelected = { minuteIdx ->
-                    val parts = currentParts
+                    val parts = latestPartsHolder.value
                     if (minuteIdx != parts.minute) {
-                        currentOnChange(composeMinuteOfDay12h(parts.isPm, parts.hour12, minuteIdx))
+                        val updated = parts.copy(minute = minuteIdx)
+                        latestPartsHolder.value = updated
+                        currentOnChange(composeMinuteOfDay12h(updated.isPm, updated.hour12, updated.minute))
                     }
                 },
                 modifier = Modifier.weight(1f),
@@ -397,22 +486,24 @@ fun YakWheelTimePicker(
 @Composable
 private fun WheelColumn(
     labels: List<String>,
-    initialValueIndex: Int,
+    selectedValueIndex: Int,
     cyclic: Boolean,
     itemHeight: Dp,
     columnDescription: String,
     valueDescription: (String) -> String,
     testTag: String,
+    onScrollingChanged: (Boolean) -> Unit,
     onValueIndexSelected: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val itemCount = labels.size
     val totalCount = if (cyclic) itemCount * CYCLIC_WHEEL_REPEAT_BLOCKS else itemCount
-    val startIndex = remember(cyclic, itemCount, initialValueIndex) {
+    val safeValueIndex = selectedValueIndex.coerceIn(0, itemCount - 1)
+    val startIndex = remember(cyclic, itemCount) {
         if (cyclic) {
-            cyclicWheelCenterIndex(itemCount = itemCount, valueIndex = initialValueIndex)
+            cyclicWheelCenterIndex(itemCount = itemCount, valueIndex = safeValueIndex)
         } else {
-            initialValueIndex.coerceIn(0, itemCount - 1)
+            safeValueIndex
         }
     }
 
@@ -421,44 +512,60 @@ private fun WheelColumn(
     val haptic = LocalHapticFeedback.current
     val coroutineScope = rememberCoroutineScope()
     val currentOnSelected by rememberUpdatedState(onValueIndexSelected)
+    val currentOnScrollingChanged by rememberUpdatedState(onScrollingChanged)
 
     val centeredIndex by remember(listState, startIndex) {
         derivedStateOf {
-            val layoutInfo = listState.layoutInfo
-            val slices = layoutInfo.visibleItemsInfo.map {
-                WheelVisibleItemSlice(index = it.index, offset = it.offset, size = it.size)
+            findCenteredVisibleItemIndexZeroAlloc(listState = listState, fallbackIndex = startIndex)
+        }
+    }
+    val centeredValueIndex = centeredIndex.mod(itemCount)
+
+    // Track whether the initial settled value has already been observed so mount never triggers haptic.
+    var hasEmittedInitial by remember { mutableStateOf(false) }
+    var suppressedExternalValue by remember { mutableStateOf<Int?>(null) }
+
+    // Keep internal wheel aligned when a parent updates selectedValueIndex externally without firing spurious haptics.
+    LaunchedEffect(safeValueIndex) {
+        if (listState.isScrollInProgress) return@LaunchedEffect
+        val currentMod = centeredIndex.mod(itemCount)
+        if (currentMod != safeValueIndex) {
+            val targetIndex = if (cyclic) {
+                cyclicWheelCenterIndex(itemCount = itemCount, valueIndex = safeValueIndex)
+            } else {
+                safeValueIndex
             }
-            findCenteredWheelItemIndex(
-                viewportStartOffset = layoutInfo.viewportStartOffset,
-                viewportEndOffset = layoutInfo.viewportEndOffset,
-                visibleItems = slices,
-                fallbackIndex = startIndex,
-            )
+            suppressedExternalValue = safeValueIndex
+            listState.scrollToItem(targetIndex)
         }
     }
 
-    var hasEmittedInitial by remember { mutableStateOf(false) }
-
     LaunchedEffect(listState, itemCount) {
+        // Deduplicate by modulo value so silent cyclic recentering never fires haptic or duplicate callbacks.
         snapshotFlow { centeredIndex }
+            .map { it.mod(itemCount) }
             .distinctUntilChanged()
-            .collect { index ->
-                val valueIdx = index.mod(itemCount)
-                if (hasEmittedInitial) {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                } else {
+            .collect { valueIdx ->
+                if (!hasEmittedInitial) {
                     hasEmittedInitial = true
+                    currentOnSelected(valueIdx)
+                    return@collect
                 }
+                if (suppressedExternalValue == valueIdx) {
+                    suppressedExternalValue = null
+                    return@collect
+                }
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 currentOnSelected(valueIdx)
             }
     }
 
     LaunchedEffect(listState, cyclic, itemCount) {
-        if (!cyclic) return@LaunchedEffect
         snapshotFlow { listState.isScrollInProgress }
             .distinctUntilChanged()
             .collect { scrolling ->
-                if (!scrolling) {
+                currentOnScrollingChanged(scrolling)
+                if (cyclic && !scrolling) {
                     val recenter = cyclicWheelRecenterTarget(
                         currentIndex = centeredIndex,
                         itemCount = itemCount,
@@ -472,6 +579,29 @@ private fun WheelColumn(
 
     val verticalPadding = itemHeight * (WHEEL_VISIBLE_ROWS / 2)
     val wheelHeight = itemHeight * WHEEL_VISIBLE_ROWS
+    val currentValueLabel = valueDescription(labels[centeredValueIndex])
+    val accessibilityActions = remember(listState, totalCount) {
+        listOf(
+            CustomAccessibilityAction("이전 값") {
+                val target = (centeredIndex - 1).coerceAtLeast(0)
+                if (target != centeredIndex) {
+                    coroutineScope.launch { listState.animateScrollToItem(target) }
+                    true
+                } else {
+                    false
+                }
+            },
+            CustomAccessibilityAction("다음 값") {
+                val target = (centeredIndex + 1).coerceAtMost(totalCount - 1)
+                if (target != centeredIndex) {
+                    coroutineScope.launch { listState.animateScrollToItem(target) }
+                    true
+                } else {
+                    false
+                }
+            },
+        )
+    }
 
     LazyColumn(
         state = listState,
@@ -481,77 +611,121 @@ private fun WheelColumn(
         modifier = modifier
             .height(wheelHeight)
             .selectableGroup()
-            .semantics { contentDescription = columnDescription }
+            .semantics {
+                contentDescription = columnDescription
+                stateDescription = currentValueLabel
+                customActions = accessibilityActions
+            }
             .testTag(testTag),
     ) {
         items(count = totalCount) { index ->
             val label = labels[index.mod(itemCount)]
-            val isCentered = index == centeredIndex
-            val distanceFromCenter = abs(index - centeredIndex)
-
-            val textColor = when {
-                isCentered -> YakColors.OnSafeGreenTint
-                distanceFromCenter == 1 -> YakColors.TextPrimary.copy(alpha = 0.72f)
-                else -> YakColors.TextMuted.copy(alpha = 0.45f)
+            val isCentered by remember(index) {
+                derivedStateOf { centeredIndex == index }
             }
-            val fontSize = when {
-                isCentered -> 22.sp
-                distanceFromCenter == 1 -> 18.sp
-                else -> 15.sp
+            val distanceFromCenter by remember(index) {
+                derivedStateOf { abs(index - centeredIndex) }
             }
-            val fontWeight = when {
-                isCentered -> FontWeight.ExtraBold
-                distanceFromCenter == 1 -> FontWeight.SemiBold
-                else -> FontWeight.Medium
-            }
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(itemHeight)
-                    .graphicsLayer {
-                        val layoutInfo = listState.layoutInfo
-                        val itemInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
-                        val viewportHeight = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset)
-                            .coerceAtLeast(1)
-                        val fraction = if (itemInfo != null) {
-                            val itemCenter = itemInfo.offset + itemInfo.size / 2f
-                            val viewportCenter = (layoutInfo.viewportStartOffset + layoutInfo.viewportEndOffset) / 2f
-                            (abs(itemCenter - viewportCenter) / (viewportHeight / 2f)).coerceIn(0f, 1f)
-                        } else {
-                            1f
+            WheelItemRow(
+                label = label,
+                isCentered = isCentered,
+                distanceFromCenter = distanceFromCenter,
+                hideFromAccessibility = cyclic && distanceFromCenter > 1,
+                itemHeight = itemHeight,
+                listState = listState,
+                itemIndex = index,
+                contentDesc = valueDescription(label),
+                onClick = {
+                    if (!isCentered) {
+                        coroutineScope.launch {
+                            listState.animateScrollToItem(index)
                         }
-                        val scale = 1f - (0.14f * fraction)
-                        scaleX = scale
-                        scaleY = scale
-                        alpha = 1f - (0.45f * fraction)
                     }
-                    .selectable(
-                        selected = isCentered,
-                        role = Role.RadioButton,
-                        onClick = {
-                            if (!isCentered) {
-                                coroutineScope.launch {
-                                    listState.animateScrollToItem(index)
-                                }
-                            }
-                        },
-                    )
-                    .semantics {
-                        selected = isCentered
-                        contentDescription = valueDescription(label)
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = label,
-                    fontSize = fontSize,
-                    fontWeight = fontWeight,
-                    color = textColor,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
+                },
+            )
         }
+    }
+}
+
+@Composable
+private fun WheelItemRow(
+    label: String,
+    isCentered: Boolean,
+    distanceFromCenter: Int,
+    hideFromAccessibility: Boolean,
+    itemHeight: Dp,
+    listState: LazyListState,
+    itemIndex: Int,
+    contentDesc: String,
+    onClick: () -> Unit,
+) {
+    val textColor = when {
+        isCentered -> YakColors.OnSafeGreenTint
+        distanceFromCenter == 1 -> YakColors.TextPrimary
+        else -> YakColors.TextSecondary
+    }
+    val fontSize = when {
+        isCentered -> WHEEL_CENTER_FONT_SIZE
+        distanceFromCenter == 1 -> WHEEL_ADJACENT_FONT_SIZE
+        else -> WHEEL_OUTER_FONT_SIZE
+    }
+    val fontWeight = when {
+        isCentered -> FontWeight.ExtraBold
+        distanceFromCenter == 1 -> FontWeight.SemiBold
+        else -> FontWeight.Medium
+    }
+
+    val semanticsModifier = if (hideFromAccessibility) {
+        Modifier.clearAndSetSemantics {}
+    } else {
+        Modifier.semantics {
+            selected = isCentered
+            contentDescription = contentDesc
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(itemHeight)
+            .graphicsLayer {
+                val layoutInfo = listState.layoutInfo
+                val visibleItems = layoutInfo.visibleItemsInfo
+                val itemInfo = if (visibleItems.isNotEmpty()) {
+                    val approxIdx = itemIndex - visibleItems.first().index
+                    visibleItems.getOrNull(approxIdx)?.takeIf { it.index == itemIndex }
+                        ?: visibleItems.firstOrNull { it.index == itemIndex }
+                } else {
+                    null
+                }
+                val viewportHeight = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset)
+                    .coerceAtLeast(1)
+                val fraction = if (itemInfo != null) {
+                    val itemCenter = itemInfo.offset + itemInfo.size / 2f
+                    val viewportCenter = (layoutInfo.viewportStartOffset + layoutInfo.viewportEndOffset) / 2f
+                    (abs(itemCenter - viewportCenter) / (viewportHeight / 2f)).coerceIn(0f, 1f)
+                } else {
+                    1f
+                }
+                val scale = 1f - (WHEEL_SCALE_DROP_PER_HALF_VIEWPORT * fraction)
+                scaleX = scale
+                scaleY = scale
+            }
+            .selectable(
+                selected = isCentered,
+                role = Role.RadioButton,
+                onClick = onClick,
+            )
+            .then(semanticsModifier),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            fontSize = fontSize,
+            fontWeight = fontWeight,
+            color = textColor,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }

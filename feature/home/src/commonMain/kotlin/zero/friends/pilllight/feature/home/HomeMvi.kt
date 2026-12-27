@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -63,7 +64,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewModelScope
-import kotlin.time.Duration.Companion.days
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -118,24 +118,28 @@ import zero.friends.pilllight.domain.usecase.visibleCollapsedItems
 const val TIMELINE_PAGE_SIZE = 20
 const val TIMELINE_PREFETCH_THRESHOLD = 3
 
+private const val DAYS_IN_WEEK = 7L
+
 private val WEEKLY_PAGER_MIN_DAY: EpochDay = EpochDay(civilDateToEpochDay(CALENDAR_MIN_YEAR, 1, 1))
 private val WEEKLY_PAGER_MAX_DAY: EpochDay = EpochDay(civilDateToEpochDay(CALENDAR_MAX_YEAR, 12, 31))
-private val WEEKLY_PAGER_BASE_SUNDAY: EpochDay =
-    WEEKLY_PAGER_MIN_DAY - dayOfWeekSunday0(WEEKLY_PAGER_MIN_DAY.value).toLong()
-private val WEEKLY_PAGER_LAST_SUNDAY: EpochDay =
-    WEEKLY_PAGER_MAX_DAY - dayOfWeekSunday0(WEEKLY_PAGER_MAX_DAY.value).toLong()
-const val WEEKLY_PAGER_TOTAL_WEEKS: Int = 5271 // covers 2000-01..2100-12 Sundays inclusive
+
+private fun sundayOfWeek(epochDay: EpochDay): EpochDay =
+    epochDay - dayOfWeekSunday0(epochDay.value).toLong()
+
+private val WEEKLY_PAGER_BASE_SUNDAY: EpochDay = sundayOfWeek(WEEKLY_PAGER_MIN_DAY)
+private val WEEKLY_PAGER_LAST_SUNDAY: EpochDay = sundayOfWeek(WEEKLY_PAGER_MAX_DAY)
+private val WEEKLY_PAGER_MAX_PAGE: Int =
+    ((WEEKLY_PAGER_LAST_SUNDAY - WEEKLY_PAGER_BASE_SUNDAY) / DAYS_IN_WEEK).toInt()
+internal val WEEKLY_PAGER_TOTAL_WEEKS: Int = WEEKLY_PAGER_MAX_PAGE + 1
 
 internal fun epochDayToWeekPageIndex(epochDay: EpochDay): Int {
-    val sunday = epochDay - dayOfWeekSunday0(epochDay.value).toLong()
-    val maxPage = ((WEEKLY_PAGER_LAST_SUNDAY - WEEKLY_PAGER_BASE_SUNDAY) / 7L).toInt()
-    return ((sunday - WEEKLY_PAGER_BASE_SUNDAY) / 7L).toInt().coerceIn(0, maxPage)
+    val sunday = sundayOfWeek(epochDay)
+    return ((sunday - WEEKLY_PAGER_BASE_SUNDAY) / DAYS_IN_WEEK).toInt().coerceIn(0, WEEKLY_PAGER_MAX_PAGE)
 }
 
 internal fun weekPageIndexToSundayEpochDay(page: Int): EpochDay {
-    val maxPage = ((WEEKLY_PAGER_LAST_SUNDAY - WEEKLY_PAGER_BASE_SUNDAY) / 7L).toInt()
-    val clamped = page.coerceIn(0, maxPage)
-    return WEEKLY_PAGER_BASE_SUNDAY + (clamped * 7L)
+    val clamped = page.coerceIn(0, WEEKLY_PAGER_MAX_PAGE)
+    return WEEKLY_PAGER_BASE_SUNDAY + (clamped * DAYS_IN_WEEK)
 }
 
 enum class DoseCardStatus {
@@ -225,7 +229,7 @@ sealed interface HomeIntent : UiIntent {
     data object LoadOlderPage : HomeIntent
     data object LoadNewerPage : HomeIntent
     data class SelectCalendarDay(val epochDay: EpochDay) : HomeIntent
-    data class SwipeCalendarWeek(val weekStartEpochDay: EpochDay) : HomeIntent
+    data class SwipeCalendarWeek(val anchorEpochDay: EpochDay) : HomeIntent
     data class OnPagerCardVisible(val cardId: DoseCardId) : HomeIntent
     data object OpenMonthlyCalendar : HomeIntent
     data object DismissCalendarNotice : HomeIntent
@@ -305,7 +309,7 @@ class HomeViewModel(
             HomeIntent.LoadOlderPage -> loadOlderPage()
             HomeIntent.LoadNewerPage -> loadNewerPage()
             is HomeIntent.SelectCalendarDay -> handleSelectCalendarDay(intent.epochDay)
-            is HomeIntent.SwipeCalendarWeek -> handleSwipeCalendarWeek(intent.weekStartEpochDay)
+            is HomeIntent.SwipeCalendarWeek -> handleSwipeCalendarWeek(intent.anchorEpochDay)
             is HomeIntent.OnPagerCardVisible -> handlePagerCardVisible(intent.cardId)
             HomeIntent.OpenMonthlyCalendar -> {
                 val initialDay = currentState.selectedEpochDay ?: currentState.todayEpochDay
@@ -413,38 +417,46 @@ class HomeViewModel(
         todayEpochDay: EpochDay,
         todayStart: EpochMinute,
     ): Pair<List<CalendarDaySummary>, Map<Int, List<CalendarDaySummary>>> {
-        val currentSunday = anchorEpochDay - dayOfWeekSunday0(anchorEpochDay.value).toLong()
-        val prevSunday = currentSunday - 7L
-        val nextSunday = currentSunday + 7L
-        val weekSundays = listOf(prevSunday, currentSunday, nextSunday)
-            .filter {
-                val endDay = it + 6L
-                endDay >= WEEKLY_PAGER_MIN_DAY && it <= WEEKLY_PAGER_MAX_DAY
+        val currentSunday = sundayOfWeek(anchorEpochDay)
+        val inPagerRange = listOf(currentSunday - DAYS_IN_WEEK, currentSunday, currentSunday + DAYS_IN_WEEK)
+            .filter { sunday ->
+                val endDay = sunday + (DAYS_IN_WEEK - 1L)
+                endDay >= WEEKLY_PAGER_MIN_DAY && sunday <= WEEKLY_PAGER_MAX_DAY
             }
-            .ifEmpty { listOf(currentSunday) }
+        val weekSundays = inPagerRange.ifEmpty { listOf(currentSunday) }
         val windowStart = CalendarStatsCalculator.localDayStart(weekSundays.first(), todayEpochDay, todayStart)
-        val windowEndExclusive = CalendarStatsCalculator.localDayStart(weekSundays.last() + 7L, todayEpochDay, todayStart)
+        val windowEndExclusive = CalendarStatsCalculator.localDayStart(
+            weekSundays.last() + DAYS_IN_WEEK,
+            todayEpochDay,
+            todayStart,
+        )
         val weekRecords = medicationRepository.getSchedulesInRange(windowStart, windowEndExclusive)
         return withContext(calendarDispatcher) {
-            val byPage = LinkedHashMap<Int, List<CalendarDaySummary>>(weekSundays.size)
-            for (sunday in weekSundays) {
-                val range = (0L..6L).map { sunday + it }
-                val page = epochDayToWeekPageIndex(sunday)
-                byPage[page] = CalendarStatsCalculator.buildDaySummaries(
+            // Group once across the 3-week window rather than repeating groupBy per week.
+            val recordsByDay = weekRecords.groupBy { rec ->
+                CalendarStatsCalculator.epochDayForSlot(rec.scheduledAt, todayEpochDay, todayStart)
+            }
+            val currentDays = CalendarStatsCalculator.buildDaySummariesFromGrouped(
+                dayRange = (0L until DAYS_IN_WEEK).map { currentSunday + it },
+                recordsByDay = recordsByDay,
+                todayEpochDay = todayEpochDay,
+            )
+            val byPage = LinkedHashMap<Int, List<CalendarDaySummary>>(inPagerRange.size)
+            for (sunday in inPagerRange) {
+                val range = (0L until DAYS_IN_WEEK).map { sunday + it }
+                byPage[epochDayToWeekPageIndex(sunday)] = CalendarStatsCalculator.buildDaySummariesFromGrouped(
                     dayRange = range,
-                    records = weekRecords,
+                    recordsByDay = recordsByDay,
                     todayEpochDay = todayEpochDay,
-                    todayStart = todayStart,
                 )
             }
-            val currentDays = byPage[epochDayToWeekPageIndex(currentSunday)].orEmpty()
             currentDays to byPage
         }
     }
 
-    private fun handleSwipeCalendarWeek(weekStartEpochDay: EpochDay) {
-        val sunday = weekStartEpochDay - dayOfWeekSunday0(weekStartEpochDay.value).toLong()
-        val weekEnd = sunday + 6L
+    private fun handleSwipeCalendarWeek(anchorEpochDay: EpochDay) {
+        val sunday = sundayOfWeek(anchorEpochDay)
+        val weekEnd = sunday + (DAYS_IN_WEEK - 1L)
         if (weekEnd < WEEKLY_PAGER_MIN_DAY || sunday > WEEKLY_PAGER_MAX_DAY) return
         val currentSelected = currentState.selectedEpochDay
         if (currentSelected != null && currentSelected in sunday..weekEnd) return
@@ -454,12 +466,7 @@ class HomeViewModel(
             todayEpochDay
         } else {
             val weekdayOffset = currentSelected?.let { dayOfWeekSunday0(it.value).toLong() } ?: 0L
-            val candidate = sunday + weekdayOffset
-            when {
-                candidate < WEEKLY_PAGER_MIN_DAY -> WEEKLY_PAGER_MIN_DAY
-                candidate > WEEKLY_PAGER_MAX_DAY -> WEEKLY_PAGER_MAX_DAY
-                else -> candidate
-            }
+            (sunday + weekdayOffset).coerceIn(WEEKLY_PAGER_MIN_DAY, WEEKLY_PAGER_MAX_DAY)
         }
         val targetDate = epochDayToCivilDate(nextSelected.value)
         val inWindowCard = currentState.doseCards.firstOrNull {
@@ -488,7 +495,9 @@ class HomeViewModel(
 
         val (todayEpochDay, todayStart) = currentDayAnchor()
         val targetDate = epochDayToCivilDate(epochDay.value)
-        val existingDaySummary = currentState.weeklyDays.firstOrNull { it.epochDay == epochDay }
+        val existingDaySummary = currentState.weeklyDaysByPage[epochDayToWeekPageIndex(epochDay)]
+            ?.firstOrNull { it.epochDay == epochDay }
+            ?: currentState.weeklyDays.firstOrNull { it.epochDay == epochDay }
         val isOutsideCurrentWeek = existingDaySummary == null
         val inWindowCard = currentState.doseCards.firstOrNull {
             it.localEpochDay == epochDay && it.status == DoseCardStatus.ACTIVE
@@ -1594,45 +1603,15 @@ private fun WeeklyCalendarCard(
 ) {
     val anchorDay = selectedEpochDay ?: days.firstOrNull()?.epochDay ?: todayEpochDay
     val targetWeekPage = anchorDay?.let(::epochDayToWeekPageIndex)
-    val pagerState = rememberPagerState(
-        initialPage = targetWeekPage ?: 0,
-        pageCount = {
-            ((WEEKLY_PAGER_LAST_SUNDAY - WEEKLY_PAGER_BASE_SUNDAY) / 7L).toInt() + 1
+    val pagerState = rememberSyncedCalendarPagerState(
+        targetPage = targetWeekPage ?: 0,
+        pageCount = WEEKLY_PAGER_TOTAL_WEEKS,
+        onUserSettledPage = { settled ->
+            if (targetWeekPage != null) {
+                onSwipeWeek(weekPageIndexToSundayEpochDay(settled))
+            }
         },
     )
-    var programmaticTargetPage by remember { mutableStateOf<Int?>(null) }
-    val currentTargetWeekPage by rememberUpdatedState(targetWeekPage)
-    val currentOnSwipeWeek by rememberUpdatedState(onSwipeWeek)
-
-    LaunchedEffect(targetWeekPage) {
-        val target = targetWeekPage ?: return@LaunchedEffect
-        if (pagerState.currentPage != target) {
-            programmaticTargetPage = target
-            try {
-                if (kotlin.math.abs(pagerState.currentPage - target) <= 2) {
-                    pagerState.animateScrollToPage(target)
-                } else {
-                    pagerState.scrollToPage(target)
-                }
-            } finally {
-                if (programmaticTargetPage == target) {
-                    programmaticTargetPage = null
-                }
-            }
-        }
-    }
-
-    LaunchedEffect(pagerState) {
-        snapshotFlow { pagerState.settledPage }
-            .distinctUntilChanged()
-            .collect { settled ->
-                val pendingTarget = programmaticTargetPage
-                if (pendingTarget != null && settled != pendingTarget) return@collect
-                if (currentTargetWeekPage != null && settled != currentTargetWeekPage) {
-                    currentOnSwipeWeek(weekPageIndexToSundayEpochDay(settled))
-                }
-            }
-    }
 
     Column(
         modifier = modifier
@@ -1688,104 +1667,23 @@ private fun WeeklyCalendarCard(
                 key = { it },
                 modifier = Modifier.fillMaxWidth(),
             ) { page ->
+                val fallbackDays = remember(page, todayEpochDay) {
+                    buildSkeletonWeekDays(page = page, todayEpochDay = todayEpochDay)
+                }
                 val pageDays = daysByPage[page]
-                    ?: if (page == targetWeekPage && days.isNotEmpty()) {
-                        days
-                    } else {
-                        remember(page, todayEpochDay) {
-                            val sunday = weekPageIndexToSundayEpochDay(page)
-                            (0L..6L).map { offset ->
-                                val day = sunday + offset
-                                CalendarDaySummary(
-                                    epochDay = day,
-                                    date = epochDayToCivilDate(day.value),
-                                    weekdaySunday0 = offset.toInt(),
-                                    status = CalendarDayStatus.NoSchedule,
-                                    takenCount = 0,
-                                    totalCount = 0,
-                                    isToday = day == todayEpochDay,
-                                )
-                            }
-                        }
-                    }
+                    ?: if (page == targetWeekPage && days.isNotEmpty()) days else fallbackDays
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     pageDays.forEach { day ->
-                        val isSelected = day.epochDay == selectedEpochDay
-                        val weekdayColor = calendarWeekdayColor(day.weekdaySunday0, defaultColor = YakColors.TextSecondary)
-                        val statusLabel = calendarStatusLabel(day.status)
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 68.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (isSelected) YakColors.SafeGreenTint else Color.Transparent)
-                                .then(
-                                    if (isSelected) {
-                                        Modifier.border(1.5.dp, YakColors.SafeGreen, RoundedCornerShape(12.dp))
-                                    } else {
-                                        Modifier
-                                    },
-                                )
-                                .clickable(
-                                    role = Role.Button,
-                                    onClickLabel = "${day.date.month}월 ${day.date.day}일 선택",
-                                ) { onSelectDay(day.epochDay) }
-                                .semantics(mergeDescendants = true) {
-                                    selected = isSelected
-                                    contentDescription = buildString {
-                                        append("${day.date.month}월 ${day.date.day}일 ")
-                                        append(KOREAN_WEEKDAYS[day.weekdaySunday0])
-                                        append("요일")
-                                        if (day.isToday) append(", 오늘")
-                                        append(", $statusLabel")
-                                    }
-                                }
-                                .testTag("${YakTestTags.HOME_WEEKLY_DAY_PREFIX}${day.epochDay}")
-                                .padding(vertical = 6.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
-                        ) {
-                            Text(
-                                text = KOREAN_WEEKDAYS[day.weekdaySunday0],
-                                fontSize = 11.sp,
-                                fontWeight = if (day.isToday || isSelected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (day.isToday) YakColors.OnSafeGreenTint else weekdayColor,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .size(26.dp)
-                                    .then(
-                                        if (day.isToday && !isSelected) {
-                                            Modifier
-                                                .clip(CircleShape)
-                                                .border(1.5.dp, YakColors.SafeGreen, CircleShape)
-                                        } else {
-                                            Modifier
-                                        },
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = day.date.day.toString(),
-                                    fontSize = 13.5.sp,
-                                    fontWeight = if (isSelected || day.isToday) FontWeight.ExtraBold else FontWeight.Bold,
-                                    color = if (isSelected) {
-                                        YakColors.OnSafeGreenTint
-                                    } else {
-                                        calendarWeekdayColor(day.weekdaySunday0, defaultColor = YakColors.TextPrimary)
-                                    },
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
-                            WeeklyCalendarStatusIndicator(status = day.status)
-                        }
+                        WeeklyDayCell(
+                            day = day,
+                            isSelected = day.epochDay == selectedEpochDay,
+                            onSelectDay = onSelectDay,
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
             }
@@ -1825,6 +1723,105 @@ private fun WeeklyCalendarCard(
                 )
             }
         }
+    }
+}
+
+private fun buildSkeletonWeekDays(
+    page: Int,
+    todayEpochDay: EpochDay?,
+): List<CalendarDaySummary> {
+    val sunday = weekPageIndexToSundayEpochDay(page)
+    return (0L until DAYS_IN_WEEK).map { offset ->
+        val day = sunday + offset
+        CalendarDaySummary(
+            epochDay = day,
+            date = epochDayToCivilDate(day.value),
+            weekdaySunday0 = offset.toInt(),
+            status = CalendarDayStatus.NoSchedule,
+            takenCount = 0,
+            totalCount = 0,
+            isToday = day == todayEpochDay,
+        )
+    }
+}
+
+@Composable
+private fun WeeklyDayCell(
+    day: CalendarDaySummary,
+    isSelected: Boolean,
+    onSelectDay: (EpochDay) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val weekdayColor = calendarWeekdayColor(day.weekdaySunday0, defaultColor = YakColors.TextSecondary)
+    val statusLabel = calendarStatusLabel(day.status)
+    Column(
+        modifier = modifier
+            .heightIn(min = 68.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (isSelected) YakColors.SafeGreenTint else Color.Transparent)
+            .then(
+                if (isSelected) {
+                    Modifier.border(1.5.dp, YakColors.SafeGreen, RoundedCornerShape(12.dp))
+                } else {
+                    Modifier
+                },
+            )
+            .clickable(
+                role = Role.Button,
+                onClickLabel = "${day.date.month}월 ${day.date.day}일 선택",
+            ) { onSelectDay(day.epochDay) }
+            .semantics(mergeDescendants = true) {
+                selected = isSelected
+                contentDescription = buildString {
+                    append("${day.date.month}월 ${day.date.day}일 ")
+                    append(KOREAN_WEEKDAYS[day.weekdaySunday0])
+                    append("요일")
+                    if (day.isToday) append(", 오늘")
+                    append(", $statusLabel")
+                }
+            }
+            .testTag("${YakTestTags.HOME_WEEKLY_DAY_PREFIX}${day.epochDay}")
+            .padding(vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+    ) {
+        Text(
+            text = KOREAN_WEEKDAYS[day.weekdaySunday0],
+            fontSize = 11.sp,
+            fontWeight = if (day.isToday || isSelected) FontWeight.Bold else FontWeight.Medium,
+            color = if (day.isToday) YakColors.OnSafeGreenTint else weekdayColor,
+            maxLines = 1,
+            softWrap = false,
+        )
+        Box(
+            modifier = Modifier
+                .defaultMinSize(minWidth = 26.dp, minHeight = 26.dp)
+                .then(
+                    if (day.isToday && !isSelected) {
+                        Modifier
+                            .clip(CircleShape)
+                            .border(1.5.dp, YakColors.SafeGreen, CircleShape)
+                    } else {
+                        Modifier
+                    },
+                )
+                .padding(horizontal = 4.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = day.date.day.toString(),
+                fontSize = 13.5.sp,
+                fontWeight = if (isSelected || day.isToday) FontWeight.ExtraBold else FontWeight.Bold,
+                color = if (isSelected) {
+                    YakColors.OnSafeGreenTint
+                } else {
+                    calendarWeekdayColor(day.weekdaySunday0, defaultColor = YakColors.TextPrimary)
+                },
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+        WeeklyCalendarStatusIndicator(status = day.status)
     }
 }
 

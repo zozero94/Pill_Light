@@ -25,7 +25,10 @@ import zero.friends.pilllight.domain.repository.MedicationRepository
 import zero.friends.pilllight.domain.usecase.CalendarStatsCalculator
 import zero.friends.pilllight.domain.usecase.formatCombinedBagTitle
 
-private data class YearMonth(val year: Int, val month: Int)
+private data class YearMonth(val year: Int, val month: Int) {
+    fun previous(): YearMonth = if (month == 1) YearMonth(year - 1, 12) else YearMonth(year, month - 1)
+    fun next(): YearMonth = if (month == 12) YearMonth(year + 1, 1) else YearMonth(year, month + 1)
+}
 private data class CalendarSelection(val yearMonth: YearMonth, val selectedDay: EpochDay)
 
 class MonthlyCalendarViewModel(
@@ -92,23 +95,13 @@ class MonthlyCalendarViewModel(
             MonthlyCalendarIntent.NavigateBack -> sendEffect(MonthlyCalendarEffect.NavigateBack)
 
             MonthlyCalendarIntent.PreviousMonth -> {
-                val current = selectionFlow.value.yearMonth
-                val nextYm = if (current.month == 1) {
-                    YearMonth(current.year - 1, 12)
-                } else {
-                    YearMonth(current.year, current.month - 1)
-                }
+                val nextYm = selectionFlow.value.yearMonth.previous()
                 if (nextYm.year < CALENDAR_MIN_YEAR) return
                 moveToMonth(nextYm)
             }
 
             MonthlyCalendarIntent.NextMonth -> {
-                val current = selectionFlow.value.yearMonth
-                val nextYm = if (current.month == 12) {
-                    YearMonth(current.year + 1, 1)
-                } else {
-                    YearMonth(current.year, current.month + 1)
-                }
+                val nextYm = selectionFlow.value.yearMonth.next()
                 if (nextYm.year > CALENDAR_MAX_YEAR) return
                 moveToMonth(nextYm)
             }
@@ -175,17 +168,7 @@ class MonthlyCalendarViewModel(
 
         val monthKey = Triple(timelineVersion, todayEpochDay, yearMonth)
         if (cachedWindowKey != monthKey) {
-            val prevYm = if (yearMonth.month == 1) {
-                YearMonth(yearMonth.year - 1, 12)
-            } else {
-                YearMonth(yearMonth.year, yearMonth.month - 1)
-            }
-            val nextYm = if (yearMonth.month == 12) {
-                YearMonth(yearMonth.year + 1, 1)
-            } else {
-                YearMonth(yearMonth.year, yearMonth.month + 1)
-            }
-            val windowMonths = listOf(prevYm, yearMonth, nextYm).filter {
+            val windowMonths = listOf(yearMonth.previous(), yearMonth, yearMonth.next()).filter {
                 it.year in CALENDAR_MIN_YEAR..CALENDAR_MAX_YEAR
             }
             val firstRange = CalendarStatsCalculator.monthDayRange(windowMonths.first().year, windowMonths.first().month)
@@ -196,23 +179,21 @@ class MonthlyCalendarViewModel(
 
             val currentRange = CalendarStatsCalculator.monthDayRange(yearMonth.year, yearMonth.month)
             val (daysByPage, currentMonthRecords) = withContext(calendarDispatcher) {
+                // Group once across the 3-month window instead of repeating groupBy per month.
+                val recordsByDay = fetchedWindowRecords.groupBy { rec ->
+                    CalendarStatsCalculator.epochDayForSlot(rec.scheduledAt, todayEpochDay, todayStart)
+                }
                 val map = LinkedHashMap<Int, List<CalendarDaySummary>>(windowMonths.size)
                 for (ym in windowMonths) {
                     val range = CalendarStatsCalculator.monthDayRange(ym.year, ym.month)
                     val pageIdx = yearMonthToPageIndex(ym.year, ym.month)
-                    map[pageIdx] = CalendarStatsCalculator.buildDaySummaries(
+                    map[pageIdx] = CalendarStatsCalculator.buildDaySummariesFromGrouped(
                         dayRange = range,
-                        records = fetchedWindowRecords,
+                        recordsByDay = recordsByDay,
                         todayEpochDay = todayEpochDay,
-                        todayStart = todayStart,
                     )
                 }
-                val currentStartDay = currentRange.first()
-                val currentEndDay = currentRange.last()
-                val filteredCurrent = fetchedWindowRecords.filter { rec ->
-                    val day = CalendarStatsCalculator.epochDayForSlot(rec.scheduledAt, todayEpochDay, todayStart)
-                    day in currentStartDay..currentEndDay
-                }
+                val filteredCurrent = currentRange.flatMap { day -> recordsByDay[day].orEmpty() }
                 map to filteredCurrent
             }
             cachedMonthRecords = currentMonthRecords
