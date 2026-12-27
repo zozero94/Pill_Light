@@ -36,6 +36,7 @@ import zero.friends.pilllight.core.model.ItemSeq
 import zero.friends.pilllight.core.model.PrescriptionId
 import zero.friends.pilllight.core.model.RestoreBagSchedule
 import zero.friends.pilllight.core.model.ScanClassificationDiagnostics
+import zero.friends.pilllight.core.model.ScannedDrugDosage
 import zero.friends.pilllight.core.model.ScannedPrescription
 import zero.friends.pilllight.core.model.ScheduleId
 import zero.friends.pilllight.core.model.TakeDoseOutcome
@@ -1095,12 +1096,21 @@ class EdgeBagScannerRepository(
             )
         }
 
+        val drugDosages = parsed.drugDosages.mapNotNull { dto ->
+            ScannedDrugDosage(
+                itemSeq = dto.itemSeq,
+                dailyCount = dto.dailyCount,
+                totalDays = dto.totalDays,
+            ).normalizedOrNull()
+        }
+
         return ScannedPrescription(
             drugs = parsed.drugs,
             dailyCount = parsed.dailyCount.coerceIn(1, zero.friends.pilllight.core.model.CustomScheduleSpec.MAX_DAILY_COUNT),
             totalDays = parsed.totalDays.coerceIn(1, zero.friends.pilllight.core.model.CustomScheduleSpec.MAX_TOTAL_DAYS),
             mealRelation = parsed.mealRelation.ifBlank { "식후 30분" },
             diagnostics = diagnostics,
+            drugDosages = drugDosages,
         )
     }
 

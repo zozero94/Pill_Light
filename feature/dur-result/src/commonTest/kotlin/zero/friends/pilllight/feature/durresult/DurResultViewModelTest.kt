@@ -21,6 +21,7 @@ import zero.friends.pilllight.core.model.IngredientCode
 import zero.friends.pilllight.core.model.ItemSeq
 import zero.friends.pilllight.core.model.MedicationId
 import zero.friends.pilllight.core.model.PrescriptionId
+import zero.friends.pilllight.core.model.ScannedDrugDosage
 import zero.friends.pilllight.core.model.ScannedPrescription
 import zero.friends.pilllight.core.testing.FakeAlarmScheduler
 import zero.friends.pilllight.core.testing.FakeBagScannerRepository
@@ -843,5 +844,73 @@ class DurResultViewModelTest {
         assertEquals(3, vm.state.value.prescription?.drugs?.size)
         assertEquals(DurSignal.DANGER, vm.state.value.durResult.overallSignal)
         assertTrue(vm.state.value.hasBlockingConflicts)
+    }
+
+    @Test
+    fun mixedDosageBannerDialogAndAutoDismissOnRemovalWork() = runTest(dispatcher) {
+        val fluconazole = DrugSummary(ItemSeq("1"), "푸루나졸캡슐50밀리그램", IngredientCode("A"), "플루코나졸")
+        val plavix = DrugSummary(ItemSeq("2"), "플라빅스정75밀리그램", IngredientCode("B"), "클로피도그렐")
+        val pelubi = DrugSummary(ItemSeq("3"), "펠루비서방정", IngredientCode("C"), "펠루비프로펜")
+        val eyeDrop = DrugSummary(ItemSeq("4"), "뉴히알유니점안액0.15%", IngredientCode("D"), "히알루론산")
+
+        val uniformVm = DurResultViewModel(
+            bagScannerRepository = FakeBagScannerRepository(
+                ScannedPrescription(
+                    drugs = listOf(fluconazole, plavix),
+                    dailyCount = 1,
+                    totalDays = 30,
+                    drugDosages = listOf(
+                        ScannedDrugDosage(ItemSeq("1"), dailyCount = 1, totalDays = 30),
+                        ScannedDrugDosage(ItemSeq("2"), dailyCount = 1, totalDays = 30),
+                    ),
+                ),
+            ),
+            medicationRepository = FakeMedicationRepository(),
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(10 * 60L), hour = 10, minute = 0),
+        )
+        uniformVm.onIntent(DurResultIntent.StartAnalysis)
+        advanceUntilIdle()
+        assertFalse(uniformVm.state.value.hasMixedDrugDosages)
+
+        val mixedVm = DurResultViewModel(
+            bagScannerRepository = FakeBagScannerRepository(
+                ScannedPrescription(
+                    drugs = listOf(fluconazole, plavix, pelubi, eyeDrop),
+                    dailyCount = 1,
+                    totalDays = 90,
+                    drugDosages = listOf(
+                        ScannedDrugDosage(ItemSeq("1"), dailyCount = 1, totalDays = 12),
+                        ScannedDrugDosage(ItemSeq("2"), dailyCount = 1, totalDays = 90),
+                        ScannedDrugDosage(ItemSeq("3"), dailyCount = 2, totalDays = 20),
+                        ScannedDrugDosage(ItemSeq("4"), dailyCount = 2, totalDays = 30),
+                    ),
+                ),
+            ),
+            medicationRepository = FakeMedicationRepository(),
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(10 * 60L), hour = 10, minute = 0),
+        )
+        mixedVm.onIntent(DurResultIntent.StartAnalysis)
+        advanceUntilIdle()
+        mixedVm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+
+        assertTrue(mixedVm.state.value.hasMixedDrugDosages)
+        mixedVm.onIntent(DurResultIntent.OpenMixedDosageGuide)
+        assertEquals(DurSheetState.MixedDosageGuideDialog, mixedVm.state.value.sheetState)
+
+        // Remove 3 drugs leaving only plavix (1x/day, 90 days) -> banner hides & dialog auto-dismisses
+        mixedVm.onIntent(DurResultIntent.RemoveRecognizedDrug(ItemSeq("1")))
+        mixedVm.onIntent(DurResultIntent.RemoveRecognizedDrug(ItemSeq("3")))
+        mixedVm.onIntent(DurResultIntent.RemoveRecognizedDrug(ItemSeq("4")))
+        advanceUntilIdle()
+
+        assertFalse(mixedVm.state.value.hasMixedDrugDosages)
+        assertEquals(DurSheetState.Hidden, mixedVm.state.value.sheetState)
+        assertEquals(1, mixedVm.state.value.prescription?.dailyCount)
+        assertEquals(90, mixedVm.state.value.prescription?.totalDays)
+        assertEquals(90, mixedVm.state.value.alarmPlan?.totalDoses)
     }
 }

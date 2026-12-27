@@ -451,12 +451,148 @@ data class ScanClassificationDiagnostics(
 )
 
 @Serializable
+data class ScannedDrugDosage(
+    val itemSeq: ItemSeq,
+    val dailyCount: Int? = null,
+    val totalDays: Int? = null,
+) {
+    fun normalizedOrNull(): ScannedDrugDosage? {
+        if (itemSeq.isBlank()) return null
+        val safeDaily = dailyCount?.takeIf { it in 1..CustomScheduleSpec.MAX_DAILY_COUNT }
+        val safeDays = totalDays?.takeIf { it in 1..CustomScheduleSpec.MAX_TOTAL_DAYS }
+        if (safeDaily == null && safeDays == null) return null
+        return ScannedDrugDosage(itemSeq = itemSeq, dailyCount = safeDaily, totalDays = safeDays)
+    }
+}
+
+@Serializable
 data class ScannedPrescription(
     val drugs: List<DrugSummary>,
     val dailyCount: Int,
     val totalDays: Int,
     val mealRelation: String = "식후 30분",
     val diagnostics: ScanClassificationDiagnostics? = null,
+    val drugDosages: List<ScannedDrugDosage> = emptyList(),
 ) {
     val totalDoses: Int get() = (dailyCount * totalDays).coerceAtLeast(1)
+
+    fun hasMixedDrugDosages(targetDrugs: List<DrugSummary> = drugs): Boolean {
+        if (targetDrugs.size < 2 || drugDosages.isEmpty()) return false
+        val targetSeqs = targetDrugs.map { it.itemSeq }.toSet()
+        val matched = drugDosages
+            .mapNotNull { it.normalizedOrNull() }
+            .filter { it.itemSeq in targetSeqs }
+        if (matched.size < 2) return false
+        val distinctDaily = matched.mapNotNull { it.dailyCount }.toSet()
+        val distinctDays = matched.mapNotNull { it.totalDays }.toSet()
+        return distinctDaily.size > 1 || distinctDays.size > 1
+    }
+
+    fun withUpdatedDrugs(
+        updatedDrugs: List<DrugSummary>,
+        replacedSeqPair: Pair<ItemSeq, ItemSeq>? = null,
+    ): ScannedPrescription {
+        val remappedDosages = if (drugDosages.isEmpty()) {
+            emptyList()
+        } else {
+            val remainingSeqs = updatedDrugs.map { it.itemSeq }.toSet()
+            val seen = HashSet<ItemSeq>()
+            buildList {
+                for (raw in drugDosages) {
+                    val normalized = raw.normalizedOrNull() ?: continue
+                    val nextSeq = if (replacedSeqPair != null && normalized.itemSeq == replacedSeqPair.first) {
+                        replacedSeqPair.second
+                    } else {
+                        normalized.itemSeq
+                    }
+                    if (nextSeq in remainingSeqs && seen.add(nextSeq)) {
+                        add(normalized.copy(itemSeq = nextSeq))
+                    }
+                }
+            }
+        }
+
+        val (nextDaily, nextDays) = resolveRepresentativeSchedule(
+            drugs = updatedDrugs,
+            dosages = remappedDosages,
+            fallbackDaily = dailyCount,
+            fallbackDays = totalDays,
+        )
+
+        return copy(
+            drugs = updatedDrugs,
+            dailyCount = nextDaily,
+            totalDays = nextDays,
+            drugDosages = remappedDosages,
+        )
+    }
+
+    private companion object {
+        data class PairKey(val daily: Int, val days: Int)
+        data class GroupStat<T>(val key: T, var count: Int, var hasOral: Boolean)
+
+        fun resolveRepresentativeSchedule(
+            drugs: List<DrugSummary>,
+            dosages: List<ScannedDrugDosage>,
+            fallbackDaily: Int,
+            fallbackDays: Int,
+        ): Pair<Int, Int> {
+            val safeFallbackDaily = fallbackDaily.coerceIn(1, CustomScheduleSpec.MAX_DAILY_COUNT)
+            val safeFallbackDays = fallbackDays.coerceIn(1, CustomScheduleSpec.MAX_TOTAL_DAYS)
+            if (dosages.isEmpty()) return safeFallbackDaily to safeFallbackDays
+
+            val nonPillBySeq = drugs.associate { it.itemSeq to it.isNonPillDosageForm }
+            val complete = dosages.filter { it.dailyCount != null && it.totalDays != null }
+            if (complete.isNotEmpty()) {
+                val stats = LinkedHashMap<PairKey, GroupStat<PairKey>>()
+                for (item in complete) {
+                    val key = PairKey(item.dailyCount!!, item.totalDays!!)
+                    val isOral = nonPillBySeq[item.itemSeq] != true
+                    val existing = stats[key]
+                    if (existing != null) {
+                        existing.count += 1
+                        if (isOral) existing.hasOral = true
+                    } else {
+                        stats[key] = GroupStat(key = key, count = 1, hasOral = isOral)
+                    }
+                }
+                val best = stats.values.sortedWith(
+                    compareByDescending<GroupStat<PairKey>> { it.count }
+                        .thenByDescending { it.hasOral }
+                        .thenByDescending { it.key.daily == safeFallbackDaily && it.key.days == safeFallbackDays }
+                        .thenByDescending { it.key.days }
+                        .thenByDescending { it.key.daily },
+                ).first()
+                return best.key.daily to best.key.days
+            }
+
+            val bestDaily = dosages
+                .mapNotNull { item -> item.dailyCount?.let { it to (nonPillBySeq[item.itemSeq] != true) } }
+                .let { pickBestAxis(it, safeFallbackDaily) }
+            val bestDays = dosages
+                .mapNotNull { item -> item.totalDays?.let { it to (nonPillBySeq[item.itemSeq] != true) } }
+                .let { pickBestAxis(it, safeFallbackDays) }
+            return bestDaily to bestDays
+        }
+
+        fun pickBestAxis(values: List<Pair<Int, Boolean>>, fallback: Int): Int {
+            if (values.isEmpty()) return fallback
+            val stats = LinkedHashMap<Int, GroupStat<Int>>()
+            for ((value, isOral) in values) {
+                val existing = stats[value]
+                if (existing != null) {
+                    existing.count += 1
+                    if (isOral) existing.hasOral = true
+                } else {
+                    stats[value] = GroupStat(key = value, count = 1, hasOral = isOral)
+                }
+            }
+            return stats.values.sortedWith(
+                compareByDescending<GroupStat<Int>> { it.count }
+                    .thenByDescending { it.hasOral }
+                    .thenByDescending { it.key == fallback }
+                    .thenByDescending { it.key },
+            ).first().key
+        }
+    }
 }

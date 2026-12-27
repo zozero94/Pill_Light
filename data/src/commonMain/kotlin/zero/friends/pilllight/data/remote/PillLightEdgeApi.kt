@@ -167,11 +167,19 @@ data class EdgeParseDiagnosticsDto(
 )
 
 @Serializable
+data class EdgeScannedDrugDosageDto(
+    val itemSeq: ItemSeq,
+    val dailyCount: Int? = null,
+    val totalDays: Int? = null,
+)
+
+@Serializable
 data class EdgeBagParseResponse(
     val drugs: List<DrugSummary> = emptyList(),
     val dailyCount: Int = 3,
     val totalDays: Int = 3,
     val mealRelation: String = "식후 30분",
+    val drugDosages: List<EdgeScannedDrugDosageDto> = emptyList(),
     val contraindicationPairs: List<EdgeContraindicationDto> = emptyList(),
     val diagnostics: EdgeParseDiagnosticsDto? = null,
 )

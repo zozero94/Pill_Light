@@ -48,9 +48,11 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.AlertDialog
 import androidx.compose.material.Button
 import androidx.compose.material.ButtonDefaults
 import androidx.compose.material.Text
+import androidx.compose.material.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -138,6 +140,7 @@ sealed interface DurScheduleSelection {
 sealed interface DurSheetState {
     data object Hidden : DurSheetState
     data object CustomSchedule : DurSheetState
+    data object MixedDosageGuideDialog : DurSheetState
 }
 
 private fun DurAlert.isRegistrationBlocking(): Boolean =
@@ -197,6 +200,10 @@ data class DurEvaluatedContent(
         }
         if (matched > 0) matched else durResult.alerts.size
     }
+
+    val hasMixedDrugDosages: Boolean = prescription.hasMixedDrugDosages(
+        targetDrugs = if (hasBlockingConflicts && safeDrugs.isNotEmpty()) safeDrugs else prescription.drugs,
+    )
 }
 
 sealed interface DurAnalysisPhase {
@@ -278,6 +285,7 @@ data class DurResultUiState(
     val hasBlockingConflicts: Boolean get() = evaluatedContent?.hasBlockingConflicts == true
     val isEfficacyOnlyWarn: Boolean get() = evaluatedContent?.isEfficacyOnlyWarn == true
     val unverifiedDrugCount: Int get() = evaluatedContent?.unverifiedDrugCount ?: 0
+    val hasMixedDrugDosages: Boolean get() = evaluatedContent?.hasMixedDrugDosages == true
     val safeDrugs: List<DrugSummary> get() = evaluatedContent?.safeDrugs.orEmpty()
     val conflictingDrugCount: Int get() = evaluatedContent?.conflictingDrugCount ?: 0
 }
@@ -289,6 +297,8 @@ sealed interface DurResultIntent : UiIntent {
     data object OpenCustomScheduleSheet : DurResultIntent
     data object DismissCustomScheduleSheet : DurResultIntent
     data class ApplyCustomSchedule(val spec: CustomScheduleSpec) : DurResultIntent
+    data object OpenMixedDosageGuide : DurResultIntent
+    data object DismissMixedDosageGuide : DurResultIntent
     data object DismissTooltip : DurResultIntent
     data class RemoveRecognizedDrug(val itemSeq: ItemSeq) : DurResultIntent
     data object RequestAddDrug : DurResultIntent
@@ -353,6 +363,15 @@ class DurResultViewModel(
                 updateState { copy(sheetState = DurSheetState.Hidden) }
             }
             is DurResultIntent.ApplyCustomSchedule -> applyCustomSchedule(intent.spec)
+            DurResultIntent.OpenMixedDosageGuide -> {
+                if (currentState.phase is DurAnalysisPhase.RegisteringAlarms || !currentState.hasMixedDrugDosages) return
+                updateState { copy(sheetState = DurSheetState.MixedDosageGuideDialog) }
+            }
+            DurResultIntent.DismissMixedDosageGuide -> {
+                if (currentState.sheetState is DurSheetState.MixedDosageGuideDialog) {
+                    updateState { copy(sheetState = DurSheetState.Hidden) }
+                }
+            }
             DurResultIntent.DismissTooltip -> {
                 if (currentState.phase is DurAnalysisPhase.RegisteringAlarms) return
                 updateEvaluatedContent { if (isTooltipVisible) copy(isTooltipVisible = false) else this }
@@ -580,8 +599,12 @@ class DurResultViewModel(
             }
         }
         val nextGeneration = currentState.durCheckGeneration + 1
+        val updatedPrescription = currentPrescription.withUpdatedDrugs(
+            updatedDrugs = replaced,
+            replacedSeqPair = oldItemSeq to replacement.itemSeq,
+        )
         val updatedContent = currentContent.copy(
-            prescription = currentPrescription.copy(drugs = replaced),
+            prescription = updatedPrescription,
             isTooltipVisible = false,
         )
         reevaluateJob?.cancel()
@@ -656,11 +679,31 @@ class DurResultViewModel(
         }
 
         // Update prescription synchronously so rapid consecutive taps never resurrect removed drugs
+        val (hour, minute) = clockProvider.currentHourMinute()
+        val nowMin = clockProvider.nowEpochMinutes()
         updateEvaluatedContent {
+            val updatedPrescription = this.prescription.withUpdatedDrugs(remaining)
+            val scheduleChanged = updatedPrescription.dailyCount != this.prescription.dailyCount ||
+                updatedPrescription.totalDays != this.prescription.totalDays
+            val nextAlarmPlan = if (scheduleChanged && scheduleSelection is DurScheduleSelection.Preset) {
+                DoseScheduleCalculator.buildAlarmPlan(
+                    firstSlot = selectedSlot,
+                    now = nowMin,
+                    dailyCount = updatedPrescription.dailyCount,
+                    totalDoses = updatedPrescription.totalDoses,
+                    localHourMinute = hour to minute,
+                )
+            } else {
+                alarmPlan
+            }
             copy(
-                prescription = this.prescription.copy(drugs = remaining),
+                prescription = updatedPrescription,
+                alarmPlan = nextAlarmPlan,
                 isTooltipVisible = false,
             )
+        }
+        if (currentState.sheetState is DurSheetState.MixedDosageGuideDialog && !currentState.hasMixedDrugDosages) {
+            updateState { copy(sheetState = DurSheetState.Hidden) }
         }
 
         reevaluateJob = viewModelScope.launch {
@@ -1023,6 +1066,7 @@ fun DurResultScreen(
                                 isCompactConflictMode = state.hasConflicts,
                                 onSelectSlot = { slot -> onIntent(DurResultIntent.SelectFirstDoseSlot(slot)) },
                                 onOpenCustomSchedule = { onIntent(DurResultIntent.OpenCustomScheduleSheet) },
+                                onOpenMixedDosageGuide = { onIntent(DurResultIntent.OpenMixedDosageGuide) },
                                 onDismissTooltip = { onIntent(DurResultIntent.DismissTooltip) },
                             )
                         }
@@ -1108,6 +1152,47 @@ fun DurResultScreen(
                 initialSpec = initialSpec,
                 onApply = { spec -> onIntent(DurResultIntent.ApplyCustomSchedule(spec)) },
                 onBack = { onIntent(DurResultIntent.DismissCustomScheduleSheet) },
+            )
+        }
+
+        if (state.sheetState is DurSheetState.MixedDosageGuideDialog) {
+            AlertDialog(
+                onDismissRequest = { onIntent(DurResultIntent.DismissMixedDosageGuide) },
+                modifier = Modifier.testTag(YakTestTags.DUR_MIXED_DOSAGE_DIALOG),
+                title = {
+                    Text(
+                        text = "알람을 약마다 따로 받고 싶다면?",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = YakColors.TextPrimary,
+                    )
+                },
+                text = {
+                    Text(
+                        text = "한 봉투로 등록하면 선택한 일정 하나로 함께 알림이 울려요.\n\n" +
+                            "일정이 다른 약은 아래 약품 목록에서 [✕]로 먼저 빼고 등록한 뒤, 홈이나 내 약봉투의 [+]로 각각 등록해 주세요.",
+                        fontSize = 14.sp,
+                        lineHeight = 21.sp,
+                        color = YakColors.TextSecondary,
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = { onIntent(DurResultIntent.DismissMixedDosageGuide) },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag(YakTestTags.DUR_MIXED_DOSAGE_DIALOG_CONFIRM_BTN),
+                    ) {
+                        Text(
+                            text = "확인",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = YakColors.OnSafeGreenTint,
+                        )
+                    }
+                },
+                shape = RoundedCornerShape(20.dp),
+                backgroundColor = YakColors.CardWhite,
             )
         }
     }
@@ -1669,6 +1754,7 @@ private fun FirstDoseSelectionCard(
     isCompactConflictMode: Boolean,
     onSelectSlot: (FirstDoseSlot) -> Unit,
     onOpenCustomSchedule: () -> Unit,
+    onOpenMixedDosageGuide: () -> Unit,
     onDismissTooltip: () -> Unit,
 ) {
     val cardTitle = when {
@@ -1715,6 +1801,55 @@ private fun FirstDoseSelectionCard(
                     fontWeight = FontWeight.SemiBold,
                     color = YakColors.OnSafeGreenTint,
                 )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = state.hasMixedDrugDosages,
+            enter = fadeIn(tween(durationMillis = 220)),
+            exit = fadeOut(tween(durationMillis = 180)) +
+                shrinkVertically(animationSpec = tween(durationMillis = 200)),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(YakColors.WarnYellowTint)
+                    .border(1.dp, YakColors.WarnYellow.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                    .clickable(enabled = !state.isRegisteringAlarms, role = Role.Button) {
+                        onOpenMixedDosageGuide()
+                    }
+                    .padding(start = 12.dp, end = 2.dp, top = 4.dp, bottom = 4.dp)
+                    .testTag(YakTestTags.DUR_MIXED_DOSAGE_BANNER),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = "약마다 복용 일수·횟수가 달라요. 알람은 아래 일정 하나로 같이 울려요.",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    lineHeight = 18.sp,
+                    color = YakColors.OnWarnYellowTint,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(vertical = 6.dp),
+                )
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .clickable(enabled = !state.isRegisteringAlarms, role = Role.Button) {
+                            onOpenMixedDosageGuide()
+                        }
+                        .semantics { contentDescription = "개별 알람 등록 방법 안내" }
+                        .testTag(YakTestTags.DUR_MIXED_DOSAGE_INFO_BTN),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    InfoCircleOutlineIcon(
+                        tint = YakColors.OnWarnYellowTint,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
         }
 
@@ -2204,6 +2339,32 @@ private fun ScannedDrugCard(
             RemoveRecognizedDrugButton(drug = drug, enabled = actionsEnabled, onRemoveClick = onRemoveClick)
         }
     }
+}
+
+@Composable
+private fun InfoCircleOutlineIcon(
+    tint: Color,
+    modifier: Modifier = Modifier,
+) {
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val strokeWidth = 1.7.dp.toPx()
+            val stroke = Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            val w = size.width
+            val h = size.height
+            val center = Offset(w * 0.50f, h * 0.50f)
+            val radius = (minOf(w, h) * 0.50f) - strokeWidth * 0.7f
+            val dotCenter = Offset(w * 0.50f, h * 0.30f)
+            val dotRadius = strokeWidth * 0.65f
+            val lineStart = Offset(w * 0.50f, h * 0.45f)
+            val lineEnd = Offset(w * 0.50f, h * 0.71f)
+            onDrawBehind {
+                drawCircle(color = tint, radius = radius, center = center, style = stroke)
+                drawCircle(color = tint, radius = dotRadius, center = dotCenter)
+                drawLine(color = tint, start = lineStart, end = lineEnd, strokeWidth = strokeWidth, cap = StrokeCap.Round)
+            }
+        },
+    )
 }
 
 @Composable

@@ -61,6 +61,9 @@ class EdgeBagScannerRepositoryTest {
                           "dailyCount": 3,
                           "totalDays": 5,
                           "mealRelation": "식후 30분",
+                          "drugDosages": [
+                            { "itemSeq": "202000123", "dailyCount": 3, "totalDays": 5 }
+                          ],
                           "contraindicationPairs": [
                             { "codeA": "M040001", "codeB": "M099999", "reason": "병용금기" }
                           ],

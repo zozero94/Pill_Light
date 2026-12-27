@@ -909,10 +909,13 @@ fun PillLightApp(
                     var logStage by remember(durVm) { mutableStateOf(DurResultLogStage.WAITING_FOR_SPIN) }
 
                     backHandler(route == currentRoute && !isQuickSearchOpen) {
-                        if (durState.sheetState is DurSheetState.CustomSchedule) {
-                            durVm.onIntent(DurResultIntent.DismissCustomScheduleSheet)
-                        } else {
-                            mainSubRouteName = MainSubRoute.HOME.name
+                        when (durState.sheetState) {
+                            DurSheetState.CustomSchedule ->
+                                durVm.onIntent(DurResultIntent.DismissCustomScheduleSheet)
+                            DurSheetState.MixedDosageGuideDialog ->
+                                durVm.onIntent(DurResultIntent.DismissMixedDosageGuide)
+                            DurSheetState.Hidden ->
+                                mainSubRouteName = MainSubRoute.HOME.name
                         }
                     }
 
