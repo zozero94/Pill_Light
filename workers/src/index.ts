@@ -902,7 +902,7 @@ async function executeBagParsePipeline(params: {
   const unmatchedFallbackCount = drugs.length - mfdsMatchedCount;
   const mfdsBrandMismatchBlockedCount = enrichedResults.filter((r) => r.brandMismatchBlocked).length;
   const pillImageCount = drugs.filter((d) => Boolean(d.pillImageUrl)).length;
-  const nonPillFormCount = enrichedResults.filter((r) => r.isNonPill).length;
+  const nonPillFormCount = mergedEntries.filter((entry) => entry.isNonPill).length;
   const mfdsTimeoutCount = enrichedResults.filter((r) => r.hadMfdsFailure).length;
   const diagnostics: ParseDiagnosticsDto = {
     modelUsed: modelUsedLabel,
