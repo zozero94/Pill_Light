@@ -24,12 +24,12 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -48,6 +48,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -60,6 +61,7 @@ import zero.friends.pilllight.core.designsystem.YakCloseIconButton
 import zero.friends.pilllight.core.designsystem.YakColors
 import zero.friends.pilllight.core.designsystem.YakCustomScheduleScreen
 import zero.friends.pilllight.core.designsystem.YakTestTags
+import zero.friends.pilllight.core.model.BagFolder
 import zero.friends.pilllight.core.model.CustomScheduleSpec
 import zero.friends.pilllight.core.model.DrugSummary
 import zero.friends.pilllight.core.model.DurSignal
@@ -117,8 +119,16 @@ fun BagDetailScreen(
                 Row(
                     modifier = Modifier
                         .weight(1f)
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .clickable(role = Role.Button) { onIntent(BagDetailIntent.OpenRenameSheet) }
+                        .clickable(
+                            enabled = !state.isMutating,
+                            role = Role.Button,
+                            onClickLabel = "이름 수정",
+                        ) {
+                            onIntent(BagDetailIntent.OpenRenameSheet)
+                        }
+                        .testTag(YakTestTags.BAG_DETAIL_RENAME_BTN)
                         .padding(horizontal = 6.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -136,16 +146,20 @@ fun BagDetailScreen(
                         text = "✎",
                         fontSize = 14.sp,
                         color = YakColors.TextMuted,
+                        modifier = Modifier.clearAndSetSemantics {},
                     )
                 }
 
                 if (!state.isCompleted && state.folders.isNotEmpty()) {
                     Box(
                         modifier = Modifier
-                            .heightIn(min = 38.dp)
+                            .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(999.dp))
                             .background(YakColors.SoftSurfaceChip)
-                            .clickable(role = Role.Button) { onIntent(BagDetailIntent.OpenFolderSheet) }
+                            .clickable(enabled = !state.isMutating, role = Role.Button) {
+                                onIntent(BagDetailIntent.OpenFolderSheet)
+                            }
+                            .testTag(YakTestTags.BAG_DETAIL_FOLDER_BTN)
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -173,9 +187,10 @@ fun BagDetailScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .background(YakColors.SafeGreenTint)
-                            .clickable { onIntent(BagDetailIntent.DismissFeedbackBanner) }
+                            .clickable(role = Role.Button) { onIntent(BagDetailIntent.DismissFeedbackBanner) }
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
@@ -237,7 +252,17 @@ fun BagDetailScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .toggleable(
+                                    value = state.alarmEnabled,
+                                    enabled = !state.isMutating,
+                                    role = Role.Switch,
+                                    onValueChange = { onIntent(BagDetailIntent.ToggleAlarm(it)) },
+                                )
+                                .testTag(YakTestTags.BAG_DETAIL_ALARM_SWITCH),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -249,14 +274,14 @@ fun BagDetailScreen(
                             )
                             Switch(
                                 checked = state.alarmEnabled,
-                                onCheckedChange = { onIntent(BagDetailIntent.ToggleAlarm(it)) },
+                                onCheckedChange = null,
+                                enabled = !state.isMutating,
                                 colors = SwitchDefaults.colors(
                                     checkedThumbColor = Color.White,
                                     checkedTrackColor = YakColors.SafeGreen,
                                     uncheckedThumbColor = Color.White,
                                     uncheckedTrackColor = YakColors.BorderSubtle,
                                 ),
-                                modifier = Modifier.testTag(YakTestTags.BAG_DETAIL_ALARM_SWITCH),
                             )
                         }
 
@@ -264,13 +289,15 @@ fun BagDetailScreen(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(YakColors.SafeGreenTint)
-                                    .clickable(role = Role.Button) {
+                                    .clickable(enabled = !state.isMutating, role = Role.Button) {
                                         onIntent(BagDetailIntent.OpenScheduleSheet)
                                     }
                                     .padding(horizontal = 12.dp, vertical = 10.dp)
                                     .testTag(YakTestTags.BAG_DETAIL_EDIT_SCHEDULE_BTN),
+                                contentAlignment = Alignment.CenterStart,
                             ) {
                                 Text(
                                     text = "${state.alarmTimesSummary} · ${state.mealRelation} ›",
@@ -325,12 +352,13 @@ fun BagDetailScreen(
                                 )
                                 Box(
                                     modifier = Modifier
-                                        .heightIn(min = 42.dp)
+                                        .heightIn(min = 48.dp)
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(YakColors.SafeGreenTint)
-                                        .clickable(role = Role.Button) {
+                                        .clickable(enabled = !state.isMutating, role = Role.Button) {
                                             onIntent(BagDetailIntent.TakePrnDose)
                                         }
+                                        .testTag(YakTestTags.BAG_DETAIL_PRN_TAKE_BTN)
                                         .padding(horizontal = 14.dp, vertical = 8.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
@@ -362,10 +390,14 @@ fun BagDetailScreen(
                         if (state.isMerged && !state.isCompleted) {
                             Box(
                                 modifier = Modifier
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(8.dp))
-                                    .clickable(role = Role.Button) { onIntent(BagDetailIntent.UnmergeGroup) }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    .clickable(enabled = !state.isMutating, role = Role.Button) {
+                                        onIntent(BagDetailIntent.UnmergeGroup)
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
                                     .testTag(YakTestTags.BAG_DETAIL_UNMERGE_BTN),
+                                contentAlignment = Alignment.Center,
                             ) {
                                 Text(
                                     text = "묶음 분리",
@@ -399,8 +431,10 @@ fun BagDetailScreen(
                             .heightIn(min = 52.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(YakColors.DangerRedTint)
-                            .clickable(role = Role.Button) { onIntent(BagDetailIntent.OpenDeleteConfirm) }
-                            .testTag(YakTestTags.BAG_DETAIL_COMPLETE_BTN),
+                            .clickable(enabled = !state.isMutating, role = Role.Button) {
+                                onIntent(BagDetailIntent.OpenDeleteConfirm)
+                            }
+                            .testTag(YakTestTags.BAG_DETAIL_DELETE_BTN),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
@@ -417,7 +451,9 @@ fun BagDetailScreen(
                             .heightIn(min = 52.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(YakColors.DangerRedTint)
-                            .clickable(role = Role.Button) { onIntent(BagDetailIntent.CompleteGroup) }
+                            .clickable(enabled = !state.isMutating, role = Role.Button) {
+                                onIntent(BagDetailIntent.CompleteGroup)
+                            }
                             .testTag(YakTestTags.BAG_DETAIL_COMPLETE_BTN),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -458,8 +494,8 @@ fun BagDetailScreen(
                 val defaultDaily = state.dailyCount.coerceIn(1, CustomScheduleSpec.MAX_DAILY_COUNT)
                 val fallbackTimes = DoseScheduleCalculator.defaultTimesForDailyCount(defaultDaily)
                 val initialSpec = state.savedScheduleSpec ?: CustomScheduleSpec(
-                    startDayOffset = state.startDayOffset,
-                    dailyTimesMinuteOfDay = state.customDailyTimesMinuteOfDay.ifEmpty { fallbackTimes },
+                    startDayOffset = 0,
+                    dailyTimesMinuteOfDay = fallbackTimes,
                     totalDays = (state.totalDoses / defaultDaily)
                         .coerceIn(1, CustomScheduleSpec.MAX_TOTAL_DAYS),
                 )
@@ -586,6 +622,7 @@ private fun RenameBagTitleSheet(
                 .background(YakColors.CardWhite)
                 .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
                 .pointerInput(Unit) { detectTapGestures {} }
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 18.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -614,13 +651,18 @@ private fun RenameBagTitleSheet(
                     singleLine = true,
                     textStyle = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Bold, color = YakColors.TextPrimary),
                     cursorBrush = SolidColor(YakColors.SafeGreen),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(YakTestTags.BAG_DETAIL_RENAME_INPUT),
                 )
             }
             Button(
                 onClick = onSave,
                 enabled = input.trim().isNotEmpty(),
-                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp)
+                    .testTag(YakTestTags.BAG_DETAIL_RENAME_SAVE_BTN),
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(
                     backgroundColor = YakColors.SafeGreen,
@@ -636,7 +678,7 @@ private fun RenameBagTitleSheet(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SelectBagFolderSheet(
-    folders: List<zero.friends.pilllight.core.model.BagFolder>,
+    folders: List<BagFolder>,
     selectedFolderId: FolderId?,
     onSelect: (FolderId?) -> Unit,
     onDismiss: () -> Unit,
@@ -656,6 +698,7 @@ private fun SelectBagFolderSheet(
                 .background(YakColors.CardWhite)
                 .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
                 .pointerInput(Unit) { detectTapGestures {} }
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 18.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -686,11 +729,15 @@ private fun SelectBagFolderSheet(
 private fun FilterChipSimple(label: String, selected: Boolean, onClick: () -> Unit) {
     Box(
         modifier = Modifier
-            .heightIn(min = 42.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(if (selected) YakColors.SafeGreen else YakColors.CanvasBg)
             .border(1.dp, if (selected) YakColors.SafeGreen else YakColors.BorderSubtle, RoundedCornerShape(999.dp))
-            .clickable(role = Role.Button, onClick = onClick)
+            .selectable(
+                selected = selected,
+                role = Role.RadioButton,
+                onClick = onClick,
+            )
             .padding(horizontal = 14.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -723,6 +770,7 @@ private fun ConfirmDeleteSheet(
                 .background(YakColors.CardWhite)
                 .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
                 .pointerInput(Unit) { detectTapGestures {} }
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 18.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -743,7 +791,8 @@ private fun ConfirmDeleteSheet(
                         .heightIn(min = 50.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(YakColors.SoftSurfaceChip)
-                        .clickable(role = Role.Button, onClick = onDismiss),
+                        .clickable(role = Role.Button, onClick = onDismiss)
+                        .testTag(YakTestTags.BAG_DETAIL_DELETE_CANCEL_BTN),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text("취소", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = YakColors.TextSecondary)
@@ -754,7 +803,8 @@ private fun ConfirmDeleteSheet(
                         .heightIn(min = 50.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(YakColors.DangerRed)
-                        .clickable(role = Role.Button, onClick = onConfirm),
+                        .clickable(role = Role.Button, onClick = onConfirm)
+                        .testTag(YakTestTags.BAG_DETAIL_DELETE_CONFIRM_BTN),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text("삭제", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White)

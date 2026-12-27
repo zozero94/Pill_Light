@@ -47,6 +47,7 @@ data class YakColorPalette(
     val textPrimary: Color,
     val textSecondary: Color,
     val textMuted: Color,
+    val calendarSaturdayBlue: Color,
     val borderSubtle: Color,
     val dividerSubtle: Color,
 )
@@ -85,6 +86,7 @@ val LightYakColors = YakColorPalette(
     textPrimary = Color(0xFF141B2B),
     textSecondary = Color(0xFF3E4A3D),
     textMuted = Color(0xFF6B7280), // WCAG AA 4.60:1 on CanvasBg
+    calendarSaturdayBlue = Color(0xFF2563EB),
     borderSubtle = Color(0xFFE2E8E4),
     dividerSubtle = Color(0xFFEEF2EF),
 )
@@ -126,6 +128,7 @@ val DarkYakColors = YakColorPalette(
     textPrimary = Color(0xFFF3F6FA),
     textSecondary = Color(0xFFA7B4C4),
     textMuted = Color(0xFF7B8899),
+    calendarSaturdayBlue = Color(0xFF60A5FA), // WCAG AA 7.53:1 on CardWhite (#18202B)
     borderSubtle = Color(0xFF283342),
     dividerSubtle = Color(0xFF222C3A),
 )
@@ -211,6 +214,7 @@ object YakColors {
     val TextPrimary: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.textPrimary
     val TextSecondary: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.textSecondary
     val TextMuted: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.textMuted
+    val CalendarSaturdayBlue: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.calendarSaturdayBlue
     val BorderSubtle: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.borderSubtle
     val DividerSubtle: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.dividerSubtle
 }
@@ -225,6 +229,8 @@ object YakTestTags {
     const val HOME_ADD_SUPPLEMENT_BTN = "home_add_supplement_btn"
     const val HOME_SETTINGS_BTN = "home_settings_btn"
     const val HOME_EXPAND_DRUGS_BTN_PREFIX = "home_expand_drugs_btn_"
+    const val HOME_DOSE_CARD_PREFIX = "home_dose_card_"
+    const val HOME_DOSE_DRUG_ROW_PREFIX = "home_dose_drug_row_"
     const val NAV_TAB_HOME = "nav_tab_home"
     const val NAV_TAB_CAMERA = "nav_tab_camera"
     const val NAV_TAB_MY_BAGS = "nav_tab_my_bags"
@@ -250,6 +256,24 @@ object YakTestTags {
     const val DUR_DISMISS_WITHOUT_ALARM_BTN = "dur_dismiss_without_alarm_btn"
     const val DUR_QUICK_ADD_BTN = "dur_quick_add_btn"
     const val DUR_CUSTOM_SCHEDULE_BTN = "dur_custom_schedule_btn"
+    const val CUSTOM_SCHEDULE_BACK_BTN = "custom_schedule_back_btn"
+    const val CUSTOM_SCHEDULE_START_TODAY_BTN = "custom_schedule_start_today_btn"
+    const val CUSTOM_SCHEDULE_START_TOMORROW_BTN = "custom_schedule_start_tomorrow_btn"
+    const val CUSTOM_SCHEDULE_START_CALENDAR_BTN = "custom_schedule_start_calendar_btn"
+    const val CUSTOM_SCHEDULE_DAYS_STEPPER = "custom_schedule_days_stepper"
+    const val CUSTOM_SCHEDULE_INTERVAL_STEPPER = "custom_schedule_interval_stepper"
+    const val CUSTOM_SCHEDULE_DAILY_COUNT_STEPPER = "custom_schedule_daily_count_stepper"
+    const val CUSTOM_SCHEDULE_TAB_PREFIX = "custom_schedule_tab_"
+    const val CUSTOM_SCHEDULE_WEEKDAY_PREFIX = "custom_schedule_weekday_"
+    const val CUSTOM_SCHEDULE_TIME_ROW_PREFIX = "custom_schedule_time_row_"
+    const val CUSTOM_SCHEDULE_CALENDAR_DIALOG = "custom_schedule_calendar_dialog"
+    const val CUSTOM_SCHEDULE_CALENDAR_PREV_BTN = "custom_schedule_calendar_prev_btn"
+    const val CUSTOM_SCHEDULE_CALENDAR_NEXT_BTN = "custom_schedule_calendar_next_btn"
+    const val CUSTOM_SCHEDULE_CALENDAR_DAY_PREFIX = "custom_schedule_calendar_day_"
+    const val CUSTOM_SCHEDULE_CALENDAR_CLOSE_BTN = "custom_schedule_calendar_close_btn"
+    const val CUSTOM_SCHEDULE_TIME_DIALOG = "custom_schedule_time_dialog"
+    const val CUSTOM_SCHEDULE_TIME_CONFIRM_BTN = "custom_schedule_time_confirm_btn"
+    const val CUSTOM_SCHEDULE_TIME_CANCEL_BTN = "custom_schedule_time_cancel_btn"
     const val CUSTOM_SCHEDULE_APPLY_BTN = "custom_schedule_apply_btn"
     const val PILL_ZOOM_RESET_BTN = "pill_zoom_reset_btn"
 
@@ -272,10 +296,18 @@ object YakTestTags {
     const val MY_BAGS_CARD_PREFIX = "my_bags_card_"
     const val MY_BAGS_PRN_TAKE_PREFIX = "my_bags_prn_take_"
     const val BAG_DETAIL_BACK_BTN = "bag_detail_back_btn"
+    const val BAG_DETAIL_RENAME_BTN = "bag_detail_rename_btn"
+    const val BAG_DETAIL_FOLDER_BTN = "bag_detail_folder_btn"
     const val BAG_DETAIL_ALARM_SWITCH = "bag_detail_alarm_switch"
     const val BAG_DETAIL_EDIT_SCHEDULE_BTN = "bag_detail_edit_schedule_btn"
+    const val BAG_DETAIL_PRN_TAKE_BTN = "bag_detail_prn_take_btn"
     const val BAG_DETAIL_UNMERGE_BTN = "bag_detail_unmerge_btn"
     const val BAG_DETAIL_COMPLETE_BTN = "bag_detail_complete_btn"
+    const val BAG_DETAIL_DELETE_BTN = "bag_detail_delete_btn"
+    const val BAG_DETAIL_RENAME_INPUT = "bag_detail_rename_input"
+    const val BAG_DETAIL_RENAME_SAVE_BTN = "bag_detail_rename_save_btn"
+    const val BAG_DETAIL_DELETE_CONFIRM_BTN = "bag_detail_delete_confirm_btn"
+    const val BAG_DETAIL_DELETE_CANCEL_BTN = "bag_detail_delete_cancel_btn"
     const val MY_BAGS_DRAG_HINT_BANNER = "my_bags_drag_hint_banner"
     const val MY_BAGS_DRAG_HINT_CLOSE_BTN = "my_bags_drag_hint_close_btn"
     const val MY_BAGS_FEEDBACK_BANNER = "my_bags_feedback_banner"

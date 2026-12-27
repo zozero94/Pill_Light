@@ -206,9 +206,12 @@ class MyBagsViewModel(
             MyBagsIntent.CancelDrag -> updateState { copy(dragState = CardDragState.Idle) }
 
             is MyBagsIntent.OpenCardActionSheet -> {
-                val card = (currentState.activeCards + currentState.completedCards)
-                    .firstOrNull { it.cardGroupId == intent.cardGroupId } ?: return
-                sendEffect(MyBagsEffect.OpenBagDetail(card.cardGroupId))
+                val primaryPool = if (currentState.isCompletedTab) currentState.completedCards else currentState.activeCards
+                val fallbackPool = if (currentState.isCompletedTab) currentState.activeCards else currentState.completedCards
+                val card = primaryPool.firstOrNull { it.cardGroupId == intent.cardGroupId }
+                    ?: fallbackPool.firstOrNull { it.cardGroupId == intent.cardGroupId }
+                    ?: return
+                sendEffect(MyBagsEffect.OpenBagDetail(card.bagDetailTarget))
             }
 
             MyBagsIntent.CloseCardActionSheet -> {
@@ -514,7 +517,7 @@ class MyBagsViewModel(
             }
             val nextSheetState = when (val s = sheetState) {
                 is MyBagsSheetState.CardQuickAction -> {
-                    val refreshed = allCards.firstOrNull { it.cardGroupId == s.card.cardGroupId }
+                    val refreshed = allCards.firstOrNull { it.bagDetailTarget == s.card.bagDetailTarget }
                     if (refreshed != null) MyBagsSheetState.CardQuickAction(refreshed) else MyBagsSheetState.Hidden
                 }
                 else -> s
@@ -571,14 +574,17 @@ class MyBagsViewModel(
         }
 
         val title = if (isMerged) {
-            byRx.values.joinToString(" + ") { rxMeds -> resolveBagTitle(rxMeds) }
+            byRx.values.map { rxMeds -> resolveBagTitle(rxMeds) }.distinct().joinToString(" + ")
         } else {
             resolveBagTitle(group)
         }
 
         val sampleNextAlarm = group.mapNotNull { it.scheduledOrNull?.nextAlarmAt }.minOrNull()
+        val persistedSpec = if (!isMerged) group.firstNotNullOfOrNull { it.customScheduleSpec } else null
         val alarmChipText = if (!anyAlarmEnabled || isCompleted || sampleNextAlarm == null) {
             null
+        } else if (persistedSpec != null) {
+            DoseScheduleCalculator.formatSpecWithTimesSummary(persistedSpec)
         } else {
             formatDailyScheduleChip(maxDaily, sampleNextAlarm, nowMin, localHm)
         }
@@ -652,14 +658,16 @@ class MyBagsViewModel(
         nextAlarmAt: EpochMinute,
         nowMin: EpochMinute,
         localHm: Pair<Int, Int>,
-    ): String = when {
-        dailyCount >= 3 -> "하루 3번 (08:00 · 12:30 · 18:30)"
-        dailyCount == 2 -> "하루 2번 (08:00 · 18:30)"
-        else -> {
+    ): String {
+        val safeDaily = dailyCount.coerceIn(1, zero.friends.pilllight.core.model.CustomScheduleSpec.MAX_DAILY_COUNT)
+        if (safeDaily == 1) {
             val minutesPerDay = 1.days.inWholeMinutes
             val todayStart = nowMin - clockTime(localHm.first, localHm.second)
             val minuteOfDay = ((((nextAlarmAt - todayStart) % minutesPerDay) + minutesPerDay) % minutesPerDay).toInt()
-            "하루 1번 (${DoseScheduleCalculator.formatMinuteOfDayKorean(minuteOfDay)})"
+            return "하루 1번 (${DoseScheduleCalculator.formatMinuteOfDayKorean(minuteOfDay)})"
         }
+        val timesText = DoseScheduleCalculator.defaultTimesForDailyCount(safeDaily)
+            .joinToString(" · ") { DoseScheduleCalculator.formatMinuteOfDayKorean(it) }
+        return "하루 ${safeDaily}번 ($timesText)"
     }
 }

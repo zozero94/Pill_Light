@@ -197,13 +197,13 @@ class MyBagsViewModelTest {
         advanceUntilIdle()
 
         assertEquals(2, vm.state.value.activeCardCount)
-        val bundled = vm.state.value.activeCards.first { it.cardGroupId == CardGroupId("rx-ibu") }
+        val bundled = vm.state.value.activeCards.first { it.cardGroupId == CardGroupId("grp-rx-ibu") }
         assertTrue(bundled.isMerged)
         assertEquals(2, bundled.mergedBagCount)
         assertTrue(vm.state.value.dragHintDismissed)
 
         // Unmerge restores 3 individual cards
-        vm.onIntent(MyBagsIntent.UnmergeCardGroup(CardGroupId("rx-ibu")))
+        vm.onIntent(MyBagsIntent.UnmergeCardGroup(CardGroupId("grp-rx-ibu")))
         advanceUntilIdle()
         assertEquals(3, vm.state.value.activeCardCount)
     }

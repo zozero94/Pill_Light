@@ -11,6 +11,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import zero.friends.pilllight.core.model.ActiveMedication
+import zero.friends.pilllight.core.model.BagDetailTarget
 import zero.friends.pilllight.core.model.CardGroupId
 import zero.friends.pilllight.core.model.CustomScheduleSpec
 import zero.friends.pilllight.core.model.DosageSchedule
@@ -131,6 +132,85 @@ class BagDetailViewModelTest {
             zero.friends.pilllight.core.model.DoseRecurrence.Weekly(setOf(4)),
             vm.state.value.savedScheduleSpec?.recurrence,
         )
+
+        // Turning alarm OFF then reopening a fresh ViewModel instance and turning ON must restore
+        // the persisted 28-day weekly schedule from repository (not from in-memory cache).
+        vm.onIntent(BagDetailIntent.ToggleAlarm(false))
+        advanceUntilIdle()
+        assertFalse(vm.state.value.alarmEnabled)
+
+        val reopenedVm = BagDetailViewModel(
+            cardGroupId = CardGroupId("g-1"),
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(catalog),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(9 * 60L), hour = 9, minute = 0),
+            alarmScheduler = FakeAlarmScheduler(),
+            durDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+        assertFalse(reopenedVm.state.value.alarmEnabled)
+
+        reopenedVm.onIntent(BagDetailIntent.ToggleAlarm(true))
+        advanceUntilIdle()
+        assertTrue(reopenedVm.state.value.alarmEnabled)
+        assertEquals("매주 목요일 (오전 9:00)", reopenedVm.state.value.alarmTimesSummary)
+        assertEquals(
+            zero.friends.pilllight.core.model.DoseRecurrence.Weekly(setOf(4)),
+            reopenedVm.state.value.savedScheduleSpec?.recurrence,
+        )
+    }
+
+    @Test
+    fun mergedLegacyNullSpecAndCustomSpecDoesNotOverwriteGroupWithSingleChildSpec() = runTest(dispatcher) {
+        val medRepo = FakeMedicationRepository()
+        val morning = EpochMinute(8 * 60L)
+        val lunch = EpochMinute(12 * 60L + 30L)
+        val dinner = EpochMinute(18 * 60L + 30L)
+        medRepo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("m-legacy"),
+                    prescriptionId = PrescriptionId("rx-legacy"),
+                    drug = DrugSummary(ItemSeq("1"), "내과처방약"),
+                    schedule = DosageSchedule.Scheduled(3, 3, 3, morning),
+                    cardGroupId = CardGroupId("grp-mixed"),
+                    customScheduleSpec = null,
+                ),
+            ),
+            alarmEpochMinutes = listOf(morning, lunch, dinner),
+        )
+        medRepo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("m-custom"),
+                    prescriptionId = PrescriptionId("rx-custom"),
+                    drug = DrugSummary(ItemSeq("2"), "영양제"),
+                    schedule = DosageSchedule.Scheduled(1, 1, 1, morning),
+                    cardGroupId = CardGroupId("grp-mixed"),
+                    customScheduleSpec = CustomScheduleSpec(
+                        startDayOffset = 0,
+                        dailyTimesMinuteOfDay = listOf(8 * 60),
+                        totalDays = 30,
+                    ),
+                ),
+            ),
+            alarmEpochMinutes = listOf(morning),
+        )
+
+        val vm = BagDetailViewModel(
+            cardGroupId = CardGroupId("grp-mixed"),
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(7 * 60L), hour = 7, minute = 0),
+            alarmScheduler = FakeAlarmScheduler(),
+            durDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+
+        assertTrue(vm.state.value.isMerged)
+        // Must infer unified 3x/day schedule from pending alarms instead of adopting the 1x/day supplement spec
+        assertEquals(3, vm.state.value.savedScheduleSpec?.dailyCount)
+        assertTrue(vm.state.value.alarmTimesSummary.contains("매일 3번"))
     }
 
     @Test
@@ -166,9 +246,9 @@ class BagDetailViewModelTest {
         assertTrue(medRepo.getActiveMedications().single().isCompleted)
         assertTrue(BagDetailEffect.NavigateBack in effects)
 
-        // Completed cards use their prescriptionId as effectiveCardGroupId when reopened from Completed tab
+        // Completed cards use BagDetailTarget.CompletedBag(prescriptionId) when reopened from Completed tab or Home past card
         val completedVm = BagDetailViewModel(
-            cardGroupId = CardGroupId("rx-1"),
+            target = BagDetailTarget.CompletedBag(PrescriptionId("rx-1")),
             medicationRepository = medRepo,
             evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
             clockProvider = FakeClockProvider(),

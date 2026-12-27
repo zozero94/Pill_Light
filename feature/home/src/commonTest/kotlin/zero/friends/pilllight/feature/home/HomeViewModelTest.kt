@@ -9,6 +9,8 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import zero.friends.pilllight.core.model.ActiveMedication
+import zero.friends.pilllight.core.model.BagDetailTarget
+import zero.friends.pilllight.core.model.CardGroupId
 import zero.friends.pilllight.core.model.DosageSchedule
 import zero.friends.pilllight.core.model.DrugSummary
 import zero.friends.pilllight.core.model.EpochMinute
@@ -569,5 +571,52 @@ class HomeViewModelTest {
 
         vm.onIntent(HomeIntent.OpenSettings)
         assertEquals(HomeEffect.NavigateToSettings, vm.effect.first())
+    }
+
+    @Test
+    fun wholeCardDetailTargetDistinguishesActiveGroupFromCompletedPastBag() = runTest(dispatcher) {
+        val medRepo = FakeMedicationRepository()
+        val pastSlot = EpochMinute(8 * 60L)
+        val activeSlot = EpochMinute(12 * 60L + 30L)
+        // Completed prescription with same drug itemSeq as active prescription must NOT hijack active card target
+        medRepo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("rx-old-0"),
+                    prescriptionId = PrescriptionId("rx-old"),
+                    drug = DrugSummary(ItemSeq("1"), "타이레놀정"),
+                    schedule = DosageSchedule.Scheduled(1, 0, 1, pastSlot),
+                    completedAt = pastSlot,
+                ),
+            ),
+            alarmEpochMinutes = listOf(pastSlot),
+        )
+        medRepo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("rx-now-0"),
+                    prescriptionId = PrescriptionId("rx-now"),
+                    drug = DrugSummary(ItemSeq("1"), "타이레놀정"),
+                    schedule = DosageSchedule.Scheduled(1, 1, 1, activeSlot),
+                    cardGroupId = CardGroupId("grp-rx-now"),
+                ),
+            ),
+            alarmEpochMinutes = listOf(activeSlot),
+        )
+
+        val vm = HomeViewModel(
+            medicationRepository = medRepo,
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(epochMinutes = activeSlot, hour = 12, minute = 30),
+        )
+        advanceUntilIdle()
+
+        val pastCard = vm.state.value.doseCards.first { it.status == DoseCardStatus.PAST }
+        val activeCard = vm.state.value.doseCards.first { it.status == DoseCardStatus.ACTIVE }
+        assertEquals(BagDetailTarget.CompletedBag(PrescriptionId("rx-old")), pastCard.bagDetailTarget)
+        assertEquals(BagDetailTarget.ActiveGroup(CardGroupId("grp-rx-now")), activeCard.bagDetailTarget)
+
+        vm.onIntent(HomeIntent.OpenBagDetail(activeCard.bagDetailTarget!!))
+        assertEquals(HomeEffect.OpenBagDetail(BagDetailTarget.ActiveGroup(CardGroupId("grp-rx-now"))), vm.effect.first())
     }
 }

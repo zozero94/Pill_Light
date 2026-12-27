@@ -2,7 +2,7 @@ package zero.friends.pilllight.shared.di
 
 import me.tatarka.inject.annotations.Component
 import me.tatarka.inject.annotations.Provides
-import zero.friends.pilllight.core.model.CardGroupId
+import zero.friends.pilllight.core.model.BagDetailTarget
 import zero.friends.pilllight.core.mvi.ClockProvider
 import zero.friends.pilllight.data.di.DataComponent
 import zero.friends.pilllight.data.di.createDataComponent
@@ -124,9 +124,9 @@ abstract class AppComponent(
         evaluateDurSignalUseCase: EvaluateDurSignalUseCase,
         clockProvider: ClockProvider,
         alarmScheduler: AlarmScheduler,
-    ): (CardGroupId) -> BagDetailViewModel = { cardGroupId ->
+    ): (BagDetailTarget) -> BagDetailViewModel = { target ->
         BagDetailViewModel(
-            cardGroupId = cardGroupId,
+            target = target,
             medicationRepository = medicationRepository,
             evaluateDurSignalUseCase = evaluateDurSignalUseCase,
             clockProvider = clockProvider,
@@ -137,7 +137,7 @@ abstract class AppComponent(
     abstract val onboardingViewModelFactory: () -> OnboardingViewModel
     abstract val homeViewModelFactory: () -> HomeViewModel
     abstract val myBagsViewModelFactory: () -> MyBagsViewModel
-    abstract val bagDetailViewModelFactory: (CardGroupId) -> BagDetailViewModel
+    abstract val bagDetailViewModelFactory: (BagDetailTarget) -> BagDetailViewModel
     abstract val cameraViewModelFactory: () -> CameraViewModel
     abstract val durResultViewModelFactory: () -> DurResultViewModel
     abstract val medicineSearchViewModelFactory: (Int, SearchPurpose) -> MedicineSearchViewModel

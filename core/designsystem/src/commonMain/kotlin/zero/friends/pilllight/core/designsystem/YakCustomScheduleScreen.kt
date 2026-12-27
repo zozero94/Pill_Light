@@ -3,6 +3,7 @@ package zero.friends.pilllight.core.designsystem
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,11 +21,13 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -38,9 +41,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,142 +71,85 @@ import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
 import zero.friends.pilllight.core.model.CustomScheduleSpec
 import zero.friends.pilllight.core.model.DoseRecurrence
+import zero.friends.pilllight.core.model.KOREAN_WEEKDAYS
+import zero.friends.pilllight.core.model.civilDateToEpochDay
 import zero.friends.pilllight.core.model.clockTime
+import zero.friends.pilllight.core.model.dayOfWeekSunday0
+import zero.friends.pilllight.core.model.daysInCivilMonth
+import zero.friends.pilllight.core.model.defaultSlotMinutesForDailyCount
+import zero.friends.pilllight.core.model.epochDayToCivilDate
+import zero.friends.pilllight.core.model.evaluateWindowPreview
+import zero.friends.pilllight.core.model.formatKoreanClockMinute
+import zero.friends.pilllight.core.model.formatMonthDayShortKorean
 
-private val KOREAN_WEEKDAYS = listOf("일", "월", "화", "수", "목", "금", "토")
 private val MINUTES_IN_DAY: Int = 1.days.inWholeMinutes.toInt()
 private val MINUTES_IN_HOUR: Int = 1.hours.inWholeMinutes.toInt()
 private val DEFAULT_ADDITIONAL_SLOT_GAP_MINUTES: Int = 3.hours.inWholeMinutes.toInt()
 private val LATEST_PICKER_MINUTE_OF_DAY: Int = clockTime(23, 55).inWholeMinutes.toInt()
+private val PICKER_STEP_MINUTES: Int = clockTime(0, 5).inWholeMinutes.toInt()
 
-private enum class RecurrenceTab(val label: String) {
-    DAILY("매일"),
-    WEEKLY("매주"),
-    INTERVAL("간격"),
+private val HOURS_12_ROWS: List<List<Int>> = (1..12).chunked(4)
+private val MINUTES_5_ROWS: List<List<Int>> = (0..55 step 5).chunked(4)
+
+private val IntListSaver = listSaver<List<Int>, Int>(
+    save = { it.toList() },
+    restore = { it.toList() },
+)
+
+private val IntSetSaver = listSaver<Set<Int>, Int>(
+    save = { it.sorted() },
+    restore = { it.toSet() },
+)
+
+private enum class RecurrenceTab(val label: String, val tagSuffix: String) {
+    DAILY("매일", "daily"),
+    WEEKLY("매주", "weekly"),
+    INTERVAL("간격", "interval"),
+}
+
+private fun seedSixSlotTimes(initialSpec: CustomScheduleSpec): List<Int> {
+    val seed = initialSpec.dailyTimesMinuteOfDay
+        .distinct()
+        .sorted()
+        .take(CustomScheduleSpec.MAX_DAILY_COUNT)
+    val defaults = defaultSlotMinutesForDailyCount(CustomScheduleSpec.MAX_DAILY_COUNT)
+    val result = ArrayList<Int>(CustomScheduleSpec.MAX_DAILY_COUNT)
+    result.addAll(seed)
+    while (result.size < CustomScheduleSpec.MAX_DAILY_COUNT) {
+        result += defaults[result.size]
+    }
+    return result
+}
+
+private fun pickNextNonCollidingSlotMinute(
+    existingActive: List<Int>,
+    preferredCandidate: Int,
+): Int {
+    val used = existingActive.toSet()
+    val prev = existingActive.lastOrNull() ?: 0
+    val base = if (preferredCandidate > prev && preferredCandidate !in used) {
+        preferredCandidate
+    } else {
+        (prev + DEFAULT_ADDITIONAL_SLOT_GAP_MINUTES).coerceAtMost(LATEST_PICKER_MINUTE_OF_DAY)
+    }
+    if (base !in used) return base
+    var forward = base
+    while (forward <= LATEST_PICKER_MINUTE_OF_DAY) {
+        if (forward !in used) return forward
+        forward += PICKER_STEP_MINUTES
+    }
+    var backward = base - PICKER_STEP_MINUTES
+    while (backward >= 0) {
+        if (backward !in used) return backward
+        backward -= PICKER_STEP_MINUTES
+    }
+    return base
 }
 
 /**
- * Pure KMP civil calendar representation computed via Howard Hinnant's algorithm.
- * Avoids `java.time` so `:shared:compileKotlinIosSimulatorArm64` compiles cleanly.
- */
-data class CivilDate(
-    val year: Int,
-    val month: Int,
-    val day: Int,
-) {
-    val monthIndex: Int get() = year * 12 + (month - 1)
-}
-
-fun epochDayToCivilDate(epochDay: Long): CivilDate {
-    val z = epochDay + 719468L
-    val era = (if (z >= 0L) z else z - 146096L) / 146097L
-    val doe = z - era * 146097L
-    val yoe = (doe - doe / 1460L + doe / 36524L - doe / 146096L) / 365L
-    var y = yoe + era * 400L
-    val doy = doe - (365L * yoe + yoe / 4L - yoe / 100L)
-    val mp = (5L * doy + 2L) / 153L
-    val d = doy - (153L * mp + 2L) / 5L + 1L
-    val m = mp + if (mp < 10L) 3L else -9L
-    if (m <= 2L) y += 1L
-    return CivilDate(year = y.toInt(), month = m.toInt(), day = d.toInt())
-}
-
-fun civilDateToEpochDay(year: Int, month: Int, day: Int): Long {
-    val y = (year - if (month <= 2) 1 else 0).toLong()
-    val era = (if (y >= 0L) y else y - 399L) / 400L
-    val yoe = y - era * 400L
-    val m = month.toLong()
-    val doy = (153L * (m + if (m > 2L) -3L else 9L) + 2L) / 5L + day.toLong() - 1L
-    val doe = yoe * 365L + yoe / 4L - yoe / 100L + doy
-    return era * 146097L + doe - 719468L
-}
-
-private fun isLeapYear(year: Int): Boolean =
-    (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
-
-private fun daysInMonth(year: Int, month: Int): Int = when (month) {
-    1, 3, 5, 7, 8, 10, 12 -> 31
-    4, 6, 9, 11 -> 30
-    2 -> if (isLeapYear(year)) 29 else 28
-    else -> 30
-}
-
-/** Sunday = 0 .. Saturday = 6 */
-private fun dayOfWeekIndex(epochDay: Long): Int = (((epochDay + 4L) % 7L) + 7L).toInt() % 7
-
-private fun formatMonthDayShortKorean(epochDay: Long): String {
-    val date = epochDayToCivilDate(epochDay)
-    val weekday = KOREAN_WEEKDAYS[dayOfWeekIndex(epochDay)]
-    return "${date.month}/${date.day}($weekday)"
-}
-
-private fun formatScheduleTimeKorean(minuteOfDay: Int): String {
-    val clamped = ((minuteOfDay % MINUTES_IN_DAY) + MINUTES_IN_DAY) % MINUTES_IN_DAY
-    val hour24 = clamped / MINUTES_IN_HOUR
-    val minute = clamped % MINUTES_IN_HOUR
-    val period = if (hour24 < 12) "오전" else "오후"
-    val displayHour = when {
-        hour24 == 0 -> 12
-        hour24 > 12 -> hour24 - 12
-        else -> hour24
-    }
-    return "$period ${displayHour.toString().padStart(2, '0')}:${minute.toString().padStart(2, '0')}"
-}
-
-private fun defaultSlotTimes(count: Int): List<Int> = when (count.coerceIn(1, CustomScheduleSpec.MAX_DAILY_COUNT)) {
-    1 -> listOf(clockTime(8))
-    2 -> listOf(clockTime(8), clockTime(18, 30))
-    3 -> listOf(clockTime(8), clockTime(12, 30), clockTime(18, 30))
-    4 -> listOf(clockTime(8), clockTime(12, 30), clockTime(17, 30), clockTime(22))
-    5 -> listOf(clockTime(7), clockTime(11), clockTime(15), clockTime(19), clockTime(23))
-    else -> listOf(clockTime(7), clockTime(10), clockTime(13), clockTime(16), clockTime(19), clockTime(22))
-}.map { it.inWholeMinutes.toInt() }
-
-private fun computeWindowSummary(
-    startEpochDay: Long,
-    totalDays: Int,
-    dailyCount: Int,
-    recurrence: DoseRecurrence,
-): Pair<Long, Int> {
-    val safeDays = totalDays.coerceIn(1, CustomScheduleSpec.MAX_TOTAL_DAYS)
-    val safeDaily = dailyCount.coerceIn(1, CustomScheduleSpec.MAX_DAILY_COUNT)
-    return when (recurrence) {
-        DoseRecurrence.Daily -> {
-            val endDay = startEpochDay + (safeDays - 1).toLong()
-            endDay to (safeDays * safeDaily)
-        }
-        is DoseRecurrence.IntervalDays -> {
-            val step = recurrence.intervalDays.coerceIn(
-                CustomScheduleSpec.MIN_INTERVAL_DAYS,
-                CustomScheduleSpec.MAX_INTERVAL_DAYS,
-            )
-            val occurrences = ((safeDays - 1) / step) + 1
-            val lastDay = startEpochDay + ((occurrences - 1) * step).toLong()
-            lastDay to (occurrences * safeDaily)
-        }
-        is DoseRecurrence.Weekly -> {
-            val safeWeekdays = recurrence.weekdays
-                .filter { it in 0..6 }
-                .toSet()
-                .ifEmpty { setOf(dayOfWeekIndex(startEpochDay)) }
-            val matchingDays = (0 until safeDays)
-                .map { startEpochDay + it.toLong() }
-                .filter { dayOfWeekIndex(it) in safeWeekdays }
-            if (matchingDays.isNotEmpty()) {
-                matchingDays.last() to (matchingDays.size * safeDaily)
-            } else {
-                val nextMatch = (0..7)
-                    .map { startEpochDay + it.toLong() }
-                    .first { dayOfWeekIndex(it) in safeWeekdays }
-                nextMatch to safeDaily
-            }
-        }
-    }
-}
-
-/**
- * Unified 2-card custom schedule screen matching Stitch `3c08c37f08384655b29a8836c6068cfc` (without top prefill badge).
- * Card 1 (`언제부터 얼마나`) and Card 2 (`반복과 알림 시간`) maintain a single fixed structure across `매일 | 매주 | 간격`.
+ * Unified 2-card custom schedule screen matching Stitch `29f8d849d42d46deb30b569d8d2db8a5` (`매일`)
+ * and `62aecf81b577493781f74c849f859486` (`매주`).
+ * Card 1 (`언제부터 얼마나`) and Card 2 (`반복과 알림 시간`) keep a single fixed structure across `매일 | 매주 | 간격`.
  */
 @Composable
 fun YakCustomScheduleScreen(
@@ -212,92 +159,94 @@ fun YakCustomScheduleScreen(
     onBack: () -> Unit,
 ) {
     val focusManager = LocalFocusManager.current
+    val initialSpecKey = remember(initialSpec) {
+        "${initialSpec.startDayOffset}|${initialSpec.totalDays}|${initialSpec.recurrence}|" +
+            initialSpec.dailyTimesMinuteOfDay.joinToString(",")
+    }
 
-    var startDayOffset by remember(initialSpec) {
+    var startDayOffset by rememberSaveable(initialSpecKey) {
         mutableIntStateOf(initialSpec.startDayOffset.coerceIn(0, CustomScheduleSpec.MAX_START_DAY_OFFSET))
     }
-    var totalDays by remember(initialSpec) {
+    var totalDays by rememberSaveable(initialSpecKey) {
         mutableIntStateOf(initialSpec.totalDays.coerceIn(1, CustomScheduleSpec.MAX_TOTAL_DAYS))
     }
-    var selectedTab by remember(initialSpec) {
+    var selectedTabName by rememberSaveable(initialSpecKey) {
         mutableStateOf(
             when (initialSpec.recurrence) {
-                DoseRecurrence.Daily -> RecurrenceTab.DAILY
-                is DoseRecurrence.Weekly -> RecurrenceTab.WEEKLY
-                is DoseRecurrence.IntervalDays -> RecurrenceTab.INTERVAL
+                DoseRecurrence.Daily -> RecurrenceTab.DAILY.name
+                is DoseRecurrence.Weekly -> RecurrenceTab.WEEKLY.name
+                is DoseRecurrence.IntervalDays -> RecurrenceTab.INTERVAL.name
             },
         )
     }
-    var selectedWeekdays by remember(initialSpec, todayEpochDay) {
+    val selectedTab = RecurrenceTab.entries.firstOrNull { it.name == selectedTabName } ?: RecurrenceTab.DAILY
+
+    var selectedWeekdays by rememberSaveable(initialSpecKey, stateSaver = IntSetSaver) {
         val initialSet = (initialSpec.recurrence as? DoseRecurrence.Weekly)?.weekdays
             ?.filter { it in 0..6 }
             ?.toSet()
             .orEmpty()
+        val clampedOffset = initialSpec.startDayOffset.coerceIn(0, CustomScheduleSpec.MAX_START_DAY_OFFSET)
         mutableStateOf(
-            initialSet.ifEmpty { setOf(dayOfWeekIndex(todayEpochDay + startDayOffset.toLong())) },
+            initialSet.ifEmpty { setOf(dayOfWeekSunday0(todayEpochDay + clampedOffset.toLong())) },
         )
     }
-    var intervalDays by remember(initialSpec) {
+    var intervalDays by rememberSaveable(initialSpecKey) {
         val initStep = (initialSpec.recurrence as? DoseRecurrence.IntervalDays)?.intervalDays ?: 2
         mutableIntStateOf(
             initStep.coerceIn(CustomScheduleSpec.MIN_INTERVAL_DAYS, CustomScheduleSpec.MAX_INTERVAL_DAYS),
         )
     }
-    var dailyCount by remember(initialSpec) {
+    var dailyCount by rememberSaveable(initialSpecKey) {
         mutableIntStateOf(initialSpec.dailyCount.coerceIn(1, CustomScheduleSpec.MAX_DAILY_COUNT))
     }
-    val times = remember(initialSpec) {
-        mutableStateListOf<Int>().apply {
-            val seed = initialSpec.dailyTimesMinuteOfDay.take(CustomScheduleSpec.MAX_DAILY_COUNT)
-            val defaults = defaultSlotTimes(CustomScheduleSpec.MAX_DAILY_COUNT)
-            addAll(seed)
-            val presetForSeed = defaultSlotTimes(seed.size.coerceAtLeast(1))
-            while (size < CustomScheduleSpec.MAX_DAILY_COUNT) {
-                add(defaults[size])
-            }
-            if (seed == presetForSeed) {
-                // Keep clean spacing when user later changes dailyCount
-            }
-        }
+    var timesList by rememberSaveable(initialSpecKey, stateSaver = IntListSaver) {
+        mutableStateOf(seedSixSlotTimes(initialSpec))
     }
 
-    var showCalendarDialog by remember { mutableStateOf(false) }
-    var editingSlotIndex by remember { mutableStateOf<Int?>(null) }
+    var showCalendarDialog by rememberSaveable { mutableStateOf(false) }
+    var editingSlotIndex by rememberSaveable { mutableIntStateOf(-1) }
 
     val startEpochDay = todayEpochDay + startDayOffset.toLong()
-    val activeRecurrence: DoseRecurrence = when (selectedTab) {
-        RecurrenceTab.DAILY -> DoseRecurrence.Daily
-        RecurrenceTab.WEEKLY -> DoseRecurrence.Weekly(
-            selectedWeekdays.ifEmpty { setOf(dayOfWeekIndex(startEpochDay)) },
-        )
-        RecurrenceTab.INTERVAL -> DoseRecurrence.IntervalDays(intervalDays)
+    val activeRecurrence: DoseRecurrence = remember(selectedTab, selectedWeekdays, intervalDays, startEpochDay) {
+        when (selectedTab) {
+            RecurrenceTab.DAILY -> DoseRecurrence.Daily
+            RecurrenceTab.WEEKLY -> DoseRecurrence.Weekly(
+                selectedWeekdays.ifEmpty { setOf(dayOfWeekSunday0(startEpochDay)) },
+            )
+            RecurrenceTab.INTERVAL -> DoseRecurrence.IntervalDays(intervalDays)
+        }
     }
-    val (endEpochDay, totalScheduledDoses) = computeWindowSummary(
-        startEpochDay = startEpochDay,
-        totalDays = totalDays,
-        dailyCount = dailyCount,
-        recurrence = activeRecurrence,
-    )
+    val windowPreview = remember(todayEpochDay, startDayOffset, totalDays, dailyCount, timesList, activeRecurrence) {
+        CustomScheduleSpec(
+            startDayOffset = startDayOffset,
+            dailyTimesMinuteOfDay = timesList.take(dailyCount),
+            totalDays = totalDays,
+            recurrence = activeRecurrence,
+        ).evaluateWindowPreview(todayEpochDay)
+    }
 
     fun updateDailyCount(nextCount: Int) {
         val clamped = nextCount.coerceIn(1, CustomScheduleSpec.MAX_DAILY_COUNT)
         if (clamped == dailyCount) return
-        val prevDefaults = defaultSlotTimes(dailyCount)
-        val currentActive = times.take(dailyCount)
-        val nextDefaults = defaultSlotTimes(clamped)
+        val prevDefaults = defaultSlotMinutesForDailyCount(dailyCount)
+        val currentActive = timesList.take(dailyCount)
+        val nextDefaults = defaultSlotMinutesForDailyCount(clamped)
+        val mutable = timesList.toMutableList()
+        while (mutable.size < CustomScheduleSpec.MAX_DAILY_COUNT) {
+            mutable += defaultSlotMinutesForDailyCount(CustomScheduleSpec.MAX_DAILY_COUNT)[mutable.size]
+        }
         if (currentActive == prevDefaults) {
-            nextDefaults.forEachIndexed { idx, value -> times[idx] = value }
+            nextDefaults.forEachIndexed { idx, value -> mutable[idx] = value }
         } else if (clamped > dailyCount) {
             for (idx in dailyCount until clamped) {
-                val candidate = nextDefaults[idx]
-                times[idx] = if (candidate > times[idx - 1]) {
-                    candidate
-                } else {
-                    (times[idx - 1] + DEFAULT_ADDITIONAL_SLOT_GAP_MINUTES)
-                        .coerceAtMost(LATEST_PICKER_MINUTE_OF_DAY)
-                }
+                mutable[idx] = pickNextNonCollidingSlotMinute(
+                    existingActive = mutable.subList(0, idx),
+                    preferredCandidate = nextDefaults[idx],
+                )
             }
         }
+        timesList = mutable
         dailyCount = clamped
     }
 
@@ -307,7 +256,9 @@ fun YakCustomScheduleScreen(
             .background(YakColors.CanvasBg)
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
             .imePadding()
-            .pointerInput(Unit) {},
+            .pointerInput(Unit) {
+                detectTapGestures(onTap = { focusManager.clearFocus() })
+            },
     ) {
         Column(
             modifier = Modifier
@@ -332,7 +283,8 @@ fun YakCustomScheduleScreen(
                             focusManager.clearFocus()
                             onBack()
                         }
-                        .semantics { contentDescription = "뒤로가기" },
+                        .semantics { contentDescription = "뒤로가기" }
+                        .testTag(YakTestTags.CUSTOM_SCHEDULE_BACK_BTN),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -397,6 +349,7 @@ fun YakCustomScheduleScreen(
                                 fontWeight = FontWeight.SemiBold,
                                 color = YakColors.TextSecondary,
                                 maxLines = 1,
+                                softWrap = false,
                             )
                             Text(
                                 text = formatMonthDayShortKorean(todayEpochDay),
@@ -404,6 +357,7 @@ fun YakCustomScheduleScreen(
                                 fontWeight = FontWeight.ExtraBold,
                                 color = YakColors.TextPrimary,
                                 maxLines = 1,
+                                softWrap = false,
                             )
                         }
 
@@ -411,12 +365,12 @@ fun YakCustomScheduleScreen(
                             text = "→",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
-                            color = YakColors.TextMuted,
+                            color = YakColors.OnSafeGreenTint,
                         )
 
                         Column(
                             modifier = Modifier
-                                .weight(1.18f)
+                                .weight(1.22f)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(YakColors.CardWhite)
                                 .border(1.5.dp, YakColors.SafeGreen, RoundedCornerShape(10.dp))
@@ -433,6 +387,8 @@ fun YakCustomScheduleScreen(
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = YakColors.OnSafeGreenTint,
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                                 Box(
                                     modifier = Modifier
@@ -445,6 +401,8 @@ fun YakCustomScheduleScreen(
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = YakColors.OnSafeGreenTint,
+                                        maxLines = 1,
+                                        softWrap = false,
                                     )
                                 }
                             }
@@ -454,6 +412,7 @@ fun YakCustomScheduleScreen(
                                 fontWeight = FontWeight.ExtraBold,
                                 color = YakColors.OnSafeGreenTint,
                                 maxLines = 1,
+                                softWrap = false,
                             )
                         }
 
@@ -461,7 +420,7 @@ fun YakCustomScheduleScreen(
                             text = "→",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
-                            color = YakColors.SafeGreenDark,
+                            color = YakColors.OnSafeGreenTint,
                         )
 
                         Column(
@@ -475,28 +434,35 @@ fun YakCustomScheduleScreen(
                                 fontWeight = FontWeight.SemiBold,
                                 color = YakColors.OnSafeGreenTint,
                                 maxLines = 1,
+                                softWrap = false,
                             )
                             Text(
-                                text = formatMonthDayShortKorean(endEpochDay),
+                                text = formatMonthDayShortKorean(windowPreview.endEpochDay),
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = YakColors.OnSafeGreenTint,
                                 maxLines = 1,
+                                softWrap = false,
                             )
                         }
                     }
 
                     // 1-Row Start Date Selector: 오늘 · 내일 · 달력 ›
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .selectableGroup(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        listOf(0 to "오늘", 1 to "내일").forEach { (offset, label) ->
+                        listOf(
+                            Triple(0, "오늘", YakTestTags.CUSTOM_SCHEDULE_START_TODAY_BTN),
+                            Triple(1, "내일", YakTestTags.CUSTOM_SCHEDULE_START_TOMORROW_BTN),
+                        ).forEach { (offset, label, tag) ->
                             val selected = startDayOffset == offset
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .heightIn(min = 44.dp)
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(if (selected) YakColors.SafeGreen else YakColors.CanvasBg)
                                     .border(
@@ -504,10 +470,15 @@ fun YakCustomScheduleScreen(
                                         if (selected) YakColors.SafeGreen else YakColors.BorderSubtle,
                                         RoundedCornerShape(12.dp),
                                     )
-                                    .clickable(role = Role.Button) {
-                                        focusManager.clearFocus()
-                                        startDayOffset = offset
-                                    },
+                                    .selectable(
+                                        selected = selected,
+                                        role = Role.RadioButton,
+                                        onClick = {
+                                            focusManager.clearFocus()
+                                            startDayOffset = offset
+                                        },
+                                    )
+                                    .testTag(tag),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
@@ -524,7 +495,7 @@ fun YakCustomScheduleScreen(
                         Box(
                             modifier = Modifier
                                 .weight(1.15f)
-                                .heightIn(min = 44.dp)
+                                .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(if (calendarSelected) YakColors.SafeGreenTint else YakColors.CardWhite)
                                 .border(
@@ -532,10 +503,15 @@ fun YakCustomScheduleScreen(
                                     color = if (calendarSelected) YakColors.SafeGreen else YakColors.BorderSubtle,
                                     shape = RoundedCornerShape(12.dp),
                                 )
-                                .clickable(role = Role.Button) {
-                                    focusManager.clearFocus()
-                                    showCalendarDialog = true
-                                },
+                                .selectable(
+                                    selected = calendarSelected,
+                                    role = Role.Button,
+                                    onClick = {
+                                        focusManager.clearFocus()
+                                        showCalendarDialog = true
+                                    },
+                                )
+                                .testTag(YakTestTags.CUSTOM_SCHEDULE_START_CALENDAR_BTN),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
@@ -575,7 +551,7 @@ fun YakCustomScheduleScreen(
                                     .padding(horizontal = 10.dp, vertical = 4.dp),
                             ) {
                                 Text(
-                                    text = "총 ${totalScheduledDoses}회",
+                                    text = "총 ${windowPreview.totalDoses}회",
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = YakColors.OnSafeGreenTint,
@@ -588,6 +564,8 @@ fun YakCustomScheduleScreen(
                             min = 1,
                             max = CustomScheduleSpec.MAX_TOTAL_DAYS,
                             unit = "일",
+                            accessibilityLabel = "투약 일수",
+                            testTagPrefix = YakTestTags.CUSTOM_SCHEDULE_DAYS_STEPPER,
                             onValueChange = { totalDays = it },
                         )
                     }
@@ -616,7 +594,8 @@ fun YakCustomScheduleScreen(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
                             .background(YakColors.SoftSurfaceChip)
-                            .padding(4.dp),
+                            .padding(4.dp)
+                            .selectableGroup(),
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         RecurrenceTab.entries.forEach { tab ->
@@ -624,16 +603,21 @@ fun YakCustomScheduleScreen(
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .heightIn(min = 40.dp)
+                                    .heightIn(min = 44.dp)
                                     .clip(RoundedCornerShape(9.dp))
                                     .background(if (selected) YakColors.SafeGreen else Color.Transparent)
-                                    .clickable(role = Role.Button) {
-                                        focusManager.clearFocus()
-                                        if (tab == RecurrenceTab.WEEKLY && selectedWeekdays.isEmpty()) {
-                                            selectedWeekdays = setOf(dayOfWeekIndex(startEpochDay))
-                                        }
-                                        selectedTab = tab
-                                    },
+                                    .selectable(
+                                        selected = selected,
+                                        role = Role.Tab,
+                                        onClick = {
+                                            focusManager.clearFocus()
+                                            if (tab == RecurrenceTab.WEEKLY && selectedWeekdays.isEmpty()) {
+                                                selectedWeekdays = setOf(dayOfWeekSunday0(startEpochDay))
+                                            }
+                                            selectedTabName = tab.name
+                                        },
+                                    )
+                                    .testTag("${YakTestTags.CUSTOM_SCHEDULE_TAB_PREFIX}${tab.tagSuffix}"),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
@@ -660,19 +644,25 @@ fun YakCustomScheduleScreen(
                                     Box(
                                         modifier = Modifier
                                             .weight(1f)
-                                            .heightIn(min = 42.dp)
+                                            .heightIn(min = 48.dp)
                                             .clip(CircleShape)
                                             .background(
                                                 if (selected) YakColors.SafeGreen else YakColors.SoftSurfaceChip,
                                             )
-                                            .clickable(role = Role.Button) {
-                                                focusManager.clearFocus()
-                                                selectedWeekdays = if (selected && selectedWeekdays.size > 1) {
-                                                    selectedWeekdays - weekdayIdx
-                                                } else {
-                                                    selectedWeekdays + weekdayIdx
-                                                }
-                                            },
+                                            .toggleable(
+                                                value = selected,
+                                                role = Role.Checkbox,
+                                                onValueChange = {
+                                                    focusManager.clearFocus()
+                                                    selectedWeekdays = if (selected && selectedWeekdays.size > 1) {
+                                                        selectedWeekdays - weekdayIdx
+                                                    } else {
+                                                        selectedWeekdays + weekdayIdx
+                                                    }
+                                                },
+                                            )
+                                            .semantics { contentDescription = "${dayLabel}요일" }
+                                            .testTag("${YakTestTags.CUSTOM_SCHEDULE_WEEKDAY_PREFIX}$weekdayIdx"),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Text(
@@ -703,6 +693,8 @@ fun YakCustomScheduleScreen(
                                     min = CustomScheduleSpec.MIN_INTERVAL_DAYS,
                                     max = CustomScheduleSpec.MAX_INTERVAL_DAYS,
                                     unit = "일마다",
+                                    accessibilityLabel = "복용 간격",
+                                    testTagPrefix = YakTestTags.CUSTOM_SCHEDULE_INTERVAL_STEPPER,
                                     onValueChange = { intervalDays = it },
                                 )
                             }
@@ -726,6 +718,8 @@ fun YakCustomScheduleScreen(
                             min = 1,
                             max = CustomScheduleSpec.MAX_DAILY_COUNT,
                             unit = "번",
+                            accessibilityLabel = "하루 복용 횟수",
+                            testTagPrefix = YakTestTags.CUSTOM_SCHEDULE_DAILY_COUNT_STEPPER,
                             onValueChange = ::updateDailyCount,
                         )
                     }
@@ -733,7 +727,9 @@ fun YakCustomScheduleScreen(
                     // Fixed Alarm Time Rows
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         for (idx in 0 until dailyCount) {
-                            val minuteOfDay = times[idx]
+                            val minuteOfDay = timesList.getOrElse(idx) {
+                                defaultSlotMinutesForDailyCount(dailyCount).getOrElse(idx) { 480 }
+                            }
                             val slotName = alarmSlotLabel(dailyCount, idx)
                             Row(
                                 modifier = Modifier
@@ -746,6 +742,7 @@ fun YakCustomScheduleScreen(
                                         focusManager.clearFocus()
                                         editingSlotIndex = idx
                                     }
+                                    .testTag("${YakTestTags.CUSTOM_SCHEDULE_TIME_ROW_PREFIX}$idx")
                                     .padding(horizontal = 14.dp, vertical = 8.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
@@ -766,7 +763,7 @@ fun YakCustomScheduleScreen(
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
-                                        text = "${formatScheduleTimeKorean(minuteOfDay)} ›",
+                                        text = "${formatKoreanClockMinute(minuteOfDay, padHour = true)} ›",
                                         fontSize = 13.5.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = YakColors.TextPrimary,
@@ -790,7 +787,7 @@ fun YakCustomScheduleScreen(
                 Button(
                     onClick = {
                         focusManager.clearFocus()
-                        val activeTimes = times.take(dailyCount).distinct().sorted()
+                        val activeTimes = timesList.take(dailyCount).distinct().sorted()
                         onApply(
                             CustomScheduleSpec(
                                 startDayOffset = startDayOffset,
@@ -830,9 +827,9 @@ fun YakCustomScheduleScreen(
                     .toInt()
                     .coerceIn(0, CustomScheduleSpec.MAX_START_DAY_OFFSET)
                 if (selectedTab == RecurrenceTab.WEEKLY && selectedWeekdays.size == 1) {
-                    val prevStartWeekday = dayOfWeekIndex(startEpochDay)
+                    val prevStartWeekday = dayOfWeekSunday0(startEpochDay)
                     if (selectedWeekdays.single() == prevStartWeekday) {
-                        selectedWeekdays = setOf(dayOfWeekIndex(pickedEpochDay))
+                        selectedWeekdays = setOf(dayOfWeekSunday0(pickedEpochDay))
                     }
                 }
                 startDayOffset = nextOffset
@@ -842,16 +839,28 @@ fun YakCustomScheduleScreen(
         )
     }
 
-    editingSlotIndex?.let { slotIdx ->
+    if (editingSlotIndex in 0 until dailyCount) {
+        val slotIdx = editingSlotIndex
         val slotLabel = alarmSlotLabel(dailyCount, slotIdx)
+        val otherUsedMinutes = remember(timesList, dailyCount, slotIdx) {
+            (0 until dailyCount)
+                .filter { it != slotIdx }
+                .mapNotNull { timesList.getOrNull(it) }
+                .toSet()
+        }
         TimePickerDialog(
             title = "$slotLabel 알림 시간",
-            initialMinuteOfDay = times[slotIdx],
+            initialMinuteOfDay = timesList.getOrElse(slotIdx) { 480 },
+            forbiddenMinutesOfDay = otherUsedMinutes,
             onConfirm = { pickedMinute ->
-                times[slotIdx] = pickedMinute
-                editingSlotIndex = null
+                val updated = timesList.toMutableList()
+                if (slotIdx in updated.indices) {
+                    updated[slotIdx] = pickedMinute
+                    timesList = updated
+                }
+                editingSlotIndex = -1
             },
-            onDismiss = { editingSlotIndex = null },
+            onDismiss = { editingSlotIndex = -1 },
         )
     }
 }
@@ -862,6 +871,8 @@ private fun DirectNumberStepper(
     min: Int,
     max: Int,
     unit: String,
+    accessibilityLabel: String,
+    testTagPrefix: String,
     onValueChange: (Int) -> Unit,
 ) {
     val focusManager = LocalFocusManager.current
@@ -877,11 +888,13 @@ private fun DirectNumberStepper(
     val maxDigits = max.toString().length
 
     Row(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         StepperCircleButton(
             label = "−",
+            contentDesc = "$accessibilityLabel 줄이기",
+            testTag = "${testTagPrefix}_dec",
             enabled = value > min,
             onClick = {
                 focusManager.clearFocus()
@@ -891,67 +904,88 @@ private fun DirectNumberStepper(
             },
         )
 
-        Box(
+        BasicTextField(
+            value = textValue,
+            onValueChange = { raw ->
+                val rawDigits = raw.filter { it.isDigit() }
+                val digitsOnly = if (maxDigits == 1 && rawDigits.length > 1) {
+                    val prevChar = textValue.singleOrNull()
+                    when {
+                        rawDigits.length == 2 && prevChar != null && rawDigits[0] == prevChar ->
+                            rawDigits[1].toString()
+                        rawDigits.length == 2 && prevChar != null && rawDigits[1] == prevChar ->
+                            rawDigits[0].toString()
+                        else -> rawDigits.takeLast(1)
+                    }
+                } else {
+                    rawDigits.take(maxDigits)
+                }
+                textValue = digitsOnly
+                digitsOnly.toIntOrNull()?.let { parsed ->
+                    onValueChange(parsed.coerceIn(min, max))
+                }
+            },
+            singleLine = true,
+            textStyle = TextStyle(
+                fontSize = 16.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = YakColors.TextPrimary,
+                textAlign = TextAlign.Center,
+            ),
+            cursorBrush = SolidColor(YakColors.SafeGreen),
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Number,
+                imeAction = ImeAction.Done,
+            ),
+            keyboardActions = KeyboardActions(
+                onDone = { focusManager.clearFocus() },
+            ),
             modifier = Modifier
-                .widthIn(min = 54.dp)
-                .heightIn(min = 40.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(YakColors.CardWhite)
-                .border(
-                    width = if (isFocused) 1.5.dp else 1.2.dp,
-                    color = if (isFocused) YakColors.SafeGreen else YakColors.SafeGreen.copy(alpha = 0.55f),
-                    shape = RoundedCornerShape(10.dp),
-                )
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            BasicTextField(
-                value = textValue,
-                onValueChange = { raw ->
-                    val digitsOnly = raw.filter { it.isDigit() }.take(maxDigits)
-                    textValue = digitsOnly
-                    digitsOnly.toIntOrNull()?.let { parsed ->
-                        onValueChange(parsed.coerceIn(min, max))
+                .widthIn(min = 56.dp)
+                .heightIn(min = 48.dp)
+                .semantics { contentDescription = "$accessibilityLabel 입력" }
+                .testTag("${testTagPrefix}_input")
+                .onFocusChanged { focusState ->
+                    val wasFocused = isFocused
+                    isFocused = focusState.isFocused
+                    if (wasFocused && !focusState.isFocused) {
+                        val settled = textValue.toIntOrNull()?.coerceIn(min, max) ?: value.coerceIn(min, max)
+                        textValue = settled.toString()
+                        onValueChange(settled)
                     }
                 },
-                singleLine = true,
-                textStyle = TextStyle(
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = YakColors.TextPrimary,
-                    textAlign = TextAlign.Center,
-                ),
-                cursorBrush = SolidColor(YakColors.SafeGreen),
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Number,
-                    imeAction = ImeAction.Done,
-                ),
-                keyboardActions = KeyboardActions(
-                    onDone = { focusManager.clearFocus() },
-                ),
-                modifier = Modifier
-                    .widthIn(min = 32.dp)
-                    .onFocusChanged { focusState ->
-                        val wasFocused = isFocused
-                        isFocused = focusState.isFocused
-                        if (wasFocused && !focusState.isFocused) {
-                            val settled = textValue.toIntOrNull()?.coerceIn(min, max) ?: value.coerceIn(min, max)
-                            textValue = settled.toString()
-                            onValueChange(settled)
-                        }
-                    },
-            )
-        }
+            decorationBox = { innerTextField ->
+                Box(
+                    modifier = Modifier
+                        .widthIn(min = 56.dp)
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(YakColors.CardWhite)
+                        .border(
+                            width = if (isFocused) 1.5.dp else 1.2.dp,
+                            color = if (isFocused) YakColors.SafeGreen else YakColors.SafeGreen.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(10.dp),
+                        )
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    innerTextField()
+                }
+            },
+        )
 
         Text(
             text = unit,
             fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold,
             color = YakColors.TextSecondary,
+            modifier = Modifier.padding(horizontal = 2.dp),
         )
 
         StepperCircleButton(
             label = "+",
+            contentDesc = "$accessibilityLabel 늘리기",
+            testTag = "${testTagPrefix}_inc",
             enabled = value < max,
             onClick = {
                 focusManager.clearFocus()
@@ -975,14 +1009,14 @@ private fun MonthlyCalendarDialog(
     val maxDate = remember(maxEpochDay) { epochDayToCivilDate(maxEpochDay) }
     val selectedDate = remember(selectedEpochDay) { epochDayToCivilDate(selectedEpochDay) }
 
-    var displayedMonthIndex by remember(selectedEpochDay) {
+    var displayedMonthIndex by rememberSaveable(selectedEpochDay) {
         mutableIntStateOf(selectedDate.monthIndex.coerceIn(todayDate.monthIndex, maxDate.monthIndex))
     }
     val displayYear = displayedMonthIndex / 12
     val displayMonth = (displayedMonthIndex % 12) + 1
-    val daysCount = daysInMonth(displayYear, displayMonth)
+    val daysCount = daysInCivilMonth(displayYear, displayMonth)
     val firstDayEpoch = civilDateToEpochDay(displayYear, displayMonth, 1)
-    val leadingBlanks = dayOfWeekIndex(firstDayEpoch)
+    val leadingBlanks = dayOfWeekSunday0(firstDayEpoch)
     val canPrev = displayedMonthIndex > todayDate.monthIndex
     val canNext = displayedMonthIndex < maxDate.monthIndex
 
@@ -993,11 +1027,13 @@ private fun MonthlyCalendarDialog(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = 20.dp, vertical = 16.dp)
                 .clip(RoundedCornerShape(24.dp))
                 .background(YakColors.CardWhite)
                 .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(24.dp))
-                .padding(20.dp),
+                .verticalScroll(rememberScrollState())
+                .padding(20.dp)
+                .testTag(YakTestTags.CUSTOM_SCHEDULE_CALENDAR_DIALOG),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Row(
@@ -1007,18 +1043,27 @@ private fun MonthlyCalendarDialog(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
-                        .background(YakColors.CanvasBg)
-                        .clickable(enabled = canPrev, role = Role.Button) { displayedMonthIndex -= 1 },
+                        .clickable(enabled = canPrev, role = Role.Button) { displayedMonthIndex -= 1 }
+                        .semantics { contentDescription = "이전 달" }
+                        .testTag(YakTestTags.CUSTOM_SCHEDULE_CALENDAR_PREV_BTN),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        text = "‹",
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (canPrev) YakColors.TextPrimary else YakColors.TextMuted.copy(alpha = 0.4f),
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(YakColors.CanvasBg),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "‹",
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (canPrev) YakColors.TextPrimary else YakColors.TextMuted.copy(alpha = 0.4f),
+                        )
+                    }
                 }
 
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -1037,18 +1082,27 @@ private fun MonthlyCalendarDialog(
 
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
-                        .background(YakColors.CanvasBg)
-                        .clickable(enabled = canNext, role = Role.Button) { displayedMonthIndex += 1 },
+                        .clickable(enabled = canNext, role = Role.Button) { displayedMonthIndex += 1 }
+                        .semantics { contentDescription = "다음 달" }
+                        .testTag(YakTestTags.CUSTOM_SCHEDULE_CALENDAR_NEXT_BTN),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        text = "›",
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (canNext) YakColors.TextPrimary else YakColors.TextMuted.copy(alpha = 0.4f),
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(YakColors.CanvasBg),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "›",
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (canNext) YakColors.TextPrimary else YakColors.TextMuted.copy(alpha = 0.4f),
+                        )
+                    }
                 }
             }
 
@@ -1060,7 +1114,7 @@ private fun MonthlyCalendarDialog(
                         fontWeight = FontWeight.Bold,
                         color = when (idx) {
                             0 -> YakColors.DangerRed
-                            6 -> Color(0xFF2563EB)
+                            6 -> YakColors.CalendarSaturdayBlue
                             else -> YakColors.TextMuted
                         },
                         textAlign = TextAlign.Center,
@@ -1091,7 +1145,7 @@ private fun MonthlyCalendarDialog(
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(44.dp)
+                                        .heightIn(min = 44.dp)
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(
                                             when {
@@ -1107,7 +1161,12 @@ private fun MonthlyCalendarDialog(
                                         )
                                         .clickable(enabled = enabled, role = Role.Button) {
                                             onSelectDate(cellEpoch)
-                                        },
+                                        }
+                                        .semantics {
+                                            contentDescription = "${displayMonth}월 ${dayNum}일" +
+                                                if (isToday) ", 오늘" else ""
+                                        }
+                                        .testTag("${YakTestTags.CUSTOM_SCHEDULE_CALENDAR_DAY_PREFIX}$dayNum"),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -1144,7 +1203,8 @@ private fun MonthlyCalendarDialog(
                     .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(YakColors.SoftSurfaceChip)
-                    .clickable(role = Role.Button, onClick = onDismiss),
+                    .clickable(role = Role.Button, onClick = onDismiss)
+                    .testTag(YakTestTags.CUSTOM_SCHEDULE_CALENDAR_CLOSE_BTN),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -1162,6 +1222,7 @@ private fun MonthlyCalendarDialog(
 private fun TimePickerDialog(
     title: String,
     initialMinuteOfDay: Int,
+    forbiddenMinutesOfDay: Set<Int>,
     onConfirm: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1169,8 +1230,8 @@ private fun TimePickerDialog(
     val initHour24 = clamped / MINUTES_IN_HOUR
     val initMinute = ((clamped % MINUTES_IN_HOUR) / 5) * 5
 
-    var isPm by remember(initialMinuteOfDay) { mutableStateOf(initHour24 >= 12) }
-    var hour12 by remember(initialMinuteOfDay) {
+    var isPm by rememberSaveable(initialMinuteOfDay) { mutableStateOf(initHour24 >= 12) }
+    var hour12 by rememberSaveable(initialMinuteOfDay) {
         mutableIntStateOf(
             when {
                 initHour24 == 0 -> 12
@@ -1179,7 +1240,7 @@ private fun TimePickerDialog(
             },
         )
     }
-    var minute by remember(initialMinuteOfDay) { mutableIntStateOf(initMinute) }
+    var minute by rememberSaveable(initialMinuteOfDay) { mutableIntStateOf(initMinute) }
 
     val selectedHour24 = when {
         !isPm && hour12 == 12 -> 0
@@ -1188,6 +1249,7 @@ private fun TimePickerDialog(
         else -> hour12
     }
     val selectedMinuteOfDay = clockTime(selectedHour24, minute).inWholeMinutes.toInt()
+    val isDuplicateTime = selectedMinuteOfDay in forbiddenMinutesOfDay
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -1196,11 +1258,13 @@ private fun TimePickerDialog(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = 20.dp, vertical = 16.dp)
                 .clip(RoundedCornerShape(24.dp))
                 .background(YakColors.CardWhite)
                 .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(24.dp))
-                .padding(20.dp),
+                .verticalScroll(rememberScrollState())
+                .padding(20.dp)
+                .testTag(YakTestTags.CUSTOM_SCHEDULE_TIME_DIALOG),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Column(
@@ -1215,11 +1279,20 @@ private fun TimePickerDialog(
                     color = YakColors.TextSecondary,
                 )
                 Text(
-                    text = formatScheduleTimeKorean(selectedMinuteOfDay),
+                    text = formatKoreanClockMinute(selectedMinuteOfDay, padHour = true),
                     fontSize = 24.sp,
                     fontWeight = FontWeight.ExtraBold,
-                    color = YakColors.OnSafeGreenTint,
+                    color = if (isDuplicateTime) YakColors.DangerRed else YakColors.OnSafeGreenTint,
                 )
+                if (isDuplicateTime) {
+                    Text(
+                        text = "다른 회차와 같은 시간이에요. 다른 시간을 골라 주세요",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = YakColors.DangerRed,
+                        textAlign = TextAlign.Center,
+                    )
+                }
             }
 
             Row(
@@ -1227,7 +1300,8 @@ private fun TimePickerDialog(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
                     .background(YakColors.CanvasBg)
-                    .padding(4.dp),
+                    .padding(4.dp)
+                    .selectableGroup(),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 listOf(false to "오전", true to "오후").forEach { (pmOption, label) ->
@@ -1235,10 +1309,14 @@ private fun TimePickerDialog(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 42.dp)
+                            .heightIn(min = 44.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .background(if (selected) YakColors.SafeGreen else Color.Transparent)
-                            .clickable(role = Role.Button) { isPm = pmOption },
+                            .selectable(
+                                selected = selected,
+                                role = Role.RadioButton,
+                                onClick = { isPm = pmOption },
+                            ),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
@@ -1251,24 +1329,25 @@ private fun TimePickerDialog(
                 }
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(
+                modifier = Modifier.selectableGroup(),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 Text(
                     text = "시",
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.Bold,
                     color = YakColors.TextMuted,
                 )
-                val hours = (1..12).toList()
-                hours.chunked(4).forEach { rowHours ->
+                HOURS_12_ROWS.forEach { rowHours ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         rowHours.forEach { h ->
-                            val selected = hour12 == h
                             PickerGridChip(
                                 label = "${h}시",
-                                selected = selected,
+                                selected = hour12 == h,
                                 onClick = { hour12 = h },
                                 modifier = Modifier.weight(1f),
                             )
@@ -1277,24 +1356,25 @@ private fun TimePickerDialog(
                 }
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(
+                modifier = Modifier.selectableGroup(),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 Text(
                     text = "분",
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.Bold,
                     color = YakColors.TextMuted,
                 )
-                val minutes = (0..55 step 5).toList()
-                minutes.chunked(4).forEach { rowMins ->
+                MINUTES_5_ROWS.forEach { rowMins ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         rowMins.forEach { m ->
-                            val selected = minute == m
                             PickerGridChip(
                                 label = "${m.toString().padStart(2, '0')}분",
-                                selected = selected,
+                                selected = minute == m,
                                 onClick = { minute = m },
                                 modifier = Modifier.weight(1f),
                             )
@@ -1313,7 +1393,8 @@ private fun TimePickerDialog(
                         .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(YakColors.SoftSurfaceChip)
-                        .clickable(role = Role.Button, onClick = onDismiss),
+                        .clickable(role = Role.Button, onClick = onDismiss)
+                        .testTag(YakTestTags.CUSTOM_SCHEDULE_TIME_CANCEL_BTN),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -1328,8 +1409,13 @@ private fun TimePickerDialog(
                         .weight(1f)
                         .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(14.dp))
-                        .background(YakColors.SafeGreen)
-                        .clickable(role = Role.Button) { onConfirm(selectedMinuteOfDay) },
+                        .background(
+                            if (isDuplicateTime) YakColors.SafeGreen.copy(alpha = 0.4f) else YakColors.SafeGreen,
+                        )
+                        .clickable(enabled = !isDuplicateTime, role = Role.Button) {
+                            onConfirm(selectedMinuteOfDay)
+                        }
+                        .testTag(YakTestTags.CUSTOM_SCHEDULE_TIME_CONFIRM_BTN),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -1353,7 +1439,7 @@ private fun PickerGridChip(
 ) {
     Box(
         modifier = modifier
-            .heightIn(min = 40.dp)
+            .heightIn(min = 44.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(if (selected) YakColors.SafeGreenTint else YakColors.CanvasBg)
             .border(
@@ -1361,7 +1447,11 @@ private fun PickerGridChip(
                 color = if (selected) YakColors.SafeGreen else YakColors.BorderSubtle,
                 shape = RoundedCornerShape(10.dp),
             )
-            .clickable(role = Role.Button, onClick = onClick),
+            .selectable(
+                selected = selected,
+                role = Role.RadioButton,
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -1376,23 +1466,34 @@ private fun PickerGridChip(
 @Composable
 private fun StepperCircleButton(
     label: String,
+    contentDesc: String,
+    testTag: String,
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
     Box(
         modifier = Modifier
-            .sizeIn(minWidth = 38.dp, minHeight = 38.dp)
+            .size(48.dp)
             .clip(CircleShape)
-            .background(if (enabled) YakColors.SoftSurfaceChip else YakColors.SoftSurfaceChip.copy(alpha = 0.45f))
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = contentDesc }
+            .testTag(testTag),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = label,
-            fontSize = 18.sp,
-            fontWeight = FontWeight.Bold,
-            color = if (enabled) YakColors.TextPrimary else YakColors.TextMuted,
-        )
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(if (enabled) YakColors.SoftSurfaceChip else YakColors.SoftSurfaceChip.copy(alpha = 0.45f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = label,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (enabled) YakColors.TextPrimary else YakColors.TextMuted,
+            )
+        }
     }
 }
 

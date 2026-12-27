@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -23,6 +24,10 @@ import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.ImageLoader
 import coil3.compose.setSingletonImageLoaderFactory
@@ -31,10 +36,12 @@ import kotlin.time.TimeSource
 import zero.friends.pilllight.core.designsystem.YakColors
 import zero.friends.pilllight.core.designsystem.YakSplashScreen
 import zero.friends.pilllight.core.designsystem.YakTheme
+import zero.friends.pilllight.core.model.BagDetailTarget
 import zero.friends.pilllight.core.model.CardGroupId
 import zero.friends.pilllight.core.model.DrugSummary
 import zero.friends.pilllight.core.model.FolderId
 import zero.friends.pilllight.core.model.ItemSeq
+import zero.friends.pilllight.core.model.PrescriptionId
 import zero.friends.pilllight.feature.camera.CameraEffect
 import zero.friends.pilllight.feature.camera.CameraIntent
 import zero.friends.pilllight.feature.camera.CameraScreen
@@ -126,6 +133,39 @@ internal val QuickSearchModalStateSaver: Saver<QuickSearchModalState, Any> = lis
     },
 )
 
+private class RouteViewModelStoreHolder : ViewModel() {
+    private val stores = HashMap<String, ViewModelStore>()
+
+    fun ownerFor(key: String): ViewModelStoreOwner {
+        val store = stores.getOrPut(key) { ViewModelStore() }
+        return object : ViewModelStoreOwner {
+            override val viewModelStore: ViewModelStore = store
+        }
+    }
+
+    fun clearKey(key: String) {
+        stores.remove(key)?.clear()
+    }
+
+    override fun onCleared() {
+        stores.values.forEach { it.clear() }
+        stores.clear()
+    }
+}
+
+internal fun encodeBagDetailTarget(target: BagDetailTarget): String = target.storageKey
+
+internal fun decodeBagDetailTarget(raw: String): BagDetailTarget? = when {
+    raw.startsWith("active:") -> raw.removePrefix("active:")
+        .takeIf { it.isNotBlank() }
+        ?.let { BagDetailTarget.ActiveGroup(CardGroupId(it)) }
+    raw.startsWith("completed:") -> raw.removePrefix("completed:")
+        .takeIf { it.isNotBlank() }
+        ?.let { BagDetailTarget.CompletedBag(PrescriptionId(it)) }
+    raw.isNotBlank() -> BagDetailTarget.ActiveGroup(CardGroupId(raw))
+    else -> null
+}
+
 private sealed interface PendingDurReplacement {
     data object None : PendingDurReplacement
     data class Ready(val targetItemSeq: ItemSeq, val replacement: DrugSummary) : PendingDurReplacement
@@ -160,6 +200,7 @@ fun PillLightApp(
             .build()
     }
 
+    val routeStores: RouteViewModelStoreHolder = viewModel { RouteViewModelStoreHolder() }
     val onboardingVm: OnboardingViewModel = viewModel { appComponent.onboardingViewModelFactory() }
     val onboardingState by onboardingVm.state.collectAsState()
     val currentOnRequestPermissions by rememberUpdatedState(onRequestPermissions)
@@ -167,7 +208,7 @@ fun PillLightApp(
     val currentOnDarkSystemBarsChanged by rememberUpdatedState(onDarkSystemBarsChanged)
 
     var mainSubRouteName by rememberSaveable { mutableStateOf(MainSubRoute.HOME.name) }
-    var selectedBagDetailGroupId by rememberSaveable { mutableStateOf("") }
+    var selectedBagDetailTargetKey by rememberSaveable { mutableStateOf("") }
     var bagDetailReturnRouteName by rememberSaveable { mutableStateOf(MainSubRoute.MY_BAGS.name) }
     var scanSessionId by rememberSaveable { mutableIntStateOf(0) }
     var quickSearchSessionSeq by rememberSaveable { mutableIntStateOf(0) }
@@ -180,6 +221,10 @@ fun PillLightApp(
     var cameraPermissionFlowName by rememberSaveable { mutableStateOf(InAppCameraPermissionFlow.IDLE.name) }
 
     val mainSubRoute = MainSubRoute.entries.firstOrNull { it.name == mainSubRouteName } ?: MainSubRoute.HOME
+    val safeBagDetailReturnRoute = when (bagDetailReturnRouteName) {
+        MainSubRoute.HOME.name -> MainSubRoute.HOME
+        else -> MainSubRoute.MY_BAGS
+    }
     val cameraPermissionFlow = InAppCameraPermissionFlow.entries
         .firstOrNull { it.name == cameraPermissionFlowName }
         ?: InAppCameraPermissionFlow.IDLE
@@ -275,6 +320,15 @@ fun PillLightApp(
     }
 
     val isDarkTheme = isSystemInDarkTheme()
+    val latestCurrentRoute by rememberUpdatedState(currentRoute)
+    val latestBagTargetKey by rememberUpdatedState(selectedBagDetailTargetKey)
+    val latestScanSessionId by rememberUpdatedState(scanSessionId)
+
+    LaunchedEffect(currentRoute, quickSearchModal) {
+        if (currentRoute != AppRootRoute.DUR_RESULT && quickSearchModal is QuickSearchModalState.ReplaceDurDrug) {
+            quickSearchModal = QuickSearchModalState.Hidden
+        }
+    }
 
     LaunchedEffect(currentRoute, isDarkTheme) {
         currentOnDarkSystemBarsChanged?.invoke(isDarkTheme || currentRoute == AppRootRoute.CAMERA)
@@ -362,7 +416,7 @@ fun PillLightApp(
                                 }
 
                                 is HomeEffect.OpenBagDetail -> {
-                                    selectedBagDetailGroupId = eff.cardGroupId.value
+                                    selectedBagDetailTargetKey = encodeBagDetailTarget(eff.target)
                                     bagDetailReturnRouteName = MainSubRoute.HOME.name
                                     mainSubRouteName = MainSubRoute.BAG_DETAIL.name
                                 }
@@ -418,7 +472,7 @@ fun PillLightApp(
                                 }
 
                                 is MyBagsEffect.OpenBagDetail -> {
-                                    selectedBagDetailGroupId = eff.cardGroupId.value
+                                    selectedBagDetailTargetKey = encodeBagDetailTarget(eff.target)
                                     bagDetailReturnRouteName = MainSubRoute.MY_BAGS.name
                                     mainSubRouteName = MainSubRoute.BAG_DETAIL.name
                                 }
@@ -435,39 +489,77 @@ fun PillLightApp(
                 }
 
                 AppRootRoute.BAG_DETAIL -> {
-                    val groupId = CardGroupId(selectedBagDetailGroupId)
-                    val detailVm: BagDetailViewModel = viewModel(key = "bag_detail_${groupId.value}") {
-                        appComponent.bagDetailViewModelFactory(groupId)
-                    }
-                    val detailState by detailVm.state.collectAsState()
-
-                    backHandler(route == currentRoute) {
-                        if (detailState.sheetState !is BagDetailSheetState.Hidden) {
-                            detailVm.onIntent(BagDetailIntent.DismissSheet)
-                        } else {
-                            mainSubRouteName = bagDetailReturnRouteName
+                    val decodedTarget = decodeBagDetailTarget(selectedBagDetailTargetKey)
+                    if (decodedTarget == null) {
+                        LaunchedEffect(Unit) {
+                            mainSubRouteName = safeBagDetailReturnRoute.name
                         }
-                    }
-
-                    LaunchedEffect(detailVm) {
-                        detailVm.effect.collect { eff ->
-                            when (eff) {
-                                BagDetailEffect.NavigateBack -> {
-                                    mainSubRouteName = bagDetailReturnRouteName
+                    } else {
+                        val storeKey = "bag_detail:${decodedTarget.storageKey}"
+                        val scopedOwner = remember(routeStores, storeKey) { routeStores.ownerFor(storeKey) }
+                        DisposableEffect(routeStores, storeKey) {
+                            onDispose {
+                                if (latestCurrentRoute != AppRootRoute.BAG_DETAIL ||
+                                    decodeBagDetailTarget(latestBagTargetKey)?.storageKey != decodedTarget.storageKey
+                                ) {
+                                    routeStores.clearKey(storeKey)
                                 }
-                                is BagDetailEffect.ShowToast -> Unit
                             }
                         }
-                    }
+                        CompositionLocalProvider(LocalViewModelStoreOwner provides scopedOwner) {
+                            val detailVm: BagDetailViewModel = viewModel(key = storeKey) {
+                                appComponent.bagDetailViewModelFactory(decodedTarget)
+                            }
+                            val detailState by detailVm.state.collectAsState()
 
-                    BagDetailScreen(
-                        state = detailState,
-                        onIntent = detailVm::onIntent,
-                    )
+                            LaunchedEffect(detailState.isLoaded, detailState.medications.isEmpty()) {
+                                if (detailState.isLoaded && detailState.medications.isEmpty()) {
+                                    mainSubRouteName = safeBagDetailReturnRoute.name
+                                }
+                            }
+
+                            backHandler(route == currentRoute) {
+                                if (detailState.sheetState !is BagDetailSheetState.Hidden) {
+                                    detailVm.onIntent(BagDetailIntent.DismissSheet)
+                                } else {
+                                    mainSubRouteName = safeBagDetailReturnRoute.name
+                                }
+                            }
+
+                            LaunchedEffect(detailVm) {
+                                detailVm.effect.collect { eff ->
+                                    when (eff) {
+                                        BagDetailEffect.NavigateBack -> {
+                                            mainSubRouteName = safeBagDetailReturnRoute.name
+                                        }
+                                        is BagDetailEffect.ShowToast -> Unit
+                                    }
+                                }
+                            }
+
+                            BagDetailScreen(
+                                state = detailState,
+                                onIntent = detailVm::onIntent,
+                            )
+                        }
+                    }
                 }
 
                 AppRootRoute.CAMERA -> {
-                    val cameraVm: CameraViewModel = viewModel(key = "camera_$scanSessionId") {
+                    val sessionAtEntry = scanSessionId
+                    val cameraStoreKey = "camera:$sessionAtEntry"
+                    val cameraScopedOwner = remember(routeStores, cameraStoreKey) {
+                        routeStores.ownerFor(cameraStoreKey)
+                    }
+                    DisposableEffect(routeStores, cameraStoreKey, sessionAtEntry) {
+                        onDispose {
+                            if (latestCurrentRoute != AppRootRoute.CAMERA || latestScanSessionId != sessionAtEntry) {
+                                routeStores.clearKey(cameraStoreKey)
+                            }
+                        }
+                    }
+                    CompositionLocalProvider(LocalViewModelStoreOwner provides cameraScopedOwner) {
+                    val cameraVm: CameraViewModel = viewModel(key = cameraStoreKey) {
                         appComponent.cameraViewModelFactory()
                     }
                     val cameraState by cameraVm.state.collectAsState()
@@ -560,10 +652,24 @@ fun PillLightApp(
                             )
                         },
                     )
+                    }
                 }
 
                 AppRootRoute.DUR_RESULT -> {
-                    val durVm: DurResultViewModel = viewModel(key = "dur_$scanSessionId") {
+                    val sessionAtEntry = scanSessionId
+                    val durStoreKey = "dur:$sessionAtEntry"
+                    val durScopedOwner = remember(routeStores, durStoreKey) {
+                        routeStores.ownerFor(durStoreKey)
+                    }
+                    DisposableEffect(routeStores, durStoreKey, sessionAtEntry) {
+                        onDispose {
+                            if (latestCurrentRoute != AppRootRoute.DUR_RESULT || latestScanSessionId != sessionAtEntry) {
+                                routeStores.clearKey(durStoreKey)
+                            }
+                        }
+                    }
+                    CompositionLocalProvider(LocalViewModelStoreOwner provides durScopedOwner) {
+                    val durVm: DurResultViewModel = viewModel(key = durStoreKey) {
                         appComponent.durResultViewModelFactory()
                     }
                     val durState by durVm.state.collectAsState()
@@ -681,6 +787,9 @@ fun PillLightApp(
                                 }
 
                                 is DurResultEffect.ScanFailed -> {
+                                    if (quickSearchModal is QuickSearchModalState.ReplaceDurDrug) {
+                                        quickSearchModal = QuickSearchModalState.Hidden
+                                    }
                                     val tracker = AnalyticsRegistry.current()
                                     tracker.setCustomKey("scan_stage", "failed")
                                     tracker.setCustomKey("last_scan_error", eff.errorCode)
@@ -698,7 +807,7 @@ fun PillLightApp(
                                 }
 
                                 is DurResultEffect.RegistrationFailed -> {
-                                    AnalyticsRegistry.current().recordNonFatal("dur_register", eff.message)
+                                    AnalyticsRegistry.current().recordNonFatal("dur_register", eff.errorCode)
                                 }
 
                                 is DurResultEffect.WrongDrugRemoved -> {
@@ -738,6 +847,7 @@ fun PillLightApp(
                             durVm.onIntent(intent)
                         },
                     )
+                    }
                 }
             }
         }

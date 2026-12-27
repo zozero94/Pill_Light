@@ -20,6 +20,7 @@ import zero.friends.pilllight.core.model.FirstDoseSlot
 import zero.friends.pilllight.core.model.IngredientCode
 import zero.friends.pilllight.core.model.ItemSeq
 import zero.friends.pilllight.core.model.MedicationId
+import zero.friends.pilllight.core.model.PrescriptionId
 import zero.friends.pilllight.core.model.ScannedPrescription
 import zero.friends.pilllight.core.testing.FakeAlarmScheduler
 import zero.friends.pilllight.core.testing.FakeBagScannerRepository
@@ -378,12 +379,18 @@ class DurResultViewModelTest {
         val unverified = DrugSummary(ItemSeq("ocr_ab12cd"), "페니리민정 2mg")
         val lipstar = DrugSummary(ItemSeq("202000123"), "립스타플러스정10/5밀리")
         val syrup = DrugSummary(ItemSeq("202000124"), "코푸시럽200mg/5mL")
+        val mounjaro = DrugSummary(ItemSeq("202301984"), "마운자로프리필드펜주5밀리그램/0.5밀리리터(터제파타이드)")
+        val patch = DrugSummary(ItemSeq("202000125"), "키미테패취")
+        val fineGranule = DrugSummary(ItemSeq("202000126"), "타이레놀세립")
 
         assertTrue(verified.isMfdsVerified)
         assertFalse(unverified.isMfdsVerified)
         assertFalse(lipstar.isNonPillDosageForm)
         assertTrue(verified.isNonPillDosageForm)
         assertTrue(syrup.isNonPillDosageForm)
+        assertTrue(mounjaro.isNonPillDosageForm)
+        assertTrue(patch.isNonPillDosageForm)
+        assertTrue(fineGranule.isNonPillDosageForm)
     }
 
     @Test
@@ -522,7 +529,13 @@ class DurResultViewModelTest {
         assertEquals(listOf(ItemSeq("1")), vm.state.value.prescription?.drugs?.map { it.itemSeq })
         assertTrue(vm.state.value.phase is DurAnalysisPhase.Settled)
         assertEquals("disk full", vm.state.value.registrationError)
-        assertEquals(DurResultEffect.RegistrationFailed("disk full"), vm.effect.first())
+        assertEquals(
+            DurResultEffect.RegistrationFailed(
+                message = "disk full",
+                errorCode = "illegalstateexception",
+            ),
+            vm.effect.first(),
+        )
     }
 
     @Test
@@ -709,5 +722,54 @@ class DurResultViewModelTest {
             DurScheduleSelection.Preset(FirstDoseSlot.TOMORROW_MORNING),
             vm.state.value.scheduleSelection,
         )
+    }
+
+    @Test
+    fun longTermCustomScheduleCapsUnifiedAlarmSyncToThirtyAndMergesExistingActiveAlarms() = runTest(dispatcher) {
+        val existingMed = ActiveMedication(
+            id = MedicationId("rx-existing-0"),
+            prescriptionId = PrescriptionId("rx-existing"),
+            drug = DrugSummary(ItemSeq("100"), "기존혈압약"),
+            schedule = DosageSchedule.Scheduled(
+                dailyCount = 1,
+                remainingDoses = 1,
+                totalDoses = 1,
+                nextAlarmAt = EpochMinute(11 * 60L),
+            ),
+        )
+        val medRepo = FakeMedicationRepository()
+        medRepo.registerPrescriptionSchedule(listOf(existingMed), listOf(EpochMinute(11 * 60L)))
+
+        val alarmScheduler = FakeAlarmScheduler()
+        val scanner = FakeBagScannerRepository(
+            ScannedPrescription(listOf(DrugSummary(ItemSeq("200"), "장기처방약")), dailyCount = 1, totalDays = 30),
+        )
+        val vm = DurResultViewModel(
+            bagScannerRepository = scanner,
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            alarmScheduler = alarmScheduler,
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(10 * 60L), hour = 10, minute = 0),
+        )
+
+        vm.onIntent(DurResultIntent.StartAnalysis)
+        advanceUntilIdle()
+        vm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+
+        val longSpec = zero.friends.pilllight.core.model.CustomScheduleSpec(
+            startDayOffset = 0,
+            dailyTimesMinuteOfDay = listOf(12 * 60, 18 * 60, 22 * 60),
+            totalDays = 180,
+        )
+        vm.onIntent(DurResultIntent.ApplyCustomSchedule(longSpec))
+        vm.onIntent(DurResultIntent.ConfirmRegisterAlarms)
+        advanceUntilIdle()
+
+        assertTrue(vm.state.value.phase is DurAnalysisPhase.Exiting)
+        val synced = alarmScheduler.syncedUnifiedSlots.single()
+        assertEquals(30, synced.size)
+        // Existing active prescription's 11:00 alarm must be preserved at the front of the unified 30-slot window!
+        assertEquals(EpochMinute(11 * 60L), synced.first())
+        assertEquals(30, alarmScheduler.scheduledPlans.single().second.alarmEpochMinutes.size)
     }
 }

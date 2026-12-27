@@ -4,6 +4,7 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -77,6 +79,7 @@ import zero.friends.pilllight.core.designsystem.YakMainTab
 import zero.friends.pilllight.core.designsystem.YakMainTopBar
 import zero.friends.pilllight.core.designsystem.YakTestTags
 import zero.friends.pilllight.core.model.ActiveMedication
+import zero.friends.pilllight.core.model.BagDetailTarget
 import zero.friends.pilllight.core.model.CardGroupId
 import zero.friends.pilllight.core.model.DoseScheduleStatus
 import zero.friends.pilllight.core.model.DoseTimelineSlot
@@ -126,8 +129,15 @@ sealed interface DoseSubmissionState {
 data class HomeDrugItem(
     val name: String,
     val pillImageUrl: String? = null,
-    val cardGroupId: CardGroupId? = null,
-)
+    val bagDetailTarget: BagDetailTarget? = null,
+) {
+    val cardGroupId: CardGroupId?
+        get() = when (val t = bagDetailTarget) {
+            is BagDetailTarget.ActiveGroup -> t.cardGroupId
+            is BagDetailTarget.CompletedBag -> CardGroupId(t.prescriptionId.value)
+            null -> null
+        }
+}
 
 data class HomeDoseCard(
     val id: DoseCardId,
@@ -139,6 +149,7 @@ data class HomeDoseCard(
     val remainingDoses: Int,
     val totalDoses: Int,
     val scheduledAt: EpochMinute = EpochMinute(0L),
+    val bagDetailTarget: BagDetailTarget? = null,
 )
 
 data class HomeUiState(
@@ -170,7 +181,9 @@ sealed interface HomeIntent : UiIntent {
     data object OpenMyBags : HomeIntent
     data object OpenQuickAdd : HomeIntent
     data object OpenSettings : HomeIntent
-    data class OpenBagDetail(val cardGroupId: CardGroupId) : HomeIntent
+    data class OpenBagDetail(val target: BagDetailTarget) : HomeIntent {
+        constructor(cardGroupId: CardGroupId) : this(BagDetailTarget.ActiveGroup(cardGroupId))
+    }
 }
 
 sealed interface HomeEffect : UiEffect {
@@ -178,7 +191,13 @@ sealed interface HomeEffect : UiEffect {
     data object NavigateToMyBags : HomeEffect
     data object NavigateToQuickAdd : HomeEffect
     data object NavigateToSettings : HomeEffect
-    data class OpenBagDetail(val cardGroupId: CardGroupId) : HomeEffect
+    data class OpenBagDetail(val target: BagDetailTarget) : HomeEffect {
+        val cardGroupId: CardGroupId
+            get() = when (target) {
+                is BagDetailTarget.ActiveGroup -> target.cardGroupId
+                is BagDetailTarget.CompletedBag -> CardGroupId(target.prescriptionId.value)
+            }
+    }
     data class ShowDoseTakenFeedback(val shiftedAlarm: Boolean) : HomeEffect
 }
 
@@ -231,7 +250,7 @@ class HomeViewModel(
             HomeIntent.OpenMyBags -> sendEffect(HomeEffect.NavigateToMyBags)
             HomeIntent.OpenQuickAdd -> sendEffect(HomeEffect.NavigateToQuickAdd)
             HomeIntent.OpenSettings -> sendEffect(HomeEffect.NavigateToSettings)
-            is HomeIntent.OpenBagDetail -> sendEffect(HomeEffect.OpenBagDetail(intent.cardGroupId))
+            is HomeIntent.OpenBagDetail -> sendEffect(HomeEffect.OpenBagDetail(intent.target))
         }
     }
 
@@ -414,6 +433,8 @@ class HomeViewModel(
                 outcome.shiftedAlarms.forEach { (rxId, adjustedMinute) ->
                     alarmScheduler.rescheduleNextAlarm(rxId, adjustedMinute)
                 }
+                val upcomingSlots = medicationRepository.getUpcomingPendingAlarmMinutes(nowMin)
+                alarmScheduler.syncUnifiedSlotAlarms(upcomingSlots)
                 medicationRepository.incrementStreakDays()
                 updateState {
                     copy(
@@ -530,42 +551,70 @@ class HomeViewModel(
                 DoseCardStatus.UPCOMING -> "다음 복용 시간에 알림이 울려요"
             }
 
+            val orderedDrugs = orderSlotDrugsAcrossPrescriptions(
+                slot = slot,
+                prescriptionOrder = distinctRxIds,
+                activeMedications = activeMedications,
+            )
+            val medsByRx = activeMedications.groupBy { it.effectivePrescriptionId }
+            val cardDetailTarget = orderedDrugs.firstNotNullOfOrNull { it.bagDetailTarget }
+                ?: distinctRxIds.firstNotNullOfOrNull { rxId ->
+                    medsByRx[rxId]?.firstOrNull()?.let(::resolveMedicationDetailTarget)
+                }
+
             HomeDoseCard(
                 id = DoseCardId("slot-${slot.scheduledAt}"),
                 status = status,
                 title = title,
                 subtitle = subtitle,
-                drugs = orderSlotDrugsAcrossPrescriptions(
-                    slot = slot,
-                    prescriptionOrder = distinctRxIds,
-                    activeMedications = activeMedications,
-                ),
+                drugs = orderedDrugs,
                 ctaLabel = ctaLabel,
                 remainingDoses = remainingAtSlot,
                 totalDoses = totalDoses,
                 scheduledAt = slot.scheduledAt,
+                bagDetailTarget = cardDetailTarget,
             )
         }
     }
 }
+
+internal fun resolveMedicationDetailTarget(med: ActiveMedication): BagDetailTarget =
+    if (med.isCompleted) {
+        BagDetailTarget.CompletedBag(med.effectivePrescriptionId)
+    } else {
+        BagDetailTarget.ActiveGroup(med.effectiveCardGroupId)
+    }
 
 internal fun orderSlotDrugsAcrossPrescriptions(
     slot: DoseTimelineSlot,
     prescriptionOrder: List<PrescriptionId>,
     activeMedications: List<ActiveMedication>,
 ): List<HomeDrugItem> {
-    val groupIdByItemSeq = activeMedications.associate { it.drug.itemSeq to it.effectiveCardGroupId }
+    val medsByRx = activeMedications.groupBy { it.effectivePrescriptionId }
+    val slotScopedMeds = prescriptionOrder.flatMap { rxId -> medsByRx[rxId].orEmpty() }
+    val targetByItemSeq = LinkedHashMap<ItemSeq, BagDetailTarget>()
+    // Prefer medications belonging to this slot's prescriptions first, then active (!isCompleted) medications
+    for (med in slotScopedMeds) {
+        if (med.drug.itemSeq !in targetByItemSeq) {
+            targetByItemSeq[med.drug.itemSeq] = resolveMedicationDetailTarget(med)
+        }
+    }
+    for (med in activeMedications.sortedBy { it.isCompleted }) {
+        if (med.drug.itemSeq !in targetByItemSeq) {
+            targetByItemSeq[med.drug.itemSeq] = resolveMedicationDetailTarget(med)
+        }
+    }
+
     val defaultItems = slot.drugs.map {
         HomeDrugItem(
             name = it.name,
             pillImageUrl = it.pillImageUrl,
-            cardGroupId = groupIdByItemSeq[it.itemSeq],
+            bagDetailTarget = targetByItemSeq[it.itemSeq],
         )
     }
     if (prescriptionOrder.size <= 1 || slot.drugs.size <= HOME_COLLAPSED_DRUG_LIMIT) {
         return defaultItems
     }
-    val medsByRx = activeMedications.groupBy { it.prescriptionId }
     val slotByItemSeq = slot.drugs.associateBy { it.itemSeq }
     val usedItemSeqs = HashSet<ItemSeq>(slot.drugs.size)
     val queues = prescriptionOrder.mapNotNull { rxId ->
@@ -575,7 +624,7 @@ internal fun orderSlotDrugsAcrossPrescriptions(
             HomeDrugItem(
                 name = drug.name,
                 pillImageUrl = drug.pillImageUrl,
-                cardGroupId = med.effectiveCardGroupId,
+                bagDetailTarget = resolveMedicationDetailTarget(med),
             )
         }
         if (rxItems.isNotEmpty()) ArrayDeque(rxItems) else null
@@ -598,7 +647,7 @@ internal fun orderSlotDrugsAcrossPrescriptions(
             ordered += HomeDrugItem(
                 name = drug.name,
                 pillImageUrl = drug.pillImageUrl,
-                cardGroupId = groupIdByItemSeq[drug.itemSeq],
+                bagDetailTarget = targetByItemSeq[drug.itemSeq],
             )
         }
     }
@@ -728,7 +777,7 @@ fun HomeScreen(
                         isSubmittingDose = state.submissionState is DoseSubmissionState.Submitting,
                         shiftNotice = state.lastShiftNotice,
                         onTakeCard = { cardId -> onIntent(HomeIntent.TakeDoseCard(cardId)) },
-                        onOpenBagDetail = { groupId -> onIntent(HomeIntent.OpenBagDetail(groupId)) },
+                        onOpenBagDetail = { target -> onIntent(HomeIntent.OpenBagDetail(target)) },
                         onLoadOlder = { onIntent(HomeIntent.LoadOlderPage) },
                         onLoadNewer = { onIntent(HomeIntent.LoadNewerPage) },
                     )
@@ -773,7 +822,7 @@ private fun DoseCardsPager(
     isSubmittingDose: Boolean,
     shiftNotice: String?,
     onTakeCard: (DoseCardId) -> Unit,
-    onOpenBagDetail: (CardGroupId) -> Unit,
+    onOpenBagDetail: (BagDetailTarget) -> Unit,
     onLoadOlder: () -> Unit,
     onLoadNewer: () -> Unit,
 ) {
@@ -858,7 +907,7 @@ private fun DoseSchedulePagerCard(
     isSubmittingDose: Boolean,
     shiftNotice: String?,
     onTakeClick: () -> Unit,
-    onOpenBagDetail: (CardGroupId) -> Unit,
+    onOpenBagDetail: (BagDetailTarget) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val isPast = card.status == DoseCardStatus.PAST
@@ -885,12 +934,23 @@ private fun DoseSchedulePagerCard(
     val visibleDrugs = remember(card.drugs, effectiveExpanded) {
         visibleDrugsForHomeCard(card.drugs, effectiveExpanded)
     }
+    val hasDistinctDrugTargets = remember(card.drugs, card.bagDetailTarget) {
+        card.drugs.any { it.bagDetailTarget != null && it.bagDetailTarget != card.bagDetailTarget }
+    }
 
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(20.dp))
             .background(cardSurface)
             .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(20.dp))
+            .testTag("${YakTestTags.HOME_DOSE_CARD_PREFIX}${card.id}")
+            .clickable(
+                enabled = card.bagDetailTarget != null,
+                role = Role.Button,
+                onClickLabel = "약봉투 상세 보기",
+            ) {
+                card.bagDetailTarget?.let(onOpenBagDetail)
+            }
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -912,7 +972,9 @@ private fun DoseSchedulePagerCard(
                 lineHeight = 1.42.em,
                 color = subColor,
                 modifier = if (card.status == DoseCardStatus.ACTIVE) {
-                    Modifier.testTag(YakTestTags.HOME_REMAINING_TEXT)
+                    Modifier
+                        .semantics(mergeDescendants = true) {}
+                        .testTag(YakTestTags.HOME_REMAINING_TEXT)
                 } else {
                     Modifier
                 },
@@ -921,28 +983,34 @@ private fun DoseSchedulePagerCard(
 
         // 2. Primary CTA above drug list so thumb position never shifts regardless of drug count
         if (isActiveActionable) {
-            Button(
-                onClick = onTakeClick,
-                enabled = !isSubmittingDose,
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 52.dp)
-                    .testTag(YakTestTags.HOME_TAKE_NOW_BTN),
-                shape = RoundedCornerShape(14.dp),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                elevation = ButtonDefaults.elevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
-                colors = ButtonDefaults.buttonColors(
-                    backgroundColor = YakColors.SafeGreenDark,
-                    contentColor = Color.White,
-                ),
+                    .pointerInput(Unit) { detectTapGestures {} },
             ) {
-                Text(
-                    text = card.ctaLabel,
-                    fontSize = 15.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    lineHeight = 1.32.em,
-                    textAlign = TextAlign.Center,
-                )
+                Button(
+                    onClick = onTakeClick,
+                    enabled = !isSubmittingDose,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .testTag(YakTestTags.HOME_TAKE_NOW_BTN),
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                    elevation = ButtonDefaults.elevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        backgroundColor = YakColors.SafeGreenDark,
+                        contentColor = Color.White,
+                    ),
+                ) {
+                    Text(
+                        text = card.ctaLabel,
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        lineHeight = 1.32.em,
+                        textAlign = TextAlign.Center,
+                    )
+                }
             }
         } else {
             Box(
@@ -972,7 +1040,7 @@ private fun DoseSchedulePagerCard(
                 fontWeight = FontWeight.Medium,
                 lineHeight = 1.4.em,
                 color = YakColors.OnSafeGreenTint,
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                modifier = Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
             )
         }
 
@@ -1032,17 +1100,24 @@ private fun DoseSchedulePagerCard(
                     }
                 }
 
-                visibleDrugs.forEach { drug ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(rowBg)
-                            .border(1.dp, YakColors.DividerSubtle, RoundedCornerShape(12.dp))
-                            .clickable(enabled = drug.cardGroupId != null, role = Role.Button) {
-                                drug.cardGroupId?.let(onOpenBagDetail)
+                visibleDrugs.forEachIndexed { drugIdx, drug ->
+                    val rowTarget = drug.bagDetailTarget
+                    val rowModifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(rowBg)
+                        .border(1.dp, YakColors.DividerSubtle, RoundedCornerShape(12.dp))
+                        .testTag("${YakTestTags.HOME_DOSE_DRUG_ROW_PREFIX}${card.id}_$drugIdx")
+                        .let { base ->
+                            if (hasDistinctDrugTargets && rowTarget != null) {
+                                base.clickable(role = Role.Button) { onOpenBagDetail(rowTarget) }
+                            } else {
+                                base.semantics(mergeDescendants = true) {}
                             }
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        }
+                        .padding(horizontal = 12.dp, vertical = 9.dp)
+                    Row(
+                        modifier = rowModifier,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -1051,7 +1126,9 @@ private fun DoseSchedulePagerCard(
                             contentDescription = drug.name,
                             drugName = drug.name,
                             containerColor = iconBoxBg,
-                            modifier = Modifier.size(36.dp),
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clearAndSetSemantics {},
                             cornerRadius = 8.dp,
                         )
                         Text(

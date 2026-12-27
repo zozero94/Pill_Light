@@ -1,6 +1,7 @@
 package zero.friends.pilllight.feature.mybags
 
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
@@ -8,12 +9,12 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import zero.friends.pilllight.core.model.ActiveMedication
+import zero.friends.pilllight.core.model.BagDetailTarget
 import zero.friends.pilllight.core.model.BagFolder
 import zero.friends.pilllight.core.model.CardGroupId
 import zero.friends.pilllight.core.model.CustomScheduleSpec
 import zero.friends.pilllight.core.model.DurAlert
 import zero.friends.pilllight.core.model.EpochMinute
-import zero.friends.pilllight.core.model.PrescriptionId
 import zero.friends.pilllight.core.mvi.ClockProvider
 import zero.friends.pilllight.core.mvi.MviViewModel
 import zero.friends.pilllight.domain.repository.AlarmScheduler
@@ -22,15 +23,33 @@ import zero.friends.pilllight.domain.usecase.DoseScheduleCalculator
 import zero.friends.pilllight.domain.usecase.EvaluateDurSignalUseCase
 
 class BagDetailViewModel(
-    private val cardGroupId: CardGroupId,
+    private val target: BagDetailTarget,
     private val medicationRepository: MedicationRepository,
     private val evaluateDurSignalUseCase: EvaluateDurSignalUseCase,
     private val clockProvider: ClockProvider,
     private val alarmScheduler: AlarmScheduler? = null,
     private val durDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : MviViewModel<BagDetailUiState, BagDetailIntent, BagDetailEffect>(
-    initialState = BagDetailUiState(cardGroupId = cardGroupId),
+    initialState = BagDetailUiState(target = target),
 ) {
+    constructor(
+        cardGroupId: CardGroupId,
+        medicationRepository: MedicationRepository,
+        evaluateDurSignalUseCase: EvaluateDurSignalUseCase,
+        clockProvider: ClockProvider,
+        alarmScheduler: AlarmScheduler? = null,
+        durDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    ) : this(
+        target = BagDetailTarget.ActiveGroup(cardGroupId),
+        medicationRepository = medicationRepository,
+        evaluateDurSignalUseCase = evaluateDurSignalUseCase,
+        clockProvider = clockProvider,
+        alarmScheduler = alarmScheduler,
+        durDispatcher = durDispatcher,
+    )
+
+    private var lastKnownScheduleSpec: CustomScheduleSpec? = null
+
     init {
         viewModelScope.launch {
             combine(
@@ -49,6 +68,7 @@ class BagDetailViewModel(
             BagDetailIntent.DismissFeedbackBanner -> updateState { copy(feedbackBanner = null) }
 
             BagDetailIntent.OpenRenameSheet -> {
+                if (currentState.isMutating) return
                 updateState { copy(sheetState = BagDetailSheetState.RenameTitle(input = title)) }
             }
 
@@ -64,8 +84,8 @@ class BagDetailViewModel(
                 val sheet = currentState.sheetState as? BagDetailSheetState.RenameTitle ?: return
                 val trimmed = sheet.input.trim().take(MAX_TITLE_LENGTH)
                 if (trimmed.isEmpty()) return
-                viewModelScope.launch {
-                    medicationRepository.renameCardGroup(cardGroupId, trimmed)
+                launchMutation {
+                    medicationRepository.renameBagTarget(target, trimmed)
                     updateState {
                         copy(
                             title = trimmed,
@@ -77,12 +97,14 @@ class BagDetailViewModel(
             }
 
             BagDetailIntent.OpenFolderSheet -> {
+                if (currentState.isMutating || currentState.isCompleted) return
                 updateState { copy(sheetState = BagDetailSheetState.SelectFolder) }
             }
 
             is BagDetailIntent.AssignFolder -> {
-                viewModelScope.launch {
-                    medicationRepository.assignCardGroupFolder(cardGroupId, intent.folderId)
+                val activeGroup = target as? BagDetailTarget.ActiveGroup ?: return
+                launchMutation {
+                    medicationRepository.assignCardGroupFolder(activeGroup.cardGroupId, intent.folderId)
                     val targetName = currentState.folders.firstOrNull { it.id == intent.folderId }?.name
                     val msg = if (targetName != null) "'$targetName' 폴더로 옮겼어요" else "폴더에서 빼서 '전체'로 옮겼어요"
                     updateState {
@@ -97,33 +119,41 @@ class BagDetailViewModel(
             is BagDetailIntent.ToggleAlarm -> toggleAlarm(intent.enabled)
 
             BagDetailIntent.OpenScheduleSheet -> {
+                if (currentState.isMutating || currentState.isCompleted) return
                 updateState { copy(sheetState = BagDetailSheetState.EditSchedule) }
             }
 
             is BagDetailIntent.ApplySchedule -> applyCustomSchedule(intent.spec)
 
             BagDetailIntent.TakePrnDose -> {
-                val rxId = currentState.primaryPrescriptionId
-                if (rxId.isBlank()) return
-                viewModelScope.launch {
+                val rxIds = currentState.medications
+                    .map { it.effectivePrescriptionId }
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                if (rxIds.isEmpty()) return
+                launchMutation {
                     val nowMin = clockProvider.nowEpochMinutes()
-                    medicationRepository.recordPrnDoseTaken(rxId, nowMin)
+                    for (rxId in rxIds) {
+                        medicationRepository.recordPrnDoseTaken(rxId, nowMin)
+                    }
                     updateState { copy(feedbackBanner = "1회 복용 기록을 저장했어요") }
                 }
             }
 
             BagDetailIntent.UnmergeGroup -> {
-                viewModelScope.launch {
-                    medicationRepository.unmergeCardGroup(cardGroupId)
+                val activeGroup = target as? BagDetailTarget.ActiveGroup ?: return
+                launchMutation {
+                    medicationRepository.unmergeCardGroup(activeGroup.cardGroupId)
                     sendEffect(BagDetailEffect.ShowToast("개별 카드로 분리했어요"))
                     sendEffect(BagDetailEffect.NavigateBack)
                 }
             }
 
             BagDetailIntent.CompleteGroup -> {
-                viewModelScope.launch {
+                val activeGroup = target as? BagDetailTarget.ActiveGroup ?: return
+                launchMutation {
                     val nowMin = clockProvider.nowEpochMinutes()
-                    medicationRepository.completeCardGroup(cardGroupId, nowMin)
+                    medicationRepository.completeCardGroup(activeGroup.cardGroupId, nowMin)
                     syncUpcomingAlarms(nowMin)
                     sendEffect(BagDetailEffect.ShowToast("복용 완료 보관함으로 옮겼어요"))
                     sendEffect(BagDetailEffect.NavigateBack)
@@ -131,14 +161,16 @@ class BagDetailViewModel(
             }
 
             BagDetailIntent.OpenDeleteConfirm -> {
+                if (currentState.isMutating) return
                 updateState { copy(sheetState = BagDetailSheetState.ConfirmDelete) }
             }
 
             BagDetailIntent.ConfirmDeletePermanently -> {
-                viewModelScope.launch {
+                launchMutation {
                     val nowMin = clockProvider.nowEpochMinutes()
-                    medicationRepository.deleteCardGroupPermanently(cardGroupId)
+                    medicationRepository.deleteBagTargetPermanently(target)
                     syncUpcomingAlarms(nowMin)
+                    updateState { copy(sheetState = BagDetailSheetState.Hidden) }
                     sendEffect(BagDetailEffect.ShowToast("약봉투 기록을 삭제했어요"))
                     sendEffect(BagDetailEffect.NavigateBack)
                 }
@@ -150,42 +182,72 @@ class BagDetailViewModel(
         }
     }
 
-    private fun toggleAlarm(enabled: Boolean) {
-        if (currentState.isCompleted) return
+    private fun launchMutation(block: suspend () -> Unit) {
+        if (currentState.isMutating) return
+        updateState { copy(isMutating = true) }
         viewModelScope.launch {
+            try {
+                block()
+            } catch (ce: CancellationException) {
+                throw ce
+            } finally {
+                updateState { copy(isMutating = false) }
+            }
+        }
+    }
+
+    private fun toggleAlarm(enabled: Boolean) {
+        val activeGroup = target as? BagDetailTarget.ActiveGroup ?: return
+        if (currentState.isCompleted) return
+        launchMutation {
             val nowMin = clockProvider.nowEpochMinutes()
             if (!enabled) {
+                val preservedSpec = currentState.savedScheduleSpec ?: lastKnownScheduleSpec
+                if (preservedSpec != null) {
+                    lastKnownScheduleSpec = preservedSpec
+                }
                 medicationRepository.updateCardGroupAlarmSchedule(
-                    cardGroupId = cardGroupId,
+                    cardGroupId = activeGroup.cardGroupId,
                     alarmEnabled = false,
                     alarmEpochMinutes = emptyList(),
                     dailyCount = currentState.dailyCount,
-                    totalDoses = 0,
+                    totalDoses = currentState.totalDoses,
                     mealRelation = "필요시 복용",
+                    scheduleSpec = preservedSpec,
                 )
                 syncUpcomingAlarms(nowMin)
                 updateState { copy(feedbackBanner = "알람을 끄고 필요시 복용으로 바꿨어요") }
             } else {
-                val safeDaily = currentState.dailyCount.coerceIn(1, CustomScheduleSpec.MAX_DAILY_COUNT)
-                val defaultTimes = DoseScheduleCalculator.defaultTimesForDailyCount(safeDaily)
-                val totalDays = (currentState.totalDoses / safeDaily)
-                    .coerceIn(1, CustomScheduleSpec.MAX_TOTAL_DAYS)
-                val plan = DoseScheduleCalculator.buildCustomAlarmPlan(
-                    spec = CustomScheduleSpec(
+                val fallbackDaily = currentState.dailyCount.coerceIn(1, CustomScheduleSpec.MAX_DAILY_COUNT)
+                val fallbackDays = if (currentState.totalDoses > 0) {
+                    (currentState.totalDoses / fallbackDaily).coerceIn(1, CustomScheduleSpec.MAX_TOTAL_DAYS)
+                } else {
+                    3
+                }
+                val restoreSpec = currentState.savedScheduleSpec
+                    ?: lastKnownScheduleSpec
+                    ?: CustomScheduleSpec(
                         startDayOffset = 0,
-                        dailyTimesMinuteOfDay = defaultTimes,
-                        totalDays = totalDays,
-                    ),
+                        dailyTimesMinuteOfDay = DoseScheduleCalculator.defaultTimesForDailyCount(fallbackDaily),
+                        totalDays = fallbackDays,
+                    )
+                lastKnownScheduleSpec = restoreSpec
+                val plan = DoseScheduleCalculator.buildCustomAlarmPlan(
+                    spec = restoreSpec,
                     now = nowMin,
                     localHourMinute = clockProvider.currentHourMinute(),
                 )
+                val restoredMeal = currentState.mealRelation
+                    .ifBlank { "식후 30분" }
+                    .let { if (it == "필요시 복용") "식후 30분" else it }
                 medicationRepository.updateCardGroupAlarmSchedule(
-                    cardGroupId = cardGroupId,
+                    cardGroupId = activeGroup.cardGroupId,
                     alarmEnabled = true,
                     alarmEpochMinutes = plan.alarmEpochMinutes,
                     dailyCount = plan.dailyCount,
                     totalDoses = plan.totalDoses,
-                    mealRelation = "식후 30분",
+                    mealRelation = restoredMeal,
+                    scheduleSpec = restoreSpec,
                 )
                 syncUpcomingAlarms(nowMin)
                 updateState { copy(feedbackBanner = "알람을 다시 켰어요") }
@@ -194,26 +256,32 @@ class BagDetailViewModel(
     }
 
     private fun applyCustomSchedule(spec: CustomScheduleSpec) {
+        val activeGroup = target as? BagDetailTarget.ActiveGroup ?: return
         if (currentState.isCompleted) return
-        viewModelScope.launch {
+        launchMutation {
+            lastKnownScheduleSpec = spec
             val nowMin = clockProvider.nowEpochMinutes()
             val plan = DoseScheduleCalculator.buildCustomAlarmPlan(
                 spec = spec,
                 now = nowMin,
                 localHourMinute = clockProvider.currentHourMinute(),
             )
+            val resolvedMeal = currentState.mealRelation
+                .ifBlank { "식후 30분" }
+                .let { if (it == "필요시 복용") "식후 30분" else it }
             medicationRepository.updateCardGroupAlarmSchedule(
-                cardGroupId = cardGroupId,
+                cardGroupId = activeGroup.cardGroupId,
                 alarmEnabled = true,
                 alarmEpochMinutes = plan.alarmEpochMinutes,
                 dailyCount = plan.dailyCount,
                 totalDoses = plan.totalDoses,
-                mealRelation = currentState.mealRelation.ifBlank { "식후 30분" }
-                    .let { if (it == "필요시 복용") "식후 30분" else it },
+                mealRelation = resolvedMeal,
+                scheduleSpec = spec,
             )
             syncUpcomingAlarms(nowMin)
             updateState {
                 copy(
+                    savedScheduleSpec = spec,
                     sheetState = BagDetailSheetState.Hidden,
                     feedbackBanner = "복용 일정을 변경했어요",
                 )
@@ -231,55 +299,59 @@ class BagDetailViewModel(
         allMeds: List<ActiveMedication>,
         folders: List<BagFolder>,
     ) {
-        val groupMeds = allMeds.filter { it.effectiveCardGroupId == cardGroupId }
+        val groupMeds = allMeds.filter { target.matches(it) }
         if (groupMeds.isEmpty()) {
             updateState { copy(isLoaded = true, folders = folders, medications = emptyList()) }
             return
         }
         val validFolderIds = folders.map { it.id }.toSet()
         val first = groupMeds.first()
-        val distinctRxIds = groupMeds.map { it.effectivePrescriptionId }.distinct()
-        val isMerged = distinctRxIds.size >= 2
-        val isCompleted = groupMeds.all { it.isCompleted }
+        val byRx = groupMeds.groupBy { it.effectivePrescriptionId }
+        val distinctRxIds = byRx.keys.toList()
+        val isCompleted = target is BagDetailTarget.CompletedBag || groupMeds.all { it.isCompleted }
+        val isMerged = !isCompleted && distinctRxIds.size >= 2
         val scheduledMed = groupMeds.firstOrNull { it.isScheduled }
+        val persistedSpec = if (isMerged) {
+            val perRxSpecs = byRx.values.map { rxMeds -> rxMeds.firstNotNullOfOrNull { it.customScheduleSpec } }
+            if (perRxSpecs.all { it != null } && perRxSpecs.distinct().size == 1) perRxSpecs.first() else null
+        } else {
+            groupMeds.firstNotNullOfOrNull { it.customScheduleSpec }
+        }
         val alarmEnabled = !isCompleted && scheduledMed != null
-        val dailyCount = scheduledMed?.scheduledOrNull?.dailyCount ?: first.scheduledOrNull?.dailyCount ?: 3
+        val dailyCount = scheduledMed?.scheduledOrNull?.dailyCount
+            ?: persistedSpec?.dailyCount
+            ?: lastKnownScheduleSpec?.dailyCount
+            ?: 3
         val remainingDoses = scheduledMed?.scheduledOrNull?.remainingDoses ?: 0
-        val totalDoses = scheduledMed?.scheduledOrNull?.totalDoses ?: 0
+        val totalDoses = scheduledMed?.scheduledOrNull?.totalDoses
+            ?: persistedSpec?.totalDoses
+            ?: lastKnownScheduleSpec?.totalDoses
+            ?: 0
         val mealRelation = scheduledMed?.mealRelation?.ifBlank { "식후 30분" } ?: first.mealRelation
         val nowMin = clockProvider.nowEpochMinutes()
         val localHm = clockProvider.currentHourMinute()
         val todayEpochDay = DoseScheduleCalculator.todayLocalEpochDay(nowMin, localHm)
 
-        val pendingAlarms = if (alarmEnabled) {
-            medicationRepository.getPendingAlarmMinutesForPrescriptions(distinctRxIds)
-        } else {
-            emptyList()
+        val resolvedSpec: CustomScheduleSpec? = when {
+            persistedSpec != null -> persistedSpec
+            alarmEnabled -> {
+                val pendingAlarms = medicationRepository.getPendingAlarmMinutesForPrescriptions(distinctRxIds)
+                DoseScheduleCalculator.inferSpecFromPendingAlarms(
+                    pendingAlarms = pendingAlarms,
+                    fallbackDailyCount = dailyCount,
+                    fallbackTotalDoses = totalDoses,
+                    now = nowMin,
+                    localHourMinute = localHm,
+                )
+            }
+            else -> lastKnownScheduleSpec
         }
-        val inferredSpec = if (alarmEnabled) {
-            DoseScheduleCalculator.inferSpecFromPendingAlarms(
-                pendingAlarms = pendingAlarms,
-                fallbackDailyCount = dailyCount,
-                fallbackTotalDoses = totalDoses,
-                now = nowMin,
-                localHourMinute = localHm,
-            )
-        } else {
-            null
+        if (resolvedSpec != null) {
+            lastKnownScheduleSpec = resolvedSpec
         }
-        val customTimes = if (alarmEnabled && pendingAlarms.isNotEmpty() && inferredSpec != null) {
-            inferredSpec.dailyTimesMinuteOfDay
-        } else {
-            emptyList()
-        }
-        val startDayOffset = inferredSpec?.startDayOffset ?: 0
-        val displayTimes = inferredSpec?.dailyTimesMinuteOfDay
-            ?: DoseScheduleCalculator.defaultTimesForDailyCount(dailyCount)
-        val timesSummary = if (alarmEnabled && inferredSpec != null) {
-            val recurrenceLabel = DoseScheduleCalculator.formatRecurrenceSummary(inferredSpec)
-            val timesText = displayTimes
-                .joinToString(" · ") { DoseScheduleCalculator.formatMinuteOfDayKorean(it) }
-            "$recurrenceLabel ($timesText)"
+
+        val timesSummary = if (alarmEnabled && resolvedSpec != null) {
+            DoseScheduleCalculator.formatSpecWithTimesSummary(resolvedSpec)
         } else {
             ""
         }
@@ -287,16 +359,19 @@ class BagDetailViewModel(
         val lastTakenLabel = lastTakenAt?.let {
             DoseScheduleCalculator.formatTakenTimeLabel(it, nowMin, localHm)
         }
-        val title = first.bagTitle.trim().ifBlank {
-            if (groupMeds.size == 1) first.drug.name else "${first.drug.efficacyGroup.ifBlank { "처방" }} 약봉투"
+        val title = if (isMerged) {
+            byRx.values.map(::resolveSingleBagTitle).distinct().joinToString(" + ")
+        } else {
+            resolveSingleBagTitle(groupMeds)
         }
 
         val durAlerts: List<DurAlert> = if (isCompleted) {
             emptyList()
         } else {
+            val activeGroupId = (target as? BagDetailTarget.ActiveGroup)?.cardGroupId ?: first.effectiveCardGroupId
             withContext(durDispatcher) {
                 val otherActiveDrugs = allMeds
-                    .filter { !it.isCompleted && it.effectiveCardGroupId != cardGroupId }
+                    .filter { !it.isCompleted && it.effectiveCardGroupId != activeGroupId }
                     .map { it.drug }
                 if (otherActiveDrugs.isEmpty()) {
                     emptyList()
@@ -324,14 +399,23 @@ class BagDetailViewModel(
                 totalDoses = totalDoses,
                 mealRelation = mealRelation,
                 alarmTimesSummary = timesSummary,
-                customDailyTimesMinuteOfDay = customTimes,
-                startDayOffset = startDayOffset,
-                savedScheduleSpec = inferredSpec,
+                savedScheduleSpec = resolvedSpec,
                 todayEpochDay = todayEpochDay,
                 lastTakenLabel = lastTakenLabel,
                 primaryPrescriptionId = first.effectivePrescriptionId,
                 isLoaded = true,
             )
+        }
+    }
+
+    private fun resolveSingleBagTitle(rxMeds: List<ActiveMedication>): String {
+        val explicit = rxMeds.firstOrNull { it.bagTitle.isNotBlank() }?.bagTitle?.trim()
+        if (!explicit.isNullOrEmpty()) return explicit
+        val first = rxMeds.first()
+        return if (rxMeds.size == 1) {
+            first.drug.name
+        } else {
+            "${first.drug.efficacyGroup.ifBlank { "처방" }} 약봉투"
         }
     }
 

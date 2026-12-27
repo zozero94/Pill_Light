@@ -1,6 +1,7 @@
 package zero.friends.pilllight.feature.mybags
 
 import zero.friends.pilllight.core.model.ActiveMedication
+import zero.friends.pilllight.core.model.BagDetailTarget
 import zero.friends.pilllight.core.model.BagFolder
 import zero.friends.pilllight.core.model.CardGroupId
 import zero.friends.pilllight.core.model.CustomScheduleSpec
@@ -20,7 +21,7 @@ sealed interface BagDetailSheetState {
 }
 
 data class BagDetailUiState(
-    val cardGroupId: CardGroupId,
+    val target: BagDetailTarget,
     val title: String = "",
     val medications: List<ActiveMedication> = emptyList(),
     val folders: List<BagFolder> = emptyList(),
@@ -34,18 +35,29 @@ data class BagDetailUiState(
     val totalDoses: Int = 0,
     val mealRelation: String = "식후 30분",
     val alarmTimesSummary: String = "",
-    val customDailyTimesMinuteOfDay: List<Int> = emptyList(),
-    val startDayOffset: Int = 0,
     val savedScheduleSpec: CustomScheduleSpec? = null,
     val todayEpochDay: Long = 0L,
     val lastTakenLabel: String? = null,
     val primaryPrescriptionId: PrescriptionId = PrescriptionId(""),
     val sheetState: BagDetailSheetState = BagDetailSheetState.Hidden,
     val feedbackBanner: String? = null,
+    val isMutating: Boolean = false,
     val isLoaded: Boolean = false,
 ) : UiState {
+    val cardGroupId: CardGroupId
+        get() = when (target) {
+            is BagDetailTarget.ActiveGroup -> target.cardGroupId
+            is BagDetailTarget.CompletedBag -> CardGroupId(target.prescriptionId.value)
+        }
+
     val currentFolderName: String?
         get() = currentFolderId?.let { id -> folders.firstOrNull { it.id == id }?.name }
+
+    val customDailyTimesMinuteOfDay: List<Int>
+        get() = savedScheduleSpec?.dailyTimesMinuteOfDay.orEmpty()
+
+    val startDayOffset: Int
+        get() = savedScheduleSpec?.startDayOffset ?: 0
 }
 
 sealed interface BagDetailIntent : UiIntent {

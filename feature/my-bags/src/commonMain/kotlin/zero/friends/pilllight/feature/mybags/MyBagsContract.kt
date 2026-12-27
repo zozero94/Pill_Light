@@ -1,5 +1,6 @@
 package zero.friends.pilllight.feature.mybags
 
+import zero.friends.pilllight.core.model.BagDetailTarget
 import zero.friends.pilllight.core.model.BagFolder
 import zero.friends.pilllight.core.model.CardGroupId
 import zero.friends.pilllight.core.model.DrugSummary
@@ -42,7 +43,14 @@ data class MyBagCardUi(
     val lastTakenLabel: String?,
     val allDrugs: List<DrugSummary>,
     val sortOrder: Int = 0,
-)
+) {
+    val bagDetailTarget: BagDetailTarget
+        get() = if (isCompleted) {
+            BagDetailTarget.CompletedBag(primaryPrescriptionId)
+        } else {
+            BagDetailTarget.ActiveGroup(cardGroupId)
+        }
+}
 
 sealed interface MyBagsSheetState {
     data object Hidden : MyBagsSheetState
@@ -252,6 +260,14 @@ sealed interface MyBagsEffect : UiEffect {
     data object NavigateToCamera : MyBagsEffect
     data class NavigateToQuickAdd(val targetFolderId: FolderId? = null) : MyBagsEffect
     data object NavigateToSettings : MyBagsEffect
-    data class OpenBagDetail(val cardGroupId: CardGroupId) : MyBagsEffect
+    data class OpenBagDetail(val target: BagDetailTarget) : MyBagsEffect {
+        constructor(cardGroupId: CardGroupId) : this(BagDetailTarget.ActiveGroup(cardGroupId))
+
+        val cardGroupId: CardGroupId
+            get() = when (target) {
+                is BagDetailTarget.ActiveGroup -> target.cardGroupId
+                is BagDetailTarget.CompletedBag -> CardGroupId(target.prescriptionId.value)
+            }
+    }
     data class ShowToast(val message: String) : MyBagsEffect
 }

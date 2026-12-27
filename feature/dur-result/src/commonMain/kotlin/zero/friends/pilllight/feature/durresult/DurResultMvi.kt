@@ -300,7 +300,10 @@ sealed interface DurResultEffect : UiEffect {
     data object NavigateToQuickAdd : DurResultEffect
     data class OpenReplaceDrugSearch(val targetDrug: DrugSummary) : DurResultEffect
     data class ScanFailed(val errorCode: String, val isSystemFailure: Boolean) : DurResultEffect
-    data class RegistrationFailed(val message: String) : DurResultEffect
+    data class RegistrationFailed(
+        val message: String,
+        val errorCode: String = "registration_error",
+    ) : DurResultEffect
     data class WrongDrugRemoved(
         val remainingCount: Int,
         val wasMfdsMatched: Boolean,
@@ -704,11 +707,13 @@ class DurResultViewModel(
         }
         viewModelScope.launch {
             try {
+                val nowMin = clockProvider.nowEpochMinutes()
                 val seq = ++processPrescriptionSeq
                 val suffix = Random.nextInt(1000, 10000)
-                val prescriptionId = PrescriptionId("rx-${clockProvider.nowEpochMinutes()}-$seq-$suffix")
-                val firstAlarm = plan.alarmEpochMinutes.firstOrNull() ?: clockProvider.nowEpochMinutes()
+                val prescriptionId = PrescriptionId("rx-$nowMin-$seq-$suffix")
+                val firstAlarm = plan.alarmEpochMinutes.firstOrNull() ?: nowMin
                 val mealRelation = content.prescription.mealRelation.ifBlank { "식후 30분" }
+                val customSpec = (content.scheduleSelection as? DurScheduleSelection.Custom)?.spec
                 val autoBagTitle = when {
                     targetDrugs.size == 1 -> targetDrugs.first().name
                     else -> "${targetDrugs.first().efficacyGroup.ifBlank { "처방" }} 약봉투"
@@ -726,6 +731,7 @@ class DurResultViewModel(
                         ),
                         mealRelation = mealRelation,
                         bagTitle = autoBagTitle,
+                        customScheduleSpec = customSpec,
                     )
                 }
                 medicationRepository.registerPrescriptionSchedule(
@@ -733,23 +739,42 @@ class DurResultViewModel(
                     alarmEpochMinutes = plan.alarmEpochMinutes,
                     mealRelation = mealRelation,
                 )
-                alarmScheduler.schedulePlan(prescriptionId, plan)
-                alarmScheduler.syncUnifiedSlotAlarms(plan.alarmEpochMinutes)
-                restoreSettledIfRegistering(generation)
+                val cappedPlan = if (plan.alarmEpochMinutes.size > MAX_SCHEDULE_PLAN_SLOTS) {
+                    plan.copy(alarmEpochMinutes = plan.alarmEpochMinutes.take(MAX_SCHEDULE_PLAN_SLOTS))
+                } else {
+                    plan
+                }
+                alarmScheduler.schedulePlan(prescriptionId, cappedPlan)
+                val upcomingUnifiedSlots = medicationRepository.getUpcomingPendingAlarmMinutes(
+                    from = nowMin,
+                    limit = MAX_SCHEDULE_PLAN_SLOTS,
+                )
+                alarmScheduler.syncUnifiedSlotAlarms(
+                    upcomingUnifiedSlots.ifEmpty { cappedPlan.alarmEpochMinutes },
+                )
+                updateState { copy(phase = DurAnalysisPhase.Exiting) }
                 sendEffect(DurResultEffect.AlarmsRegistered(totalDoses = plan.totalDoses))
             } catch (ce: CancellationException) {
                 restoreSettledIfRegistering(generation)
                 throw ce
             } catch (t: Throwable) {
+                val errorCode = t::class.simpleName?.lowercase() ?: "registration_error"
                 val message = t.message?.takeIf { it.isNotBlank() }
                     ?: "알람을 저장하지 못했어요. 다시 시도해 주세요."
                 restoreSettledIfRegistering(generation, errorMessage = message)
-                sendEffect(DurResultEffect.RegistrationFailed(message = message))
+                sendEffect(
+                    DurResultEffect.RegistrationFailed(
+                        message = message,
+                        errorCode = errorCode,
+                    ),
+                )
             }
         }
     }
 
     private companion object {
+        const val MAX_SCHEDULE_PLAN_SLOTS = 30
+
         @Volatile
         var processPrescriptionSeq: Long = 0L
     }
