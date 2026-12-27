@@ -100,6 +100,14 @@
 }
 
 # ==============================================================================
+# Google ML Kit Document Scanner (Play Services)
+# ==============================================================================
+-keep class com.google.mlkit.vision.documentscanner.** { *; }
+-keep class com.google.android.gms.internal.mlkit_document_scanner.** { *; }
+-dontwarn com.google.mlkit.vision.documentscanner.**
+-dontwarn com.google.android.gms.internal.mlkit_document_scanner.**
+
+# ==============================================================================
 # Timber
 # ==============================================================================
 -keep class timber.log.** { *; }

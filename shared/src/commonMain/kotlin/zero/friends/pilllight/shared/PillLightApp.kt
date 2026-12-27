@@ -38,6 +38,7 @@ import zero.friends.pilllight.core.designsystem.YakSplashScreen
 import zero.friends.pilllight.core.designsystem.YakTheme
 import zero.friends.pilllight.core.model.AppThemeMode
 import zero.friends.pilllight.core.model.BagDetailTarget
+import zero.friends.pilllight.core.model.BagDrugRef
 import zero.friends.pilllight.core.model.BatteryOptimizationStatus
 import zero.friends.pilllight.core.model.CardGroupId
 import zero.friends.pilllight.core.model.DEFAULT_APP_VERSION_NAME
@@ -121,16 +122,25 @@ private enum class MainSubRoute {
     SETTINGS,
 }
 
+private const val MAX_SAVED_DUR_BAG_DRUGS = 20
+private const val MAX_SAVED_ITEM_SEQ_LEN = 64
+private const val MAX_SAVED_DRUG_NAME_LEN = 120
+private const val ADD_TO_DUR_HEADER_SIZE = 3
+private const val ADD_TO_DUR_PAIR_STRIDE = 2
+
 internal sealed interface QuickSearchModalState {
     data object Hidden : QuickSearchModalState
     data class AddMedication(val sessionId: Int, val targetFolderId: FolderId?) : QuickSearchModalState
     data class AddToBag(val sessionId: Int, val cardGroupId: CardGroupId) : QuickSearchModalState
     data class AddToDurBag(
         val sessionId: Int,
-        val existingDrugPairs: List<Pair<String, String>>,
+        val existingDrugs: List<BagDrugRef>,
     ) : QuickSearchModalState
     data class ReplaceDurDrug(val sessionId: Int, val targetItemSeq: ItemSeq) : QuickSearchModalState
 }
+
+private val QuickSearchModalState.isDurScoped: Boolean
+    get() = this is QuickSearchModalState.ReplaceDurDrug || this is QuickSearchModalState.AddToDurBag
 
 internal val QuickSearchModalStateSaver: Saver<QuickSearchModalState, Any> = listSaver(
     save = { state ->
@@ -138,13 +148,16 @@ internal val QuickSearchModalStateSaver: Saver<QuickSearchModalState, Any> = lis
             QuickSearchModalState.Hidden -> listOf("hidden")
             is QuickSearchModalState.AddMedication -> listOf("add", state.sessionId, state.targetFolderId?.value)
             is QuickSearchModalState.AddToBag -> listOf("add_to_bag", state.sessionId, state.cardGroupId.value)
-            is QuickSearchModalState.AddToDurBag -> buildList {
-                add("add_to_dur")
-                add(state.sessionId)
-                add(state.existingDrugPairs.size)
-                for ((seq, name) in state.existingDrugPairs) {
-                    add(seq)
-                    add(name)
+            is QuickSearchModalState.AddToDurBag -> {
+                val capped = state.existingDrugs.take(MAX_SAVED_DUR_BAG_DRUGS)
+                buildList {
+                    add("add_to_dur")
+                    add(state.sessionId)
+                    add(capped.size)
+                    for (drug in capped) {
+                        add(drug.itemSeq.value.take(MAX_SAVED_ITEM_SEQ_LEN))
+                        add(drug.name.take(MAX_SAVED_DRUG_NAME_LEN))
+                    }
                 }
             }
             is QuickSearchModalState.ReplaceDurDrug -> listOf("replace", state.sessionId, state.targetItemSeq.value)
@@ -169,19 +182,37 @@ internal val QuickSearchModalStateSaver: Saver<QuickSearchModalState, Any> = lis
             }
             "add_to_dur" -> {
                 val sessionId = saved.getOrNull(1) as? Int
-                val pairCount = (saved.getOrNull(2) as? Int)?.coerceAtLeast(0)
-                if (sessionId == null || pairCount == null) {
+                val pairCount = saved.getOrNull(2) as? Int
+                val expectedSize = if (pairCount != null && pairCount in 0..MAX_SAVED_DUR_BAG_DRUGS) {
+                    ADD_TO_DUR_HEADER_SIZE + pairCount * ADD_TO_DUR_PAIR_STRIDE
+                } else {
+                    -1
+                }
+                if (sessionId == null || pairCount == null || saved.size != expectedSize) {
                     QuickSearchModalState.Hidden
                 } else {
-                    val pairs = buildList {
-                        for (i in 0 until pairCount) {
-                            val base = 3 + i * 2
-                            val seq = saved.getOrNull(base) as? String ?: break
-                            val name = saved.getOrNull(base + 1) as? String ?: break
-                            add(seq to name)
+                    val drugs = ArrayList<BagDrugRef>(pairCount)
+                    var valid = true
+                    for (i in 0 until pairCount) {
+                        val base = ADD_TO_DUR_HEADER_SIZE + i * ADD_TO_DUR_PAIR_STRIDE
+                        val seq = saved.getOrNull(base) as? String
+                        val name = saved.getOrNull(base + 1) as? String
+                        if (seq == null || name == null) {
+                            valid = false
+                            break
                         }
+                        drugs.add(
+                            BagDrugRef(
+                                itemSeq = ItemSeq(seq.take(MAX_SAVED_ITEM_SEQ_LEN)),
+                                name = name.take(MAX_SAVED_DRUG_NAME_LEN),
+                            ),
+                        )
                     }
-                    QuickSearchModalState.AddToDurBag(sessionId = sessionId, existingDrugPairs = pairs)
+                    if (valid) {
+                        QuickSearchModalState.AddToDurBag(sessionId = sessionId, existingDrugs = drugs)
+                    } else {
+                        QuickSearchModalState.Hidden
+                    }
                 }
             }
             "replace" -> {
@@ -244,6 +275,31 @@ private sealed interface PendingDurDrugMutation {
     data class Add(val drug: DrugSummary) : PendingDurDrugMutation
 }
 
+internal sealed interface NativeScannerSessionState {
+    data object Idle : NativeScannerSessionState
+    data class Launched(val sessionId: Int) : NativeScannerSessionState
+    data class Fallback(val sessionId: Int) : NativeScannerSessionState
+}
+
+internal val NativeScannerSessionStateSaver: Saver<NativeScannerSessionState, Any> = listSaver(
+    save = { state ->
+        when (state) {
+            NativeScannerSessionState.Idle -> listOf("idle")
+            is NativeScannerSessionState.Launched -> listOf("launched", state.sessionId)
+            is NativeScannerSessionState.Fallback -> listOf("fallback", state.sessionId)
+        }
+    },
+    restore = { saved ->
+        when (saved.firstOrNull()) {
+            "launched" -> (saved.getOrNull(1) as? Int)?.let(NativeScannerSessionState::Launched)
+                ?: NativeScannerSessionState.Idle
+            "fallback" -> (saved.getOrNull(1) as? Int)?.let(NativeScannerSessionState::Fallback)
+                ?: NativeScannerSessionState.Idle
+            else -> NativeScannerSessionState.Idle
+        }
+    },
+)
+
 private enum class InAppCameraPermissionFlow {
     IDLE,
     AWAITING_SYSTEM_RESULT,
@@ -292,7 +348,9 @@ fun PillLightApp(
     var mainSubRouteName by rememberSaveable { mutableStateOf(MainSubRoute.HOME.name) }
     var settingsReturnRouteName by rememberSaveable { mutableStateOf(MainSubRoute.HOME.name) }
     var cameraReturnRouteName by rememberSaveable { mutableStateOf(MainSubRoute.HOME.name) }
-    var nativeScannerLaunchedForSession by rememberSaveable { mutableIntStateOf(-1) }
+    var nativeScannerSession by rememberSaveable(stateSaver = NativeScannerSessionStateSaver) {
+        mutableStateOf<NativeScannerSessionState>(NativeScannerSessionState.Idle)
+    }
     var selectedBagDetailTargetKey by rememberSaveable { mutableStateOf("") }
     var bagDetailReturnRouteName by rememberSaveable { mutableStateOf(MainSubRoute.MY_BAGS.name) }
     var calendarInitialEpochDay by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -458,10 +516,7 @@ fun PillLightApp(
         ) {
             quickSearchModal = QuickSearchModalState.Hidden
         }
-        if (currentRoute != AppRootRoute.DUR_RESULT &&
-            (quickSearchModal is QuickSearchModalState.ReplaceDurDrug ||
-                quickSearchModal is QuickSearchModalState.AddToDurBag)
-        ) {
+        if (currentRoute != AppRootRoute.DUR_RESULT && quickSearchModal.isDurScoped) {
             quickSearchModal = QuickSearchModalState.Hidden
         }
         if (currentRoute != AppRootRoute.BAG_DETAIL && quickSearchModal is QuickSearchModalState.AddToBag) {
@@ -803,20 +858,20 @@ fun PillLightApp(
                     }
                     CompositionLocalProvider(LocalViewModelStoreOwner provides cameraScopedOwner) {
                     val cameraProvider = CameraPreviewRegistry.current()
-                    val initialScannerMode = if (cameraProvider.supportsNativeDocumentScanner) {
-                        CameraScannerMode.NativeDocumentScanner
-                    } else {
-                        CameraScannerMode.InAppFallback
+                    val isSessionFallback =
+                        (nativeScannerSession as? NativeScannerSessionState.Fallback)?.sessionId == sessionAtEntry
+                    val initialScannerMode = remember(cameraStoreKey, cameraProvider, isSessionFallback) {
+                        if (cameraProvider.supportsNativeDocumentScanner && !isSessionFallback) {
+                            CameraScannerMode.NativeDocumentScanner
+                        } else {
+                            CameraScannerMode.InAppFallback
+                        }
                     }
                     val cameraVm: CameraViewModel = viewModel(key = cameraStoreKey) {
                         appComponent.cameraViewModelFactory(initialScannerMode)
                     }
                     val cameraState by cameraVm.state.collectAsState()
                     val launchDocumentScanner = cameraProvider.rememberDocumentScannerLauncher(
-                        onLaunched = {
-                            nativeScannerLaunchedForSession = sessionAtEntry
-                            AnalyticsRegistry.current().logEvent("document_scanner_launched")
-                        },
                         onScanned = { bytes ->
                             AnalyticsRegistry.current().logEvent("document_scanner_captured")
                             cameraVm.onIntent(CameraIntent.OnDocumentScanned(bytes))
@@ -825,13 +880,22 @@ fun PillLightApp(
                             AnalyticsRegistry.current().logEvent("document_scanner_cancelled")
                             cameraVm.onIntent(CameraIntent.Close)
                         },
-                        onUnavailable = {
-                            AnalyticsRegistry.current().logEvent("document_scanner_fallback_in_app")
+                        onUnavailable = { reason ->
+                            nativeScannerSession = NativeScannerSessionState.Fallback(sessionAtEntry)
+                            AnalyticsRegistry.current().logEvent(
+                                name = "document_scanner_fallback_in_app",
+                                params = mapOf("reason" to reason),
+                            )
                             cameraVm.onIntent(CameraIntent.FallbackToInAppCamera)
                         },
-                        onError = { msg ->
-                            AnalyticsRegistry.current().recordNonFatal("document_scanner", msg)
+                        onError = { errorCode, msg ->
+                            nativeScannerSession = NativeScannerSessionState.Fallback(sessionAtEntry)
+                            AnalyticsRegistry.current().recordNonFatal("document_scanner", errorCode)
                             cameraVm.onIntent(CameraIntent.OnCaptureError(msg))
+                        },
+                        onLaunched = {
+                            nativeScannerSession = NativeScannerSessionState.Launched(sessionAtEntry)
+                            AnalyticsRegistry.current().logEvent("document_scanner_launched")
                         },
                     )
                     val launchGallery = cameraProvider.rememberGalleryLauncher(
@@ -845,11 +909,21 @@ fun PillLightApp(
                         },
                     )
 
-                    LaunchedEffect(sessionAtEntry, cameraState.scannerMode) {
-                        if (cameraState.scannerMode is CameraScannerMode.NativeDocumentScanner &&
-                            nativeScannerLaunchedForSession != sessionAtEntry
-                        ) {
-                            launchDocumentScanner()
+                    LaunchedEffect(sessionAtEntry, cameraState.scannerMode, cameraProvider) {
+                        when (cameraState.scannerMode) {
+                            CameraScannerMode.InAppFallback -> {
+                                nativeScannerSession = NativeScannerSessionState.Fallback(sessionAtEntry)
+                            }
+                            CameraScannerMode.NativeDocumentScanner -> {
+                                val alreadyHandled = when (val s = nativeScannerSession) {
+                                    NativeScannerSessionState.Idle -> false
+                                    is NativeScannerSessionState.Launched -> s.sessionId == sessionAtEntry
+                                    is NativeScannerSessionState.Fallback -> s.sessionId == sessionAtEntry
+                                }
+                                if (!alreadyHandled) {
+                                    launchDocumentScanner()
+                                }
+                            }
                         }
                     }
 
@@ -1059,27 +1133,29 @@ fun PillLightApp(
                                 }
 
                                 is DurResultEffect.OpenAddDrugSearch -> {
-                                    AnalyticsRegistry.current().logEvent("dur_add_drug_tapped")
-                                    quickSearchSessionSeq += 1
-                                    quickSearchModal = QuickSearchModalState.AddToDurBag(
-                                        sessionId = quickSearchSessionSeq,
-                                        existingDrugPairs = eff.existingDrugPairs,
-                                    )
+                                    if (quickSearchModal is QuickSearchModalState.Hidden) {
+                                        AnalyticsRegistry.current().logEvent("dur_add_drug_tapped")
+                                        quickSearchSessionSeq += 1
+                                        quickSearchModal = QuickSearchModalState.AddToDurBag(
+                                            sessionId = quickSearchSessionSeq,
+                                            existingDrugs = eff.existingDrugs,
+                                        )
+                                    }
                                 }
 
                                 is DurResultEffect.OpenReplaceDrugSearch -> {
-                                    AnalyticsRegistry.current().logEvent("dur_unverified_edit_tapped")
-                                    quickSearchSessionSeq += 1
-                                    quickSearchModal = QuickSearchModalState.ReplaceDurDrug(
-                                        sessionId = quickSearchSessionSeq,
-                                        targetItemSeq = eff.targetDrug.itemSeq,
-                                    )
+                                    if (quickSearchModal is QuickSearchModalState.Hidden) {
+                                        AnalyticsRegistry.current().logEvent("dur_unverified_edit_tapped")
+                                        quickSearchSessionSeq += 1
+                                        quickSearchModal = QuickSearchModalState.ReplaceDurDrug(
+                                            sessionId = quickSearchSessionSeq,
+                                            targetItemSeq = eff.targetDrug.itemSeq,
+                                        )
+                                    }
                                 }
 
                                 is DurResultEffect.ScanFailed -> {
-                                    if (quickSearchModal is QuickSearchModalState.ReplaceDurDrug ||
-                                        quickSearchModal is QuickSearchModalState.AddToDurBag
-                                    ) {
+                                    if (quickSearchModal.isDurScoped) {
                                         quickSearchModal = QuickSearchModalState.Hidden
                                     }
                                     val tracker = AnalyticsRegistry.current()
@@ -1245,7 +1321,7 @@ fun PillLightApp(
                         cardGroupId = modal.cardGroupId,
                     )
                     is QuickSearchModalState.AddToDurBag -> modal.sessionId to SearchPurpose.AddToScannedBag(
-                        existingDrugPairs = modal.existingDrugPairs,
+                        existingDrugs = modal.existingDrugs,
                     )
                     is QuickSearchModalState.ReplaceDurDrug -> modal.sessionId to SearchPurpose.ReplaceScannedDrug(
                         targetItemSeq = modal.targetItemSeq,

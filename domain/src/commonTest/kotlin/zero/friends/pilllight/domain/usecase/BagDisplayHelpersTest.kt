@@ -22,6 +22,14 @@ class BagDisplayHelpersTest {
         assertTrue(isDuplicateDrugFields(existing, candidateItemSeq = "999", candidateName = "  tylenol 500mg "))
         assertTrue(isDuplicateDrugFields(existing, candidateItemSeq = "", candidateName = "customalpha"))
         assertFalse(isDuplicateDrugFields(existing, candidateItemSeq = "", candidateName = "CustomBeta"))
+
+        val refs = listOf(
+            zero.friends.pilllight.core.model.BagDrugRef(ItemSeq("100"), "Tylenol 500mg"),
+            zero.friends.pilllight.core.model.BagDrugRef(ItemSeq(""), "CustomAlpha"),
+        )
+        assertTrue(isDuplicateDrugFields(refs, candidateItemSeq = ItemSeq(" 100 "), candidateName = "다른이름"))
+        assertTrue(isDuplicateDrugFields(refs, candidateItemSeq = ItemSeq("999"), candidateName = "  tylenol 500mg "))
+        assertFalse(isDuplicateDrugFields(refs, candidateItemSeq = ItemSeq(""), candidateName = "CustomBeta"))
     }
 
     @Test

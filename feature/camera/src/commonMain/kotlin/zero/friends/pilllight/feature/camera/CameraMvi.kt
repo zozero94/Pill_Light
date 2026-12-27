@@ -334,21 +334,67 @@ fun CameraScreen(
             .background(LightYakColors.textPrimary),
     ) {
         if (state.scannerMode is CameraScannerMode.NativeDocumentScanner) {
-            Row(
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
+                    .fillMaxSize()
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                     .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.Start,
-                verticalAlignment = Alignment.CenterVertically,
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.SpaceBetween,
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                YakCloseIconButton(
-                    onClick = { onIntent(CameraIntent.Close) },
-                    tint = Color.White,
-                    iconSize = 22.dp,
-                    modifier = Modifier.testTag(YakTestTags.CAMERA_CLOSE_BTN),
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.Start,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    YakCloseIconButton(
+                        onClick = { onIntent(CameraIntent.Close) },
+                        tint = Color.White,
+                        iconSize = 22.dp,
+                        modifier = Modifier.testTag(YakTestTags.CAMERA_CLOSE_BTN),
+                    )
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    Text(
+                        text = "문서 스캐너를 여는 중이에요...",
+                        color = Color.White.copy(alpha = 0.88f),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag(YakTestTags.CAMERA_MANUAL_FALLBACK_BTN)
+                            .clip(RoundedCornerShape(14.dp))
+                            .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                            .clickable(role = Role.Button) {
+                                onIntent(CameraIntent.FallbackToInAppCamera)
+                            }
+                            .padding(horizontal = 20.dp, vertical = 12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "직접 촬영으로 전환",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(48.dp))
             }
             return@Box
         }
@@ -453,14 +499,14 @@ fun CameraScreen(
                         modifier = Modifier
                             .padding(top = 8.dp)
                             .background(
-                                color = LightYakColors.textPrimary.copy(alpha = 0.52f),
+                                color = LightYakColors.textPrimary.copy(alpha = 0.65f),
                                 shape = RoundedCornerShape(999.dp),
                             )
                             .padding(horizontal = 14.dp, vertical = 7.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = "약 이름이 크게 보이도록 가까이 찍어주세요",
+                            text = "약 이름이 크게 보이도록 가까이 찍어 주세요",
                             color = Color.White.copy(alpha = 0.96f),
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,

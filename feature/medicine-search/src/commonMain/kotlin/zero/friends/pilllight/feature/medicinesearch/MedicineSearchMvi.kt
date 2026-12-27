@@ -73,6 +73,7 @@ import zero.friends.pilllight.core.designsystem.YakLoadingDialogState
 import zero.friends.pilllight.core.designsystem.YakTestTags
 import zero.friends.pilllight.core.model.ActiveMedication
 import zero.friends.pilllight.core.model.AddDrugToBagOutcome
+import zero.friends.pilllight.core.model.BagDrugRef
 import zero.friends.pilllight.core.model.CardGroupId
 import zero.friends.pilllight.core.model.DosageSchedule
 import zero.friends.pilllight.core.model.DrugSummary
@@ -123,7 +124,7 @@ sealed interface SearchPurpose {
     ) : SearchPurpose
 
     data class AddToScannedBag(
-        val existingDrugPairs: List<Pair<String, String>> = emptyList(),
+        val existingDrugs: List<BagDrugRef> = emptyList(),
     ) : SearchPurpose
 
     data class ReplaceScannedDrug(
@@ -374,18 +375,7 @@ class MedicineSearchViewModel(
                                 copy(selectionState = DrugSelectionState.Submitting(originalDrug.itemSeq))
                             }
                         } else if (purpose is SearchPurpose.AddToScannedBag) {
-                            if (
-                                isDuplicateDrugFields(
-                                    existingPairs = purpose.existingDrugPairs,
-                                    candidateItemSeq = originalDrug.itemSeq.value,
-                                    candidateName = originalDrug.name,
-                                )
-                            ) {
-                                updateState {
-                                    copy(notice = MedicineSearchNotice.AlreadyInBag(originalDrug.name))
-                                }
-                                return@launch
-                            }
+                            if (rejectIfAlreadyInScannedBag(purpose, originalDrug)) return@launch
                             updateState {
                                 copy(selectionState = DrugSelectionState.Submitting(originalDrug.itemSeq))
                             }
@@ -401,20 +391,7 @@ class MedicineSearchViewModel(
                         if (currentState.sessionId != capturedSessionId) return@launch
                         when (purpose) {
                             is SearchPurpose.AddToScannedBag -> {
-                                if (
-                                    isDuplicateDrugFields(
-                                        existingPairs = purpose.existingDrugPairs,
-                                        candidateItemSeq = resolvedDrug.itemSeq.value,
-                                        candidateName = resolvedDrug.name,
-                                    )
-                                ) {
-                                    if (currentState.sessionId == capturedSessionId) {
-                                        updateState {
-                                            copy(notice = MedicineSearchNotice.AlreadyInBag(resolvedDrug.name))
-                                        }
-                                    }
-                                    return@launch
-                                }
+                                if (rejectIfAlreadyInScannedBag(purpose, resolvedDrug)) return@launch
                                 val result = DrugSelectionResult.SelectedForScannedBag(drug = resolvedDrug)
                                 updateState {
                                     copy(
@@ -590,6 +567,15 @@ class MedicineSearchViewModel(
                 sendEffect(MedicineSearchEffect.Dismiss(capturedSessionId))
             }
         }
+    }
+
+    private fun rejectIfAlreadyInScannedBag(
+        purpose: SearchPurpose.AddToScannedBag,
+        drug: DrugSummary,
+    ): Boolean {
+        if (!isDuplicateDrugFields(purpose.existingDrugs, drug.itemSeq, drug.name)) return false
+        updateState { copy(notice = MedicineSearchNotice.AlreadyInBag(drug.name)) }
+        return true
     }
 
     private companion object {

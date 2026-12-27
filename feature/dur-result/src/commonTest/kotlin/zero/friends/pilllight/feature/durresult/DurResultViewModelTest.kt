@@ -13,6 +13,8 @@ import kotlinx.coroutines.test.setMain
 import zero.friends.pilllight.core.model.ActiveMedication
 import zero.friends.pilllight.core.model.BagScanStage
 import zero.friends.pilllight.core.model.DosageSchedule
+import zero.friends.pilllight.core.model.BagDrugRef
+import zero.friends.pilllight.core.model.CustomScheduleSpec
 import zero.friends.pilllight.core.model.DrugSummary
 import zero.friends.pilllight.core.model.DurSignal
 import zero.friends.pilllight.core.model.EpochMinute
@@ -822,7 +824,7 @@ class DurResultViewModelTest {
 
         vm.onIntent(DurResultIntent.RequestAddDrug)
         assertEquals(
-            DurResultEffect.OpenAddDrugSearch(listOf("1" to "아스피린프로텍트정")),
+            DurResultEffect.OpenAddDrugSearch(listOf(BagDrugRef(ItemSeq("1"), "아스피린프로텍트정"))),
             vm.effect.first(),
         )
 
@@ -912,5 +914,121 @@ class DurResultViewModelTest {
         assertEquals(1, mixedVm.state.value.prescription?.dailyCount)
         assertEquals(90, mixedVm.state.value.prescription?.totalDays)
         assertEquals(90, mixedVm.state.value.alarmPlan?.totalDoses)
+    }
+
+    @Test
+    fun blockingConflictUsesSafeDrugsScheduleForAlarmPlanAndBanner() = runTest(dispatcher) {
+        val aspirin = DrugSummary(ItemSeq("1"), "아스피린정", IngredientCode("INGR_ASPI"), "아스피린")
+        val ibuprofen = DrugSummary(ItemSeq("2"), "이부프로펜정", IngredientCode("INGR_IBUP"), "이부프로펜")
+        val codeine = DrugSummary(ItemSeq("3"), "코대원정", IngredientCode("INGR_ASPI"), "아스피린")
+        val plavix = DrugSummary(ItemSeq("4"), "플라빅스정", IngredientCode("INGR_CLOP"), "클로피도그렐")
+        val catalog = FakeDrugCatalogRepository(
+            contraindications = setOf(IngredientCode("INGR_IBUP") to IngredientCode("INGR_ASPI")),
+        )
+        val medRepo = FakeMedicationRepository(
+            initial = listOf(
+                ActiveMedication(
+                    id = MedicationId("m-existing"),
+                    prescriptionId = PrescriptionId("rx-existing"),
+                    drug = aspirin,
+                    schedule = DosageSchedule.Scheduled(1, 10, 10, EpochMinute(600)),
+                ),
+            ),
+        )
+        val vm = DurResultViewModel(
+            bagScannerRepository = FakeBagScannerRepository(
+                ScannedPrescription(
+                    drugs = listOf(ibuprofen, codeine, plavix),
+                    dailyCount = 3,
+                    totalDays = 5,
+                    drugDosages = listOf(
+                        ScannedDrugDosage(ItemSeq("2"), dailyCount = 3, totalDays = 5),
+                        ScannedDrugDosage(ItemSeq("3"), dailyCount = 3, totalDays = 5),
+                        ScannedDrugDosage(ItemSeq("4"), dailyCount = 1, totalDays = 30),
+                    ),
+                ),
+            ),
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(catalog),
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(10 * 60L), hour = 10, minute = 0),
+        )
+        vm.onIntent(DurResultIntent.StartAnalysis)
+        advanceUntilIdle()
+        vm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+
+        assertTrue(vm.state.value.hasBlockingConflicts)
+        assertFalse(vm.state.value.hasMixedDrugDosages)
+        assertEquals(1, vm.state.value.effectiveDailyCount)
+        assertEquals(30, vm.state.value.effectiveTotalDays)
+        assertEquals(1, vm.state.value.alarmPlan?.dailyCount)
+        assertEquals(30, vm.state.value.alarmPlan?.totalDoses)
+    }
+
+    @Test
+    fun replaceDrugSyncsPresetAlarmPlanAndKeepsCustomSchedule() = runTest(dispatcher) {
+        val ocrDrug = DrugSummary(ItemSeq("ocr_1"), "켈투비정", IngredientCode("OCR_1"))
+        val pelubi = DrugSummary(ItemSeq("200704314"), "펠루비서방정", IngredientCode("INGR_PELU"), "펠루비프로펜")
+        val eyeDrop = DrugSummary(ItemSeq("201000999"), "뉴히알유니점안액0.15%", IngredientCode("INGR_HYAL"), "히알루론산")
+
+        val vm = DurResultViewModel(
+            bagScannerRepository = FakeBagScannerRepository(
+                ScannedPrescription(
+                    drugs = listOf(ocrDrug, eyeDrop),
+                    dailyCount = 2,
+                    totalDays = 30,
+                    drugDosages = listOf(
+                        ScannedDrugDosage(ItemSeq("ocr_1"), dailyCount = 2, totalDays = 20),
+                        ScannedDrugDosage(ItemSeq("201000999"), dailyCount = 2, totalDays = 30),
+                    ),
+                ),
+            ),
+            medicationRepository = FakeMedicationRepository(),
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(10 * 60L), hour = 10, minute = 0),
+        )
+        vm.onIntent(DurResultIntent.StartAnalysis)
+        advanceUntilIdle()
+        vm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+        vm.onIntent(DurResultIntent.OpenMixedDosageGuide)
+        assertEquals(DurSheetState.MixedDosageGuideDialog, vm.state.value.sheetState)
+
+        // Replacing ocr_1 with existing eyeDrop merges to a single 2x/30d drug -> dialog closes & alarmPlan stays 60
+        vm.onIntent(DurResultIntent.ReplaceRecognizedDrug(ItemSeq("ocr_1"), eyeDrop))
+        advanceUntilIdle()
+        assertFalse(vm.state.value.hasMixedDrugDosages)
+        assertEquals(DurSheetState.Hidden, vm.state.value.sheetState)
+        assertEquals(60, vm.state.value.alarmPlan?.totalDoses)
+
+        // Custom schedule survives subsequent drug removal
+        val customVm = DurResultViewModel(
+            bagScannerRepository = FakeBagScannerRepository(
+                ScannedPrescription(
+                    drugs = listOf(pelubi, eyeDrop),
+                    dailyCount = 2,
+                    totalDays = 20,
+                    drugDosages = listOf(
+                        ScannedDrugDosage(ItemSeq("200704314"), dailyCount = 2, totalDays = 20),
+                        ScannedDrugDosage(ItemSeq("201000999"), dailyCount = 2, totalDays = 30),
+                    ),
+                ),
+            ),
+            medicationRepository = FakeMedicationRepository(),
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(10 * 60L), hour = 10, minute = 0),
+        )
+        customVm.onIntent(DurResultIntent.StartAnalysis)
+        advanceUntilIdle()
+        customVm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+        val customSpec = CustomScheduleSpec(startDayOffset = 0, dailyTimesMinuteOfDay = listOf(8 * 60), totalDays = 7)
+        customVm.onIntent(DurResultIntent.ApplyCustomSchedule(customSpec))
+        val customAlarms = customVm.state.value.alarmPlan?.alarmEpochMinutes
+
+        customVm.onIntent(DurResultIntent.RemoveRecognizedDrug(ItemSeq("200704314")))
+        advanceUntilIdle()
+        assertEquals(DurScheduleSelection.Custom(customSpec), customVm.state.value.scheduleSelection)
+        assertEquals(customAlarms, customVm.state.value.alarmPlan?.alarmEpochMinutes)
     }
 }

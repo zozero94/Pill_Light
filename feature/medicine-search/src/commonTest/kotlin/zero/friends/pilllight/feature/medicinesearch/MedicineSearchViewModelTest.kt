@@ -14,6 +14,7 @@ import kotlinx.coroutines.test.setMain
 import zero.friends.pilllight.core.designsystem.YakLoadingDialogState
 import zero.friends.pilllight.core.model.ActiveMedication
 import zero.friends.pilllight.core.model.AddDrugToBagOutcome
+import zero.friends.pilllight.core.model.BagDrugRef
 import zero.friends.pilllight.core.model.CardGroupId
 import zero.friends.pilllight.core.model.DosageSchedule
 import zero.friends.pilllight.core.model.DrugSummary
@@ -669,7 +670,7 @@ class MedicineSearchViewModelTest {
             clockProvider = FakeClockProvider(),
             drugCatalogRepository = catalog,
             purpose = SearchPurpose.AddToScannedBag(
-                existingDrugPairs = listOf("1" to "타이레놀정 500mg"),
+                existingDrugs = listOf(BagDrugRef(ItemSeq("1"), "타이레놀정 500mg")),
             ),
             initialSessionId = 77,
         )
@@ -693,6 +694,54 @@ class MedicineSearchViewModelTest {
         assertEquals(
             MedicineSearchEffect.DrugSelectedForScannedBag(sessionId = 77, drug = enrichedNewDrug),
             vm.effect.first(),
+        )
+    }
+
+    @Test
+    fun addToScannedBagBlocksPostEnrichDuplicateAndFallsBackOnEnrichFailure() = runTest(dispatcher) {
+        val rawCandidate = DrugSummary(ItemSeq("tmp_2"), "아세트아미노펜 500")
+        val normalizedDuplicate = DrugSummary(ItemSeq("1"), "타이레놀정 500mg")
+        val dupCatalog = object : DrugCatalogRepository {
+            override suspend fun getAllDrugs(): List<DrugSummary> = listOf(rawCandidate)
+            override suspend fun getContraindicationPairs(): Set<Pair<IngredientCode, IngredientCode>> = emptySet()
+            override suspend fun enrichDrugForRegistration(drug: DrugSummary): DrugSummary = normalizedDuplicate
+        }
+        val dupVm = MedicineSearchViewModel(
+            searchDrugsUseCase = SearchDrugsByChoseongUseCase(dupCatalog),
+            medicationRepository = FakeMedicationRepository(),
+            clockProvider = FakeClockProvider(),
+            drugCatalogRepository = dupCatalog,
+            purpose = SearchPurpose.AddToScannedBag(
+                existingDrugs = listOf(BagDrugRef(ItemSeq("1"), "타이레놀정 500mg")),
+            ),
+            initialSessionId = 88,
+        )
+        dupVm.onIntent(MedicineSearchIntent.AddDrug(rawCandidate))
+        advanceUntilIdle()
+        assertEquals(MedicineSearchNotice.AlreadyInBag(normalizedDuplicate.name), dupVm.state.value.notice)
+        assertEquals(DrugSelectionState.Idle, dupVm.state.value.selectionState)
+
+        val fallbackDrug = DrugSummary(ItemSeq("3"), "레바미피드정 100mg")
+        val failingCatalog = object : DrugCatalogRepository {
+            override suspend fun getAllDrugs(): List<DrugSummary> = listOf(fallbackDrug)
+            override suspend fun getContraindicationPairs(): Set<Pair<IngredientCode, IngredientCode>> = emptySet()
+            override suspend fun enrichDrugForRegistration(drug: DrugSummary): DrugSummary {
+                throw IllegalStateException("offline")
+            }
+        }
+        val fallbackVm = MedicineSearchViewModel(
+            searchDrugsUseCase = SearchDrugsByChoseongUseCase(failingCatalog),
+            medicationRepository = FakeMedicationRepository(),
+            clockProvider = FakeClockProvider(),
+            drugCatalogRepository = failingCatalog,
+            purpose = SearchPurpose.AddToScannedBag(existingDrugs = emptyList()),
+            initialSessionId = 89,
+        )
+        fallbackVm.onIntent(MedicineSearchIntent.AddDrug(fallbackDrug))
+        advanceUntilIdle()
+        assertEquals(
+            MedicineSearchEffect.DrugSelectedForScannedBag(sessionId = 89, drug = fallbackDrug),
+            fallbackVm.effect.first(),
         )
     }
 }

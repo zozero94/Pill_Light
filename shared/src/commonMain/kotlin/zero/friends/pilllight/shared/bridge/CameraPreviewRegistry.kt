@@ -15,13 +15,13 @@ interface CameraPreviewProvider {
 
     @Composable
     fun rememberDocumentScannerLauncher(
-        onLaunched: () -> Unit = {},
         onScanned: (ByteArray) -> Unit,
         onCancelled: () -> Unit,
-        onUnavailable: () -> Unit,
-        onError: (String) -> Unit,
+        onUnavailable: (reason: String) -> Unit,
+        onError: (errorCode: String, userMessage: String) -> Unit,
+        onLaunched: () -> Unit = {},
     ): () -> Unit = {
-        onUnavailable()
+        onUnavailable("unsupported_provider")
     }
 
     @Composable

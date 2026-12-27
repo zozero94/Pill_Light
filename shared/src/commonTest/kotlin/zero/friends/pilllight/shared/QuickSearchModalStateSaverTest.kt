@@ -1,6 +1,7 @@
 package zero.friends.pilllight.shared
 
 import androidx.compose.runtime.saveable.SaverScope
+import zero.friends.pilllight.core.model.BagDrugRef
 import zero.friends.pilllight.core.model.CardGroupId
 import zero.friends.pilllight.core.model.FolderId
 import zero.friends.pilllight.core.model.ItemSeq
@@ -20,9 +21,12 @@ class QuickSearchModalStateSaverTest {
             QuickSearchModalState.AddToBag(sessionId = 4, cardGroupId = CardGroupId("grp-cold")),
             QuickSearchModalState.AddToDurBag(
                 sessionId = 5,
-                existingDrugPairs = listOf("100" to "타이레놀정", "200" to "레바미피드정"),
+                existingDrugs = listOf(
+                    BagDrugRef(ItemSeq("100"), "타이레놀정"),
+                    BagDrugRef(ItemSeq("200"), "레바미피드정"),
+                ),
             ),
-            QuickSearchModalState.AddToDurBag(sessionId = 6, existingDrugPairs = emptyList()),
+            QuickSearchModalState.AddToDurBag(sessionId = 6, existingDrugs = emptyList()),
             QuickSearchModalState.ReplaceDurDrug(sessionId = 3, targetItemSeq = ItemSeq("ocr_keltu")),
         )
 
@@ -68,8 +72,42 @@ class QuickSearchModalStateSaverTest {
             QuickSearchModalStateSaver.restore(listOf("add_to_dur", "bad")),
         )
         assertEquals(
-            QuickSearchModalState.AddToDurBag(sessionId = 8, existingDrugPairs = listOf("100" to "약A")),
+            QuickSearchModalState.Hidden,
             QuickSearchModalStateSaver.restore(listOf("add_to_dur", 8, 2, "100", "약A", "truncated")),
+        )
+        assertEquals(
+            QuickSearchModalState.Hidden,
+            QuickSearchModalStateSaver.restore(listOf<Any?>("add_to_dur", 8, -1)),
+        )
+        assertEquals(
+            QuickSearchModalState.Hidden,
+            QuickSearchModalStateSaver.restore(listOf<Any?>("add_to_dur", 8, 21)),
+        )
+    }
+
+    @Test
+    fun nativeScannerSessionStateSaverRoundTripsAndHandlesCorruptedPayloads() {
+        val cases = listOf(
+            NativeScannerSessionState.Idle,
+            NativeScannerSessionState.Launched(sessionId = 3),
+            NativeScannerSessionState.Fallback(sessionId = 7),
+        )
+        for (original in cases) {
+            val saved = with(NativeScannerSessionStateSaver) { saverScope.save(original) }
+            val restored = NativeScannerSessionStateSaver.restore(saved!!)
+            assertEquals(original, restored)
+        }
+        assertEquals(
+            NativeScannerSessionState.Idle,
+            NativeScannerSessionStateSaver.restore(emptyList<Any>()),
+        )
+        assertEquals(
+            NativeScannerSessionState.Idle,
+            NativeScannerSessionStateSaver.restore(listOf("launched", "bad")),
+        )
+        assertEquals(
+            NativeScannerSessionState.Idle,
+            NativeScannerSessionStateSaver.restore(listOf("fallback")),
         )
     }
 }

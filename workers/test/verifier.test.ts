@@ -620,4 +620,61 @@ test("verifyExtractedDrugs extracts per-drug daily_count/total_days and picks re
     meal_relation: "식후 30분",
   });
   assert.equal(outOfRange.acceptedDosageByName["타이레놀정500밀리그램"], undefined);
+
+  // Partial single-axis entries without complete pairs use per-axis selection
+  const partialAxisRep = resolveRepresentativeBagDosage(
+    [
+      { dailyCount: 2, isNonPill: false },
+      { totalDays: 14, isNonPill: false },
+    ],
+    3,
+    5,
+  );
+  assert.deepEqual(partialAxisRep, { dailyCount: 2, totalDays: 14 });
+
+  // Unlabelled oral drugs outnumbering a single labeled eye-drop keep the bag-level fallback
+  const fallbackKept = resolveRepresentativeBagDosage(
+    [
+      { isNonPill: false },
+      { isNonPill: false },
+      { isNonPill: false },
+      { dailyCount: 2, totalDays: 30, isNonPill: true },
+    ],
+    3,
+    5,
+  );
+  assert.deepEqual(fallbackKept, { dailyCount: 3, totalDays: 5 });
+
+  // Prototype-key names never return Object.prototype properties
+  const protoResult = verifyExtractedDrugs({
+    is_pharmacy_bag: true,
+    visible_text: "constructor 1정 toString 1정",
+    drugs: [
+      {
+        printed_name: "constructor",
+        evidence_line: "constructor 1정",
+        bag_guidance: "",
+        daily_count: 0,
+        total_days: 0,
+        source_section: "PRESCRIBED_LIST",
+        is_uncertain: false,
+      },
+      {
+        printed_name: "toString",
+        evidence_line: "toString 1정",
+        bag_guidance: "",
+        daily_count: 0,
+        total_days: 0,
+        source_section: "PRESCRIBED_LIST",
+        is_uncertain: false,
+      },
+    ],
+    daily_count: 3,
+    total_days: 3,
+    meal_relation: "식후 30분",
+  });
+  assert.equal(protoResult.acceptedGuidanceByName["constructor"], undefined);
+  assert.equal(protoResult.acceptedDosageByName["toString"], undefined);
+  assert.equal(Object.getPrototypeOf(protoResult.acceptedGuidanceByName), null);
+  assert.equal(Object.getPrototypeOf(protoResult.acceptedDosageByName), null);
 });

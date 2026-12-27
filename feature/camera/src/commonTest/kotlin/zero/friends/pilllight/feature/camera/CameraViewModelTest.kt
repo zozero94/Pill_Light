@@ -308,4 +308,31 @@ class CameraViewModelTest {
         vm.onIntent(CameraIntent.FallbackToInAppCamera)
         assertEquals(CameraScannerMode.InAppFallback, vm.state.value.scannerMode)
     }
+
+    @Test
+    fun `native scanner close and error recovery into fallback capture work`() = runTest(dispatcher) {
+        val closeVm = CameraViewModel(initialScannerMode = CameraScannerMode.NativeDocumentScanner)
+        closeVm.onIntent(CameraIntent.Close)
+        advanceUntilIdle()
+        assertEquals(CameraEffect.NavigateBack, closeVm.effect.first())
+
+        val vm = CameraViewModel(initialScannerMode = CameraScannerMode.NativeDocumentScanner)
+        vm.onIntent(CameraIntent.OnCaptureError("스캔 오류"))
+        assertEquals(CameraScannerMode.InAppFallback, vm.state.value.scannerMode)
+        assertEquals("스캔 오류", vm.state.value.errorMessage)
+
+        vm.onIntent(CameraIntent.DismissError)
+        assertNull(vm.state.value.errorMessage)
+
+        vm.onIntent(CameraIntent.OpenGallery)
+        advanceUntilIdle()
+        assertEquals(CameraEffect.LaunchGalleryPicker, vm.effect.first())
+
+        val captured = byteArrayOf(11, 22, 33)
+        vm.onIntent(CameraIntent.SyncCameraPermission(granted = true))
+        vm.onIntent(CameraIntent.CaptureBag)
+        vm.onIntent(CameraIntent.OnImageCaptured(captured))
+        advanceUntilIdle()
+        assertEquals(CameraEffect.NavigateToDurResult(captured), vm.effect.first())
+    }
 }

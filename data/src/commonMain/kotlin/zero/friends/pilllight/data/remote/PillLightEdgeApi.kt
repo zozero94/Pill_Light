@@ -168,7 +168,7 @@ data class EdgeParseDiagnosticsDto(
 
 @Serializable
 data class EdgeScannedDrugDosageDto(
-    val itemSeq: ItemSeq,
+    val itemSeq: ItemSeq = ItemSeq(""),
     val dailyCount: Int? = null,
     val totalDays: Int? = null,
 )

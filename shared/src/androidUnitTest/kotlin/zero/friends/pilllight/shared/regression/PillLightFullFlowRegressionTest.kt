@@ -21,6 +21,7 @@ import zero.friends.pilllight.core.model.DosageSchedule
 import zero.friends.pilllight.core.model.DoseRecurrence
 import zero.friends.pilllight.core.model.DrugSummary
 import zero.friends.pilllight.core.model.DurAlertType
+import zero.friends.pilllight.core.model.DurSignal
 import zero.friends.pilllight.core.model.EpochDay
 import zero.friends.pilllight.core.model.EpochMinute
 import zero.friends.pilllight.core.model.IngredientCode
@@ -449,6 +450,9 @@ class PillLightFullFlowRegressionTest {
 
             val saved = harness.medicationRepository.getActiveMedications()
             assertEquals(setOf(coldDrug.itemSeq, extraDrug.itemSeq), saved.map { it.drug.itemSeq }.toSet())
+            assertEquals(DurSignal.SAFE, durVm.state.value.durResult.overallSignal)
+            assertTrue(harness.alarmScheduler.syncedUnifiedSlots.isNotEmpty())
+            assertTrue(harness.alarmScheduler.syncedUnifiedSlots.last().isNotEmpty())
         }
     }
 }

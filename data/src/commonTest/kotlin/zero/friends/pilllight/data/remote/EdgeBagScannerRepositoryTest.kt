@@ -62,7 +62,10 @@ class EdgeBagScannerRepositoryTest {
                           "totalDays": 5,
                           "mealRelation": "식후 30분",
                           "drugDosages": [
-                            { "itemSeq": "202000123", "dailyCount": 3, "totalDays": 5 }
+                            { "itemSeq": "202000123", "dailyCount": 3, "totalDays": 5 },
+                            { "itemSeq": "202000123", "dailyCount": 1, "totalDays": 99 },
+                            { "itemSeq": "999999999", "dailyCount": 2, "totalDays": 7 },
+                            { "itemSeq": "202000123", "dailyCount": 0, "totalDays": 999 }
                           ],
                           "contraindicationPairs": [
                             { "codeA": "M040001", "codeB": "M099999", "reason": "병용금기" }
@@ -104,6 +107,10 @@ class EdgeBagScannerRepositoryTest {
         assertEquals(0, scanned.diagnostics?.nonPillFormCount)
         assertEquals(0, scanned.diagnostics?.mfdsTimeoutCount)
         assertEquals(5, scanned.totalDays)
+        assertEquals(
+            listOf(zero.friends.pilllight.core.model.ScannedDrugDosage(ItemSeq("202000123"), dailyCount = 3, totalDays = 5)),
+            scanned.drugDosages,
+        )
         assertTrue((IngredientCode("M040001") to IngredientCode("M099999")) in catalog.getContraindicationPairs())
 
         // Second call without new staged bytes throws missing_image instead of silently overwriting with demo data

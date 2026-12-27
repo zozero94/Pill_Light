@@ -12,6 +12,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Size
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
@@ -46,7 +47,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import timber.log.Timber
@@ -62,9 +65,28 @@ import kotlin.math.roundToInt
 private const val MAX_IMAGE_DIMENSION_PX = 2048
 private const val JPEG_OUTPUT_QUALITY = 90
 private const val JPEG_BUFFER_INITIAL_BYTES = 64 * 1024
+private const val DOCUMENT_SCAN_DECODE_ERROR_MESSAGE =
+    "스캔한 사진을 불러오지 못했어요. 직접 촬영하거나 앨범에서 선택해 주세요."
+private const val PENDING_SCAN_DELIVERY_TTL_MS = 10_000L
 internal const val MAX_RAW_GALLERY_BYTES = 32 * 1024 * 1024
 internal const val MAX_SOURCE_DIMENSION_PX = 20_000
 internal const val MAX_SOURCE_PIXELS = 100_000_000L
+
+private sealed interface PendingDocumentScanPayload {
+    data class Scanned(val bytes: ByteArray) : PendingDocumentScanPayload
+    data class Failed(val errorCode: String, val userMessage: String) : PendingDocumentScanPayload
+}
+
+private data class PendingDocumentScanDelivery(
+    val generation: Long,
+    val createdAtElapsedMs: Long,
+    val payload: PendingDocumentScanPayload,
+)
+
+private class ActiveDocumentScanCallbacks(
+    var onScanned: ((ByteArray) -> Unit)? = null,
+    var onError: ((String, String) -> Unit)? = null,
+)
 
 private class AndroidCameraInternalRefs(
     var cameraProvider: ProcessCameraProvider? = null,
@@ -73,40 +95,71 @@ private class AndroidCameraInternalRefs(
 
 class AndroidCameraPreviewProvider : CameraPreviewProvider {
 
+    private val scannerDecodeScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val isLaunchingOrProcessingScan = AtomicBoolean(false)
+    private var activeScanCallbacks: ActiveDocumentScanCallbacks? = null
+    private var activeScanGeneration: Long = 0L
+    private var pendingScanDelivery: PendingDocumentScanDelivery? = null
+
     override val supportsNativeDocumentScanner: Boolean = true
 
     @Composable
     override fun rememberDocumentScannerLauncher(
-        onLaunched: () -> Unit,
         onScanned: (ByteArray) -> Unit,
         onCancelled: () -> Unit,
-        onUnavailable: () -> Unit,
-        onError: (String) -> Unit,
+        onUnavailable: (reason: String) -> Unit,
+        onError: (errorCode: String, userMessage: String) -> Unit,
+        onLaunched: () -> Unit,
     ): () -> Unit {
         val context = LocalContext.current
         val appContext = remember(context) { context.applicationContext }
-        val scope = rememberCoroutineScope()
         val currentContext by rememberUpdatedState(context)
         val currentOnLaunched by rememberUpdatedState(onLaunched)
         val currentOnScanned by rememberUpdatedState(onScanned)
         val currentOnCancelled by rememberUpdatedState(onCancelled)
         val currentOnUnavailable by rememberUpdatedState(onUnavailable)
         val currentOnError by rememberUpdatedState(onError)
-        val isLaunchingOrProcessing = remember { AtomicBoolean(false) }
         val isDisposed = remember { AtomicBoolean(false) }
+        val callbackToken = remember { ActiveDocumentScanCallbacks() }
 
-        DisposableEffect(Unit) {
+        DisposableEffect(callbackToken) {
             isDisposed.set(false)
+            callbackToken.onScanned = { bytes -> currentOnScanned(bytes) }
+            callbackToken.onError = { code, message -> currentOnError(code, message) }
+            activeScanCallbacks = callbackToken
+
+            val pending = pendingScanDelivery
+            if (pending != null) {
+                pendingScanDelivery = null
+                val isFresh = SystemClock.elapsedRealtime() - pending.createdAtElapsedMs <= PENDING_SCAN_DELIVERY_TTL_MS
+                if (isFresh && pending.generation == activeScanGeneration) {
+                    when (val payload = pending.payload) {
+                        is PendingDocumentScanPayload.Scanned -> currentOnScanned(payload.bytes)
+                        is PendingDocumentScanPayload.Failed -> currentOnError(payload.errorCode, payload.userMessage)
+                    }
+                }
+            }
             onDispose {
                 isDisposed.set(true)
+                callbackToken.onScanned = null
+                callbackToken.onError = null
+                if (activeScanCallbacks === callbackToken) {
+                    activeScanCallbacks = null
+                    val isConfigChange = currentContext.findActivity()?.isChangingConfigurations == true
+                    if (!isConfigChange) {
+                        pendingScanDelivery = null
+                        activeScanGeneration += 1L
+                    }
+                }
             }
         }
 
         val launcher = rememberLauncherForActivityResult(
             contract = ActivityResultContracts.StartIntentSenderForResult(),
         ) { result ->
+            val resultGeneration = activeScanGeneration
             if (result.resultCode != Activity.RESULT_OK) {
-                isLaunchingOrProcessing.set(false)
+                isLaunchingOrProcessingScan.set(false)
                 if (!isDisposed.get()) {
                     currentOnCancelled()
                 }
@@ -123,34 +176,26 @@ class AndroidCameraPreviewProvider : CameraPreviewProvider {
             }.getOrNull()
 
             if (pageUri == null) {
-                isLaunchingOrProcessing.set(false)
-                if (!isDisposed.get()) {
-                    currentOnError("스캔한 사진을 불러오지 못했어요. 직접 촬영하거나 앨범에서 선택해 주세요.")
-                }
+                isLaunchingOrProcessingScan.set(false)
+                deliverScanError(resultGeneration, "scan_uri_missing", DOCUMENT_SCAN_DECODE_ERROR_MESSAGE)
                 return@rememberLauncherForActivityResult
             }
 
-            scope.launch {
+            scannerDecodeScope.launch {
                 val bytes = try {
-                    withContext(Dispatchers.IO) {
-                        try {
-                            decodeUriAndStripExif(appContext, pageUri, MAX_IMAGE_DIMENSION_PX)
-                        } catch (ce: CancellationException) {
-                            throw ce
-                        } catch (t: Throwable) {
-                            Timber.e("Failed to decode scanned document image: %s", t::class.simpleName)
-                            null
-                        }
-                    }
+                    decodeImageUriSafely(
+                        appContext = appContext,
+                        uri = pageUri,
+                        logErrorPrefix = "Failed to decode scanned document image",
+                    )
                 } finally {
-                    isLaunchingOrProcessing.set(false)
+                    isLaunchingOrProcessingScan.set(false)
                 }
 
-                if (isDisposed.get()) return@launch
                 if (bytes == null || bytes.isEmpty()) {
-                    currentOnError("스캔한 사진을 불러오지 못했어요. 직접 촬영하거나 앨범에서 선택해 주세요.")
+                    deliverScanError(resultGeneration, "scan_decode_failed", DOCUMENT_SCAN_DECODE_ERROR_MESSAGE)
                 } else {
-                    currentOnScanned(bytes)
+                    deliverScanSuccess(resultGeneration, bytes)
                 }
             }
         }
@@ -159,48 +204,84 @@ class AndroidCameraPreviewProvider : CameraPreviewProvider {
             {
                 val activity = currentContext.findActivity()
                 if (activity == null || activity.isFinishing || activity.isDestroyed) {
-                    currentOnUnavailable()
-                } else if (isLaunchingOrProcessing.compareAndSet(false, true)) {
-                    val options = GmsDocumentScannerOptions.Builder()
-                        .setGalleryImportAllowed(true)
-                        .setPageLimit(1)
-                        .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
-                        .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
-                        .build()
-
-                    GmsDocumentScanning.getClient(options)
-                        .getStartScanIntent(activity)
-                        .addOnSuccessListener { intentSender ->
+                    currentOnUnavailable("activity_unavailable")
+                } else if (isLaunchingOrProcessingScan.compareAndSet(false, true)) {
+                    activeScanGeneration += 1L
+                    pendingScanDelivery = null
+                    runCatching {
+                        val options = GmsDocumentScannerOptions.Builder()
+                            .setGalleryImportAllowed(true)
+                            .setPageLimit(1)
+                            .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
+                            .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
+                            .build()
+                        GmsDocumentScanning.getClient(options).getStartScanIntent(activity)
+                    }.onSuccess { task ->
+                        task.addOnSuccessListener { intentSender ->
                             if (isDisposed.get()) {
-                                isLaunchingOrProcessing.set(false)
+                                isLaunchingOrProcessingScan.set(false)
                                 return@addOnSuccessListener
                             }
                             runCatching {
                                 launcher.launch(IntentSenderRequest.Builder(intentSender).build())
                                 currentOnLaunched()
                             }.onFailure { error ->
-                                isLaunchingOrProcessing.set(false)
+                                isLaunchingOrProcessingScan.set(false)
+                                val reason = "gms_launch_${error::class.simpleName ?: "unknown"}"
                                 Timber.w(
-                                    "Failed to launch ML Kit Document Scanner intent, falling back to CameraX: %s",
-                                    error::class.simpleName,
+                                    "Failed to launch ML Kit Document Scanner intent (%s)",
+                                    reason,
                                 )
                                 if (!isDisposed.get()) {
-                                    currentOnUnavailable()
+                                    currentOnUnavailable(reason)
                                 }
                             }
-                        }
-                        .addOnFailureListener { error ->
-                            isLaunchingOrProcessing.set(false)
+                        }.addOnFailureListener { error ->
+                            isLaunchingOrProcessingScan.set(false)
+                            val reason = "gms_intent_${error::class.simpleName ?: "unknown"}"
+                            Timber.w("ML Kit Document Scanner unavailable (%s)", reason)
                             if (!isDisposed.get()) {
-                                Timber.w(
-                                    "ML Kit Document Scanner unavailable, falling back to CameraX: %s",
-                                    error::class.simpleName,
-                                )
-                                currentOnUnavailable()
+                                currentOnUnavailable(reason)
                             }
                         }
+                    }.onFailure { error ->
+                        isLaunchingOrProcessingScan.set(false)
+                        val reason = "gms_sync_${error::class.simpleName ?: "unknown"}"
+                        Timber.w("ML Kit Document Scanner sync failure (%s)", reason)
+                        if (!isDisposed.get()) {
+                            currentOnUnavailable(reason)
+                        }
+                    }
                 }
             }
+        }
+    }
+
+    private fun deliverScanSuccess(generation: Long, bytes: ByteArray) {
+        if (generation != activeScanGeneration) return
+        val callback = activeScanCallbacks?.onScanned
+        if (callback != null) {
+            callback(bytes)
+        } else {
+            pendingScanDelivery = PendingDocumentScanDelivery(
+                generation = generation,
+                createdAtElapsedMs = SystemClock.elapsedRealtime(),
+                payload = PendingDocumentScanPayload.Scanned(bytes),
+            )
+        }
+    }
+
+    private fun deliverScanError(generation: Long, errorCode: String, userMessage: String) {
+        if (generation != activeScanGeneration) return
+        val callback = activeScanCallbacks?.onError
+        if (callback != null) {
+            callback(errorCode, userMessage)
+        } else {
+            pendingScanDelivery = PendingDocumentScanDelivery(
+                generation = generation,
+                createdAtElapsedMs = SystemClock.elapsedRealtime(),
+                payload = PendingDocumentScanPayload.Failed(errorCode, userMessage),
+            )
         }
     }
 
@@ -392,16 +473,11 @@ class AndroidCameraPreviewProvider : CameraPreviewProvider {
             }
             scope.launch {
                 val bytes = try {
-                    withContext(Dispatchers.IO) {
-                        try {
-                            decodeUriAndStripExif(appContext, uri, MAX_IMAGE_DIMENSION_PX)
-                        } catch (ce: CancellationException) {
-                            throw ce
-                        } catch (t: Throwable) {
-                            Timber.e("Failed to decode gallery image: %s", t::class.simpleName)
-                            null
-                        }
-                    }
+                    decodeImageUriSafely(
+                        appContext = appContext,
+                        uri = uri,
+                        logErrorPrefix = "Failed to decode gallery image",
+                    )
                 } finally {
                     isProcessingGallery.set(false)
                 }
@@ -478,6 +554,21 @@ private fun sanitizeAndDownsampleJpeg(
     return byteArrayOf()
 }
 
+private suspend fun decodeImageUriSafely(
+    appContext: Context,
+    uri: Uri,
+    logErrorPrefix: String,
+): ByteArray? = withContext(Dispatchers.IO) {
+    try {
+        decodeUriAndStripExif(appContext, uri, MAX_IMAGE_DIMENSION_PX)
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (t: Throwable) {
+        Timber.e("$logErrorPrefix: %s", t::class.simpleName)
+        null
+    }
+}
+
 private fun decodeUriAndStripExif(
     appContext: Context,
     uri: Uri,
@@ -489,6 +580,9 @@ private fun decodeUriAndStripExif(
     if (declaredSize != null && declaredSize > MAX_RAW_GALLERY_BYTES) {
         Timber.w("Gallery file exceeds size limit (scheme=%s, bytes=%d)", uri.scheme, declaredSize)
         return null
+    }
+    if (declaredSize == null || declaredSize < 0L) {
+        return decodeUriBoundedSingleStream(appContext, uri, maxDimension)
     }
 
     return decodeGalleryWithFallback(
@@ -549,6 +643,46 @@ private fun decodeBitmapWithImageDecoder(
     if (targetWidth < srcWidth || targetHeight < srcHeight) {
         decoder.setTargetSize(targetWidth, targetHeight)
     }
+}
+
+private fun decodeUriBoundedSingleStream(
+    appContext: Context,
+    uri: Uri,
+    maxDimension: Int,
+): ByteArray? {
+    val stream = appContext.contentResolver.openInputStream(uri) ?: run {
+        Timber.w("Image openInputStream returned null (scheme=%s)", uri.scheme)
+        return null
+    }
+    val rawBytes = stream.use { readStreamBounded(it, MAX_RAW_GALLERY_BYTES) } ?: run {
+        Timber.w("Image exceeded max size or was empty (scheme=%s)", uri.scheme)
+        return null
+    }
+    return decodeGalleryWithFallback(
+        primary = {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val bitmap = decodeBitmapWithImageDecoder(
+                    source = ImageDecoder.createSource(ByteBuffer.wrap(rawBytes)),
+                    maxDimension = maxDimension,
+                )
+                bitmap.compressToSanitizedJpegAndRecycle()
+            } else {
+                null
+            }
+        },
+        fallback = {
+            val decoded = decodeBitmapWithBitmapFactory(rawBytes, maxDimension) ?: return@decodeGalleryWithFallback null
+            val matrix = orientationMatrix(readExifOrientation(rawBytes))
+            transformAndEncodeWithoutExif(decoded, matrix, maxDimension)
+        },
+        onPrimaryError = { error ->
+            Timber.w(
+                "Bounded ImageDecoder failed (scheme=%s, error=%s), trying fallback",
+                uri.scheme,
+                error::class.simpleName,
+            )
+        },
+    )
 }
 
 private fun decodeUriWithSingleStreamFallback(

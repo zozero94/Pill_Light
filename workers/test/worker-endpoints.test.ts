@@ -306,6 +306,204 @@ test("POST /v1/bag/parse validates payload and enforces daily scan quota", async
   assert.equal(quotaRes.status, 429);
 });
 
+test("POST /v1/bag/parse merges duplicate itemSeq, prefers oral dosage, and survives prototype-key names", async () => {
+  const { db } = createMockD1({
+    drugs: [
+      {
+        item_seq: "200704314",
+        item_name: "펠루비정(펠루비프로펜)",
+        ingr_code: "M040001",
+        ingr_name: "펠루비프로펜",
+        efficacy_group: "소염진통",
+        one_line_efficacy: "염증과 통증을 줄여주는 약",
+        caution_tag: null,
+        pill_image_url: "https://nedrug.mfds.go.kr/pelubi.jpg",
+        is_extended_release: 0,
+        catalog_revision: "20261201",
+        updated_at: "2026-12-01T00:00:00Z",
+        choseong: "ㅍㄹㅂㅈ",
+      },
+      {
+        item_seq: "201000999",
+        item_name: "뉴히알유니점안액0.15%",
+        ingr_code: "M090002",
+        ingr_name: "히알루론산나트륨",
+        efficacy_group: "안구건조",
+        one_line_efficacy: "눈을 촉촉하게 해주는 점안액",
+        caution_tag: null,
+        pill_image_url: null,
+        is_extended_release: 0,
+        catalog_revision: "20261201",
+        updated_at: "2026-12-01T00:00:00Z",
+        choseong: "ㄴㅎㅇㅇㄴㅈㅇㅇ",
+      },
+    ],
+  });
+  const { ctx, flush } = createMockCtx();
+  const fakeJpegBase64 = `/9j/${"A".repeat(60)}`;
+  const geminiPayload = {
+    is_pharmacy_bag: true,
+    visible_text: "펠루비정 1 2 20\n펠루비정 1 2 20\n뉴히알유니점안액0.15% 1 2 30\nconstructor 1 0 0",
+    drugs: [
+      {
+        printed_name: "펠루비정",
+        evidence_line: "펠루비정 1 2 20",
+        bag_guidance: "",
+        daily_count: 2,
+        total_days: 20,
+        source_section: "PRESCRIBED_LIST",
+        is_uncertain: false,
+      },
+      {
+        printed_name: "뉴히알유니점안액0.15%",
+        evidence_line: "뉴히알유니점안액0.15% 1 2 30",
+        bag_guidance: "",
+        daily_count: 2,
+        total_days: 30,
+        source_section: "PRESCRIBED_LIST",
+        is_uncertain: false,
+      },
+      {
+        printed_name: "constructor",
+        evidence_line: "constructor 1 0 0",
+        bag_guidance: "",
+        daily_count: 0,
+        total_days: 0,
+        source_section: "PRESCRIBED_LIST",
+        is_uncertain: false,
+      },
+    ],
+    daily_count: 2,
+    total_days: 30,
+    meal_relation: "식후 30분",
+  };
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes("generativelanguage.googleapis.com")) {
+      return new Response(
+        JSON.stringify({
+          steps: [{ type: "model_output", content: [{ type: "text", text: JSON.stringify(geminiPayload) }] }],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    if (
+      url.includes("DrbEasyDrugInfoService") ||
+      url.includes("DrugPrdtPrmsnInfoService08") ||
+      url.includes("MdcinGrnIdntfcInfoService03") ||
+      url.includes("getDurPrdlstInfoList03")
+    ) {
+      if (url.includes(encodeURIComponent("펠루비"))) {
+        return new Response(
+          JSON.stringify({
+            body: {
+              items: [
+                {
+                  itemSeq: "200704314",
+                  itemName: "펠루비정(펠루비프로펜)",
+                  ITEM_SEQ: "200704314",
+                  ITEM_NAME: "펠루비정(펠루비프로펜)",
+                  ENTP_NAME: "대원제약",
+                  entpName: "대원제약",
+                  efcyQesitm: "염증과 통증을 줄여주는 약",
+                  ITEM_IMAGE: "https://nedrug.mfds.go.kr/pelubi.jpg",
+                  itemImage: "https://nedrug.mfds.go.kr/pelubi.jpg",
+                  CHART: "정제",
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes(encodeURIComponent("뉴히알유니"))) {
+        return new Response(
+          JSON.stringify({
+            body: {
+              items: [
+                {
+                  itemSeq: "201000999",
+                  itemName: "뉴히알유니점안액0.15%",
+                  ITEM_SEQ: "201000999",
+                  ITEM_NAME: "뉴히알유니점안액0.15%",
+                  ENTP_NAME: "태준제약",
+                  entpName: "태준제약",
+                  efcyQesitm: "눈을 촉촉하게 해주는 점안액",
+                  CHART: "점안액",
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+    }
+    return new Response(JSON.stringify({ body: { items: [] } }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  };
+  try {
+    const res = await worker.fetch(
+      new Request("https://edge.test/v1/bag/parse", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "CF-Connecting-IP": "1.2.3.4",
+          "X-Device-Id": "device_parse_ok_1",
+        },
+        body: JSON.stringify({ imageBase64: fakeJpegBase64, mimeType: "image/jpeg" }),
+      }),
+      createEnv(db),
+      ctx,
+    );
+    await flush();
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as {
+      drugs: Array<{ itemSeq: string; name: string }>;
+      drugDosages: Array<{ itemSeq: string; dailyCount?: number; totalDays?: number }>;
+      dailyCount: number;
+      totalDays: number;
+    };
+    const uniqueSeqs = new Set(body.drugs.map((d) => d.itemSeq));
+    assert.equal(uniqueSeqs.size, body.drugs.length);
+    assert.ok(body.drugDosages.some((d) => d.itemSeq === "200704314" && d.dailyCount === 2 && d.totalDays === 20));
+    assert.ok(body.drugDosages.some((d) => d.itemSeq === "201000999" && d.dailyCount === 2 && d.totalDays === 30));
+    assert.ok(!body.drugDosages.some((d) => d.itemSeq.includes("constructor") && d.dailyCount === undefined && d.totalDays === undefined));
+    assert.deepEqual({ dailyCount: body.dailyCount, totalDays: body.totalDays }, { dailyCount: 2, totalDays: 20 });
+
+    const ndjsonRes = await worker.fetch(
+      new Request("https://edge.test/v1/bag/parse", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/x-ndjson",
+          "CF-Connecting-IP": "1.2.3.4",
+          "X-Device-Id": "device_parse_ok_2",
+        },
+        body: JSON.stringify({ imageBase64: fakeJpegBase64, mimeType: "image/jpeg" }),
+      }),
+      createEnv(db),
+      ctx,
+    );
+    assert.equal(ndjsonRes.status, 200);
+    const ndjsonText = await ndjsonRes.text();
+    await flush();
+    const ndjsonLines = ndjsonText
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { type: string; data?: typeof body });
+    const resultEvent = ndjsonLines.find((e) => e.type === "result");
+    assert.ok(resultEvent?.data);
+    assert.equal(resultEvent.data.dailyCount, 2);
+    assert.equal(resultEvent.data.totalDays, 20);
+    assert.ok(resultEvent.data.drugDosages.length >= 2);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
 test("POST /v1/ocr/corrections rejects invalid payloads and ignores identical names", async () => {
   const { db, correctionWrites } = createMockD1();
   const { ctx, flush } = createMockCtx();

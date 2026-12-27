@@ -72,17 +72,25 @@ const HANGUL_JONGSEONG = [
   "ㄿ", "ㅀ", "ㅁ", "ㅂ", "ㅄ", "ㅅ", "ㅆ", "ㅇ", "ㅈ", "ㅊ", "ㅋ", "ㅌ", "ㅍ", "ㅎ",
 ];
 
+export const MIN_DAILY_COUNT = 1;
+export const MAX_DAILY_COUNT = 6;
+export const DEFAULT_DAILY_COUNT = 3;
+export const MIN_TOTAL_DAYS = 1;
+export const MAX_TOTAL_DAYS = 365;
+export const DEFAULT_TOTAL_DAYS = 3;
+
 export function verifyExtractedDrugs(result: GeminiExtractedPrescription): DrugVerificationResult {
   const candidates = Array.isArray(result.drugs) ? result.drugs : [];
   const rawCandidateCount = candidates.length;
-  const compactVisible = compactHangulAlnum(result.visible_text ?? "");
+  const visibleText = typeof result.visible_text === "string" ? result.visible_text : "";
+  const compactVisible = compactHangulAlnum(visibleText);
 
   // Gate 1: Reject blank, blurry, or non-pharmacy-bag images
   if (!result.is_pharmacy_bag || compactVisible.length < 6) {
     return {
       acceptedNames: [],
-      acceptedGuidanceByName: {},
-      acceptedDosageByName: {},
+      acceptedGuidanceByName: Object.create(null) as Record<string, string>,
+      acceptedDosageByName: Object.create(null) as Record<string, ExtractedDrugDosage>,
       rawCandidateCount,
       droppedCautionCount: 0,
       droppedUngroundedCount: rawCandidateCount,
@@ -92,8 +100,8 @@ export function verifyExtractedDrugs(result: GeminiExtractedPrescription): DrugV
   let droppedCautionCount = 0;
   let droppedUngroundedCount = 0;
   const accepted: string[] = [];
-  const acceptedGuidanceByName: Record<string, string> = {};
-  const acceptedDosageByName: Record<string, ExtractedDrugDosage> = {};
+  const acceptedGuidanceByName = Object.create(null) as Record<string, string>;
+  const acceptedDosageByName = Object.create(null) as Record<string, ExtractedDrugDosage>;
   const seenStems = new Set<string>();
 
   for (const item of candidates) {
@@ -110,7 +118,7 @@ export function verifyExtractedDrugs(result: GeminiExtractedPrescription): DrugV
     }
 
     // Gate 3: Drop items whose evidence line is cross-drug warning prose
-    const evidenceLine = (item.evidence_line ?? "").trim();
+    const evidenceLine = (typeof item.evidence_line === "string" ? item.evidence_line : "").trim();
     if (CAUTION_LINE_REGEX.test(evidenceLine)) {
       droppedCautionCount += 1;
       continue;
@@ -165,8 +173,8 @@ export function sanitizeDrugDosage(
   rawDailyCount: unknown,
   rawTotalDays: unknown,
 ): ExtractedDrugDosage | null {
-  const dailyCount = sanitizePositiveBoundedInt(rawDailyCount, 1, 6);
-  const totalDays = sanitizePositiveBoundedInt(rawTotalDays, 1, 365);
+  const dailyCount = sanitizePositiveBoundedInt(rawDailyCount, MIN_DAILY_COUNT, MAX_DAILY_COUNT);
+  const totalDays = sanitizePositiveBoundedInt(rawTotalDays, MIN_TOTAL_DAYS, MAX_TOTAL_DAYS);
   if (dailyCount === undefined && totalDays === undefined) return null;
   const result: ExtractedDrugDosage = {};
   if (dailyCount !== undefined) result.dailyCount = dailyCount;
@@ -174,9 +182,40 @@ export function sanitizeDrugDosage(
   return result;
 }
 
-function clampBoundedInt(value: number, min: number, max: number, fallback: number): number {
+export function clampBoundedInt(value: number, min: number, max: number, fallback: number): number {
   if (!Number.isFinite(value)) return fallback;
   return Math.max(min, Math.min(max, Math.round(value)));
+}
+
+function pickBestDosageCandidate<K>(
+  items: Array<{ key: K; value: { dailyCount?: number; totalDays?: number } | number; isOral: boolean }>,
+  isFallbackMatch: (v: { dailyCount?: number; totalDays?: number } | number) => boolean,
+  tieBreakDesc: (
+    a: { dailyCount?: number; totalDays?: number } | number,
+    b: { dailyCount?: number; totalDays?: number } | number,
+  ) => number,
+): { dailyCount?: number; totalDays?: number } | number {
+  const groups = new Map<
+    K,
+    { value: { dailyCount?: number; totalDays?: number } | number; count: number; hasOral: boolean }
+  >();
+  for (const item of items) {
+    const existing = groups.get(item.key);
+    if (existing) {
+      existing.count += 1;
+      if (item.isOral) existing.hasOral = true;
+    } else {
+      groups.set(item.key, { value: item.value, count: 1, hasOral: item.isOral });
+    }
+  }
+  return Array.from(groups.values()).sort((a, b) => {
+    if (b.count !== a.count) return b.count - a.count;
+    if (a.hasOral !== b.hasOral) return a.hasOral ? -1 : 1;
+    const aMatches = isFallbackMatch(a.value);
+    const bMatches = isFallbackMatch(b.value);
+    if (aMatches !== bMatches) return aMatches ? -1 : 1;
+    return tieBreakDesc(a.value, b.value);
+  })[0].value;
 }
 
 export function resolveRepresentativeBagDosage(
@@ -184,18 +223,40 @@ export function resolveRepresentativeBagDosage(
   fallbackDailyCount: number,
   fallbackTotalDays: number,
 ): { dailyCount: number; totalDays: number } {
-  const safeFallbackDaily = clampBoundedInt(fallbackDailyCount, 1, 6, 3);
-  const safeFallbackDays = clampBoundedInt(fallbackTotalDays, 1, 365, 3);
+  const safeFallbackDaily = clampBoundedInt(
+    fallbackDailyCount,
+    MIN_DAILY_COUNT,
+    MAX_DAILY_COUNT,
+    DEFAULT_DAILY_COUNT,
+  );
+  const safeFallbackDays = clampBoundedInt(
+    fallbackTotalDays,
+    MIN_TOTAL_DAYS,
+    MAX_TOTAL_DAYS,
+    DEFAULT_TOTAL_DAYS,
+  );
 
-  const normalized = entries
-    .map((e) => ({
-      dailyCount: sanitizePositiveBoundedInt(e.dailyCount, 1, 6),
-      totalDays: sanitizePositiveBoundedInt(e.totalDays, 1, 365),
-      isNonPill: Boolean(e.isNonPill),
-    }))
-    .filter((e) => e.dailyCount !== undefined || e.totalDays !== undefined);
+  let unlabelledOralCount = 0;
+  const normalized: Array<{ dailyCount?: number; totalDays?: number; isNonPill: boolean }> = [];
+  for (const e of entries) {
+    const dailyCount = sanitizePositiveBoundedInt(e.dailyCount, MIN_DAILY_COUNT, MAX_DAILY_COUNT);
+    const totalDays = sanitizePositiveBoundedInt(e.totalDays, MIN_TOTAL_DAYS, MAX_TOTAL_DAYS);
+    const isNonPill = Boolean(e.isNonPill);
+    if (dailyCount === undefined && totalDays === undefined) {
+      if (!isNonPill) unlabelledOralCount += 1;
+    } else {
+      normalized.push({ dailyCount, totalDays, isNonPill });
+    }
+  }
 
   if (normalized.length === 0) {
+    return { dailyCount: safeFallbackDaily, totalDays: safeFallbackDays };
+  }
+
+  // If oral drugs lack per-row dosage labels and either only non-pill rows were labeled
+  // or unlabelled oral rows outnumber labeled rows, keep the bag-level fallback schedule.
+  const explicitOralCount = normalized.filter((e) => !e.isNonPill).length;
+  if (unlabelledOralCount > 0 && (explicitOralCount === 0 || unlabelledOralCount > normalized.length)) {
     return { dailyCount: safeFallbackDaily, totalDays: safeFallbackDays };
   }
 
@@ -205,69 +266,50 @@ export function resolveRepresentativeBagDosage(
   );
 
   if (completePairs.length > 0) {
-    const groups = new Map<
-      string,
-      { dailyCount: number; totalDays: number; count: number; hasOral: boolean }
-    >();
-    for (const pair of completePairs) {
-      const key = `${pair.dailyCount}|${pair.totalDays}`;
-      const existing = groups.get(key);
-      if (existing) {
-        existing.count += 1;
-        if (!pair.isNonPill) existing.hasOral = true;
-      } else {
-        groups.set(key, {
-          dailyCount: pair.dailyCount,
-          totalDays: pair.totalDays,
-          count: 1,
-          hasOral: !pair.isNonPill,
-        });
-      }
-    }
-    const best = Array.from(groups.values()).sort((a, b) => {
-      if (b.count !== a.count) return b.count - a.count;
-      if (a.hasOral !== b.hasOral) return a.hasOral ? -1 : 1;
-      const aMatches = a.dailyCount === safeFallbackDaily && a.totalDays === safeFallbackDays;
-      const bMatches = b.dailyCount === safeFallbackDaily && b.totalDays === safeFallbackDays;
-      if (aMatches !== bMatches) return aMatches ? -1 : 1;
-      if (b.totalDays !== a.totalDays) return b.totalDays - a.totalDays;
-      return b.dailyCount - a.dailyCount;
-    })[0];
+    const best = pickBestDosageCandidate(
+      completePairs.map((pair) => ({
+        key: `${pair.dailyCount}|${pair.totalDays}`,
+        value: { dailyCount: pair.dailyCount, totalDays: pair.totalDays },
+        isOral: !pair.isNonPill,
+      })),
+      (v) => {
+        const pair = v as { dailyCount: number; totalDays: number };
+        return pair.dailyCount === safeFallbackDaily && pair.totalDays === safeFallbackDays;
+      },
+      (a, b) => {
+        const pa = a as { dailyCount: number; totalDays: number };
+        const pb = b as { dailyCount: number; totalDays: number };
+        if (pb.totalDays !== pa.totalDays) return pb.totalDays - pa.totalDays;
+        return pb.dailyCount - pa.dailyCount;
+      },
+    ) as { dailyCount: number; totalDays: number };
     return { dailyCount: best.dailyCount, totalDays: best.totalDays };
   }
 
-  const pickAxis = (values: Array<{ value: number; isNonPill: boolean }>, fallback: number): number => {
-    if (values.length === 0) return fallback;
-    const groups = new Map<number, { value: number; count: number; hasOral: boolean }>();
-    for (const item of values) {
-      const existing = groups.get(item.value);
-      if (existing) {
-        existing.count += 1;
-        if (!item.isNonPill) existing.hasOral = true;
-      } else {
-        groups.set(item.value, { value: item.value, count: 1, hasOral: !item.isNonPill });
-      }
-    }
-    return Array.from(groups.values()).sort((a, b) => {
-      if (b.count !== a.count) return b.count - a.count;
-      if (a.hasOral !== b.hasOral) return a.hasOral ? -1 : 1;
-      const aMatches = a.value === fallback;
-      const bMatches = b.value === fallback;
-      if (aMatches !== bMatches) return aMatches ? -1 : 1;
-      return b.value - a.value;
-    })[0].value;
-  };
-
   const dailyValues = normalized.flatMap((e) =>
-    e.dailyCount !== undefined ? [{ value: e.dailyCount, isNonPill: e.isNonPill }] : [],
+    e.dailyCount !== undefined ? [{ key: e.dailyCount, value: e.dailyCount, isOral: !e.isNonPill }] : [],
   );
   const dayValues = normalized.flatMap((e) =>
-    e.totalDays !== undefined ? [{ value: e.totalDays, isNonPill: e.isNonPill }] : [],
+    e.totalDays !== undefined ? [{ key: e.totalDays, value: e.totalDays, isOral: !e.isNonPill }] : [],
   );
 
   return {
-    dailyCount: pickAxis(dailyValues, safeFallbackDaily),
-    totalDays: pickAxis(dayValues, safeFallbackDays),
+    dailyCount:
+      dailyValues.length > 0
+        ? (pickBestDosageCandidate(
+            dailyValues,
+            (v) => v === safeFallbackDaily,
+            (a, b) => (b as number) - (a as number),
+          ) as number)
+        : safeFallbackDaily,
+    totalDays:
+      dayValues.length > 0
+        ? (pickBestDosageCandidate(
+            dayValues,
+            (v) => v === safeFallbackDays,
+            (a, b) => (b as number) - (a as number),
+          ) as number)
+        : safeFallbackDays,
   };
 }
 

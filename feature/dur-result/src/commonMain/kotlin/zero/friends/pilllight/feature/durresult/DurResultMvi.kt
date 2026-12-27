@@ -2,6 +2,7 @@ package zero.friends.pilllight.feature.durresult
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
@@ -98,6 +99,7 @@ import zero.friends.pilllight.core.designsystem.YakCustomScheduleScreen
 import zero.friends.pilllight.core.designsystem.YakTestTags
 import zero.friends.pilllight.core.designsystem.YakTrafficLightEmblem
 import zero.friends.pilllight.core.model.ActiveMedication
+import zero.friends.pilllight.core.model.BagDrugRef
 import zero.friends.pilllight.core.model.BagScanError
 import zero.friends.pilllight.core.model.BagScanStage
 import zero.friends.pilllight.core.model.CustomScheduleSpec
@@ -108,6 +110,7 @@ import zero.friends.pilllight.core.model.DurAlert
 import zero.friends.pilllight.core.model.DurAlertType
 import zero.friends.pilllight.core.model.DurCheckResult
 import zero.friends.pilllight.core.model.DurSignal
+import zero.friends.pilllight.core.model.EpochMinute
 import zero.friends.pilllight.core.model.FirstDoseRecommendation
 import zero.friends.pilllight.core.model.FirstDoseSlot
 import zero.friends.pilllight.core.model.ItemSeq
@@ -128,6 +131,8 @@ import zero.friends.pilllight.domain.usecase.isDuplicateDrugInBag
 
 private val DurBadgeBg = Color(0xFF7FFC97)
 private val DurBadgeText = Color(0xFF005320)
+private val MixedDosageBannerShape = RoundedCornerShape(12.dp)
+internal const val MAX_SCANNED_BAG_DRUGS = 20
 private const val LOTTIE_ASPECT_RATIO = 480f / 220f
 
 private val EMPTY_DUR_RESULT = DurCheckResult(DurSignal.SAFE, emptyList())
@@ -201,8 +206,17 @@ data class DurEvaluatedContent(
         if (matched > 0) matched else durResult.alerts.size
     }
 
+    val registrationTargetDrugs: List<DrugSummary> =
+        if (hasBlockingConflicts && safeDrugs.isNotEmpty()) safeDrugs else prescription.drugs
+
+    private val effectiveSchedule: Pair<Int, Int> =
+        prescription.representativeScheduleFor(registrationTargetDrugs)
+    val effectiveDailyCount: Int = effectiveSchedule.first
+    val effectiveTotalDays: Int = effectiveSchedule.second
+    val effectiveTotalDoses: Int = (effectiveDailyCount * effectiveTotalDays).coerceAtLeast(1)
+
     val hasMixedDrugDosages: Boolean = prescription.hasMixedDrugDosages(
-        targetDrugs = if (hasBlockingConflicts && safeDrugs.isNotEmpty()) safeDrugs else prescription.drugs,
+        targetDrugs = registrationTargetDrugs,
     )
 }
 
@@ -286,6 +300,8 @@ data class DurResultUiState(
     val isEfficacyOnlyWarn: Boolean get() = evaluatedContent?.isEfficacyOnlyWarn == true
     val unverifiedDrugCount: Int get() = evaluatedContent?.unverifiedDrugCount ?: 0
     val hasMixedDrugDosages: Boolean get() = evaluatedContent?.hasMixedDrugDosages == true
+    val effectiveDailyCount: Int get() = evaluatedContent?.effectiveDailyCount ?: 3
+    val effectiveTotalDays: Int get() = evaluatedContent?.effectiveTotalDays ?: 3
     val safeDrugs: List<DrugSummary> get() = evaluatedContent?.safeDrugs.orEmpty()
     val conflictingDrugCount: Int get() = evaluatedContent?.conflictingDrugCount ?: 0
 }
@@ -316,7 +332,7 @@ sealed interface DurResultEffect : UiEffect {
     data object NavigateBackToCamera : DurResultEffect
     data object Dismissed : DurResultEffect
     data object NavigateToQuickAdd : DurResultEffect
-    data class OpenAddDrugSearch(val existingDrugPairs: List<Pair<String, String>>) : DurResultEffect
+    data class OpenAddDrugSearch(val existingDrugs: List<BagDrugRef>) : DurResultEffect
     data class OpenReplaceDrugSearch(val targetDrug: DrugSummary) : DurResultEffect
     data class ScanFailed(val errorCode: String, val isSystemFailure: Boolean) : DurResultEffect
     data class RegistrationFailed(
@@ -340,6 +356,7 @@ class DurResultViewModel(
 
     private var analyzeJob: Job? = null
     private var reevaluateJob: Job? = null
+    private var reevaluationSeq: Int = 0
 
     override fun onIntent(intent: DurResultIntent) {
         when (intent) {
@@ -381,15 +398,17 @@ class DurResultViewModel(
             DurResultIntent.RequestAddDrug -> {
                 if (currentState.phase is DurAnalysisPhase.RegisteringAlarms || currentState.isReevaluating) return
                 val drugs = currentState.prescription?.drugs ?: return
+                if (drugs.size >= MAX_SCANNED_BAG_DRUGS) return
                 sendEffect(
                     DurResultEffect.OpenAddDrugSearch(
-                        existingDrugPairs = drugs.map { it.itemSeq.value to it.name },
+                        existingDrugs = drugs.map { BagDrugRef(itemSeq = it.itemSeq, name = it.name) },
                     ),
                 )
             }
             is DurResultIntent.AddRecognizedDrug -> addRecognizedDrug(intent.drug)
             is DurResultIntent.RequestReplaceDrug -> {
-                if (currentState.phase is DurAnalysisPhase.RegisteringAlarms) return
+                if (currentState.phase is DurAnalysisPhase.RegisteringAlarms || currentState.isReevaluating) return
+                if (currentState.prescription?.drugs?.any { it.itemSeq == intent.drug.itemSeq } != true) return
                 sendEffect(DurResultEffect.OpenReplaceDrugSearch(intent.drug))
             }
             is DurResultIntent.ReplaceRecognizedDrug -> replaceRecognizedDrug(intent.oldItemSeq, intent.replacement)
@@ -469,7 +488,7 @@ class DurResultViewModel(
                     totalDoses = scanned.totalDoses,
                     localHourMinute = hour to minute,
                 )
-                val content = DurEvaluatedContent(
+                val rawContent = DurEvaluatedContent(
                     prescription = scanned,
                     durResult = dur,
                     recommendation = recommendation,
@@ -479,6 +498,7 @@ class DurResultViewModel(
                         recommendation.showProximityTooltip &&
                         !recommendation.tooltipMessage.isNullOrBlank(),
                 )
+                val content = rawContent.withSyncedPresetAlarmPlan(nowMin, hour to minute)
                 updateState {
                     if (phase is DurAnalysisPhase.Scanning) {
                         copy(
@@ -520,50 +540,66 @@ class DurResultViewModel(
         }
     }
 
-    private fun addRecognizedDrug(drug: DrugSummary) {
-        if (currentState.phase is DurAnalysisPhase.RegisteringAlarms) return
-        val currentContent = currentState.evaluatedContent ?: return
-        val currentPrescription = currentContent.prescription
-        if (isDuplicateDrugInBag(currentPrescription.drugs, drug)) return
-
-        val updatedDrugs = currentPrescription.drugs + drug
-        val nextGeneration = currentState.durCheckGeneration + 1
-        val updatedContent = currentContent.copy(
-            prescription = currentPrescription.copy(drugs = updatedDrugs),
-            isTooltipVisible = false,
-        )
-        reevaluateJob?.cancel()
-        updateState {
-            copy(phase = DurAnalysisPhase.Reevaluating(content = updatedContent, generation = nextGeneration))
+    private fun DurEvaluatedContent.withSyncedPresetAlarmPlan(
+        nowMin: EpochMinute,
+        localHourMinute: Pair<Int, Int>,
+    ): DurEvaluatedContent {
+        if (scheduleSelection !is DurScheduleSelection.Preset) return this
+        if (alarmPlan.dailyCount == effectiveDailyCount && alarmPlan.totalDoses == effectiveTotalDoses) {
+            return this
         }
+        val nextPlan = DoseScheduleCalculator.buildAlarmPlan(
+            firstSlot = selectedSlot,
+            now = nowMin,
+            dailyCount = effectiveDailyCount,
+            totalDoses = effectiveTotalDoses,
+            localHourMinute = localHourMinute,
+        )
+        return copy(alarmPlan = nextPlan)
+    }
+
+    private fun dismissMixedDosageGuideIfResolved() {
+        if (currentState.sheetState is DurSheetState.MixedDosageGuideDialog && !currentState.hasMixedDrugDosages) {
+            updateState { copy(sheetState = DurSheetState.Hidden) }
+        }
+    }
+
+    private fun launchDurReevaluation(nextGeneration: Int) {
+        val seq = ++reevaluationSeq
         reevaluateJob = viewModelScope.launch {
             try {
                 val existing = medicationRepository.getActiveMedications()
                     .filter { !it.isCompleted }
-                    .map { it.drug }
+                    .map(ActiveMedication::drug)
                 val latestContent = currentState.evaluatedContent ?: return@launch
                 val updatedDur = evaluateDurSignalUseCase(latestContent.prescription.drugs, existing)
+                if (seq != reevaluationSeq) return@launch
                 val rec = latestContent.recommendation
+                val (hour, minute) = clockProvider.currentHourMinute()
+                val nowMin = clockProvider.nowEpochMinutes()
                 updateState {
                     val latest = evaluatedContent ?: return@updateState this
                     if (phase !is DurAnalysisPhase.Reevaluating || durCheckGeneration != nextGeneration) {
                         return@updateState this
                     }
+                    val nextContent = latest.copy(
+                        durResult = updatedDur,
+                        isTooltipVisible = updatedDur.alerts.isEmpty() &&
+                            rec.showProximityTooltip &&
+                            !rec.tooltipMessage.isNullOrBlank(),
+                    ).withSyncedPresetAlarmPlan(nowMin, hour to minute)
                     copy(
                         phase = DurAnalysisPhase.SpinningToResult(
-                            content = latest.copy(
-                                durResult = updatedDur,
-                                isTooltipVisible = updatedDur.alerts.isEmpty() &&
-                                    rec.showProximityTooltip &&
-                                    !rec.tooltipMessage.isNullOrBlank(),
-                            ),
+                            content = nextContent,
                             generation = nextGeneration,
                         ),
                     )
                 }
+                dismissMixedDosageGuideIfResolved()
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Throwable) {
+                if (seq != reevaluationSeq) return@launch
                 updateState {
                     val latest = evaluatedContent ?: return@updateState this
                     if (phase is DurAnalysisPhase.Reevaluating && durCheckGeneration == nextGeneration) {
@@ -574,6 +610,29 @@ class DurResultViewModel(
                 }
             }
         }
+    }
+
+    private fun addRecognizedDrug(drug: DrugSummary) {
+        if (currentState.phase is DurAnalysisPhase.RegisteringAlarms) return
+        val currentContent = currentState.evaluatedContent ?: return
+        val currentPrescription = currentContent.prescription
+        if (currentPrescription.drugs.size >= MAX_SCANNED_BAG_DRUGS) return
+        if (isDuplicateDrugInBag(currentPrescription.drugs, drug)) return
+
+        val (hour, minute) = clockProvider.currentHourMinute()
+        val nowMin = clockProvider.nowEpochMinutes()
+        val updatedDrugs = currentPrescription.drugs + drug
+        val nextGeneration = currentState.durCheckGeneration + 1
+        val updatedContent = currentContent.copy(
+            prescription = currentPrescription.withUpdatedDrugs(updatedDrugs),
+            isTooltipVisible = false,
+        ).withSyncedPresetAlarmPlan(nowMin, hour to minute)
+        reevaluateJob?.cancel()
+        updateState {
+            copy(phase = DurAnalysisPhase.Reevaluating(content = updatedContent, generation = nextGeneration))
+        }
+        dismissMixedDosageGuideIfResolved()
+        launchDurReevaluation(nextGeneration)
     }
 
     private fun replaceRecognizedDrug(oldItemSeq: ItemSeq, replacement: DrugSummary) {
@@ -598,6 +657,8 @@ class DurResultViewModel(
                 if (seen.add(next.itemSeq)) add(next)
             }
         }
+        val (hour, minute) = clockProvider.currentHourMinute()
+        val nowMin = clockProvider.nowEpochMinutes()
         val nextGeneration = currentState.durCheckGeneration + 1
         val updatedPrescription = currentPrescription.withUpdatedDrugs(
             updatedDrugs = replaced,
@@ -606,49 +667,13 @@ class DurResultViewModel(
         val updatedContent = currentContent.copy(
             prescription = updatedPrescription,
             isTooltipVisible = false,
-        )
+        ).withSyncedPresetAlarmPlan(nowMin, hour to minute)
         reevaluateJob?.cancel()
         updateState {
             copy(phase = DurAnalysisPhase.Reevaluating(content = updatedContent, generation = nextGeneration))
         }
-        reevaluateJob = viewModelScope.launch {
-            try {
-                val existing = medicationRepository.getActiveMedications()
-                    .filter { !it.isCompleted }
-                    .map { it.drug }
-                val latestContent = currentState.evaluatedContent ?: return@launch
-                val updatedDur = evaluateDurSignalUseCase(latestContent.prescription.drugs, existing)
-                val rec = latestContent.recommendation
-                updateState {
-                    val latest = evaluatedContent ?: return@updateState this
-                    if (phase !is DurAnalysisPhase.Reevaluating || durCheckGeneration != nextGeneration) {
-                        return@updateState this
-                    }
-                    copy(
-                        phase = DurAnalysisPhase.SpinningToResult(
-                            content = latest.copy(
-                                durResult = updatedDur,
-                                isTooltipVisible = updatedDur.alerts.isEmpty() &&
-                                    rec.showProximityTooltip &&
-                                    !rec.tooltipMessage.isNullOrBlank(),
-                            ),
-                            generation = nextGeneration,
-                        ),
-                    )
-                }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Throwable) {
-                updateState {
-                    val latest = evaluatedContent ?: return@updateState this
-                    if (phase is DurAnalysisPhase.Reevaluating && durCheckGeneration == nextGeneration) {
-                        copy(phase = DurAnalysisPhase.SpinningToResult(latest, nextGeneration))
-                    } else {
-                        this
-                    }
-                }
-            }
-        }
+        dismissMixedDosageGuideIfResolved()
+        launchDurReevaluation(nextGeneration)
     }
 
     private fun removeRecognizedDrug(itemSeq: ItemSeq) {
@@ -682,40 +707,28 @@ class DurResultViewModel(
         val (hour, minute) = clockProvider.currentHourMinute()
         val nowMin = clockProvider.nowEpochMinutes()
         updateEvaluatedContent {
-            val updatedPrescription = this.prescription.withUpdatedDrugs(remaining)
-            val scheduleChanged = updatedPrescription.dailyCount != this.prescription.dailyCount ||
-                updatedPrescription.totalDays != this.prescription.totalDays
-            val nextAlarmPlan = if (scheduleChanged && scheduleSelection is DurScheduleSelection.Preset) {
-                DoseScheduleCalculator.buildAlarmPlan(
-                    firstSlot = selectedSlot,
-                    now = nowMin,
-                    dailyCount = updatedPrescription.dailyCount,
-                    totalDoses = updatedPrescription.totalDoses,
-                    localHourMinute = hour to minute,
-                )
-            } else {
-                alarmPlan
-            }
             copy(
-                prescription = updatedPrescription,
-                alarmPlan = nextAlarmPlan,
+                prescription = this.prescription.withUpdatedDrugs(remaining),
                 isTooltipVisible = false,
-            )
+            ).withSyncedPresetAlarmPlan(nowMin, hour to minute)
         }
-        if (currentState.sheetState is DurSheetState.MixedDosageGuideDialog && !currentState.hasMixedDrugDosages) {
-            updateState { copy(sheetState = DurSheetState.Hidden) }
-        }
+        dismissMixedDosageGuideIfResolved()
 
+        val seq = ++reevaluationSeq
         reevaluateJob = viewModelScope.launch {
             try {
                 val existing = medicationRepository.getActiveMedications()
                     .filter { !it.isCompleted }
-                    .map { it.drug }
+                    .map(ActiveMedication::drug)
                 val latestDrugs = currentState.prescription?.drugs ?: return@launch
                 val updatedDur = evaluateDurSignalUseCase(latestDrugs, existing)
+                if (seq != reevaluationSeq) return@launch
+                val (evalHour, evalMinute) = clockProvider.currentHourMinute()
+                val evalNowMin = clockProvider.nowEpochMinutes()
                 updateState {
                     val latest = evaluatedContent ?: return@updateState this
                     val nextContent = latest.copy(durResult = updatedDur)
+                        .withSyncedPresetAlarmPlan(evalNowMin, evalHour to evalMinute)
                     val nextPhase = when (val p = phase) {
                         is DurAnalysisPhase.Reevaluating -> {
                             DurAnalysisPhase.SpinningToResult(nextContent, p.generation)
@@ -726,6 +739,7 @@ class DurResultViewModel(
                     }
                     copy(phase = nextPhase)
                 }
+                dismissMixedDosageGuideIfResolved()
                 val currentPhase = currentState.phase
                 if (currentPhase !is DurAnalysisPhase.Exiting &&
                     currentPhase !is DurAnalysisPhase.RegisteringAlarms
@@ -741,6 +755,7 @@ class DurResultViewModel(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Throwable) {
+                if (seq != reevaluationSeq) return@launch
                 if (wasReevaluating) {
                     updateState {
                         val latest = evaluatedContent ?: return@updateState this
@@ -757,12 +772,12 @@ class DurResultViewModel(
 
     private fun selectSlot(slot: FirstDoseSlot) {
         if (currentState.phase is DurAnalysisPhase.RegisteringAlarms) return
-        val prescription = currentState.prescription ?: return
+        val content = currentState.evaluatedContent ?: return
         val updatedPlan = DoseScheduleCalculator.buildAlarmPlan(
             firstSlot = slot,
             now = clockProvider.nowEpochMinutes(),
-            dailyCount = prescription.dailyCount,
-            totalDoses = prescription.totalDoses,
+            dailyCount = content.effectiveDailyCount,
+            totalDoses = content.effectiveTotalDoses,
             localHourMinute = clockProvider.currentHourMinute(),
         )
         updateEvaluatedContent {
@@ -1097,6 +1112,7 @@ fun DurResultScreen(
                                     ScannedDrugCard(
                                         drug = drug,
                                         actionsEnabled = !state.isRegisteringAlarms,
+                                        editEnabled = !state.isRegisteringAlarms && !state.isReevaluating,
                                         onEditClick = {
                                             onIntent(DurResultIntent.RequestReplaceDrug(drug))
                                         },
@@ -1138,13 +1154,12 @@ fun DurResultScreen(
         }
 
         if (state.sheetState is DurSheetState.CustomSchedule) {
-            val rx = state.prescription
             val existingCustom = (state.scheduleSelection as? DurScheduleSelection.Custom)?.spec
-            val defaultDaily = (rx?.dailyCount ?: 3).coerceIn(1, CustomScheduleSpec.MAX_DAILY_COUNT)
+            val defaultDaily = state.effectiveDailyCount.coerceIn(1, CustomScheduleSpec.MAX_DAILY_COUNT)
             val initialSpec = existingCustom ?: CustomScheduleSpec(
                 startDayOffset = 0,
                 dailyTimesMinuteOfDay = DoseScheduleCalculator.defaultTimesForDailyCount(defaultDaily),
-                totalDays = (rx?.totalDays ?: 3).coerceIn(1, CustomScheduleSpec.MAX_TOTAL_DAYS),
+                totalDays = state.effectiveTotalDays.coerceIn(1, CustomScheduleSpec.MAX_TOTAL_DAYS),
             )
 
             YakCustomScheduleScreen(
@@ -1170,10 +1185,11 @@ fun DurResultScreen(
                 text = {
                     Text(
                         text = "한 봉투로 등록하면 선택한 일정 하나로 함께 알림이 울려요.\n\n" +
-                            "일정이 다른 약은 아래 약품 목록에서 [✕]로 먼저 빼고 등록한 뒤, 홈이나 내 약봉투의 [+]로 각각 등록해 주세요.",
+                            "일정이 다른 약은 아래 목록에서 [제외]를 눌러 먼저 빼고 등록한 뒤, '내 약봉투' 탭 오른쪽 위 [+] 버튼으로 따로 등록하거나 약봉투를 한 번 더 촬영해 등록해 주세요.",
                         fontSize = 14.sp,
                         lineHeight = 21.sp,
                         color = YakColors.TextSecondary,
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
                     )
                 },
                 confirmButton = {
@@ -1331,7 +1347,7 @@ private fun DurAnalyzingCopy(
         val badgeText = if (isDeepScan) "정밀 재확인 중" else "식약처 DUR 실시간 검사 중"
         val badgeBg = if (isDeepScan) YakColors.WarnYellowTint else DurBadgeBg
         val badgeInk = if (isDeepScan) YakColors.OnWarnYellowTint else DurBadgeText
-        val badgeDot = if (isDeepScan) YakColors.DotYellow else YakColors.SafeGreenDark
+        val badgeDot = if (isDeepScan) YakColors.OnWarnYellowTint else YakColors.SafeGreenDark
 
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -1786,7 +1802,7 @@ private fun FirstDoseSelectionCard(
             )
             Box(
                 modifier = Modifier
-                    .heightIn(min = 36.dp)
+                    .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .clickable(enabled = !state.isRegisteringAlarms, role = Role.Button) {
                         onOpenCustomSchedule()
@@ -1806,18 +1822,21 @@ private fun FirstDoseSelectionCard(
 
         AnimatedVisibility(
             visible = state.hasMixedDrugDosages,
-            enter = fadeIn(tween(durationMillis = 220)),
+            enter = fadeIn(tween(durationMillis = 220)) +
+                expandVertically(animationSpec = tween(durationMillis = 220)),
             exit = fadeOut(tween(durationMillis = 180)) +
                 shrinkVertically(animationSpec = tween(durationMillis = 200)),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(MixedDosageBannerShape)
                     .background(YakColors.WarnYellowTint)
-                    .border(1.dp, YakColors.WarnYellow.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-                    .clickable(enabled = !state.isRegisteringAlarms, role = Role.Button) {
-                        onOpenMixedDosageGuide()
+                    .border(1.dp, YakColors.WarnYellow.copy(alpha = 0.45f), MixedDosageBannerShape)
+                    .pointerInput(state.isRegisteringAlarms) {
+                        if (!state.isRegisteringAlarms) {
+                            detectTapGestures { onOpenMixedDosageGuide() }
+                        }
                     }
                     .padding(start = 12.dp, end = 2.dp, top = 4.dp, bottom = 4.dp)
                     .testTag(YakTestTags.DUR_MIXED_DOSAGE_BANNER),
@@ -2070,7 +2089,7 @@ private fun DurBottomActionBar(
         when {
             !state.hasConflicts -> {
                 val customSpec = (state.scheduleSelection as? DurScheduleSelection.Custom)?.spec
-                val totalDays = customSpec?.totalDays ?: state.prescription?.totalDays
+                val totalDays = customSpec?.totalDays ?: state.evaluatedContent?.effectiveTotalDays
                 val ctaLabel = when {
                     state.isRegisteringAlarms -> "알람 저장 중..."
                     totalDays != null && totalDays > 0 -> "이대로 ${totalDays}일치 알람 한 번에 켜기"
@@ -2182,6 +2201,7 @@ private fun TooltipDownArrow(color: Color) {
 private fun ScannedDrugCard(
     drug: DrugSummary,
     actionsEnabled: Boolean = true,
+    editEnabled: Boolean = actionsEnabled,
     onEditClick: () -> Unit,
     onRemoveClick: () -> Unit,
 ) {
@@ -2316,10 +2336,10 @@ private fun ScannedDrugCard(
                 Box(
                     modifier = Modifier
                         .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                        .alpha(if (actionsEnabled) 1f else 0.45f)
+                        .alpha(if (editEnabled) 1f else 0.45f)
                         .clip(RoundedCornerShape(10.dp))
                         .background(YakColors.SafeGreenTint)
-                        .clickable(enabled = actionsEnabled, role = Role.Button) { onEditClick() }
+                        .clickable(enabled = editEnabled, role = Role.Button) { onEditClick() }
                         .semantics { contentDescription = "${drug.name} 검색해서 수정" }
                         .padding(horizontal = 12.dp, vertical = 10.dp)
                         .testTag("${YakTestTags.DUR_EDIT_DRUG_BTN_PREFIX}${drug.itemSeq}"),

@@ -121,9 +121,17 @@ private class IosGalleryHolder(
 private class IosDocumentScannerHolder(
     var isDisposed: Boolean = false,
     var isBusy: Boolean = false,
+    var isPresentingScanner: Boolean = false,
     var activeScannerDelegate: VNDocumentCameraViewControllerDelegateProtocol? = null,
     var activePresentationDelegate: UIAdaptivePresentationControllerDelegateProtocol? = null,
-)
+) {
+    fun clearDelegates() {
+        isBusy = false
+        isPresentingScanner = false
+        activeScannerDelegate = null
+        activePresentationDelegate = null
+    }
+}
 
 @OptIn(ExperimentalForeignApi::class)
 object IosCameraPreviewProvider : CameraPreviewProvider {
@@ -137,11 +145,11 @@ object IosCameraPreviewProvider : CameraPreviewProvider {
 
     @Composable
     override fun rememberDocumentScannerLauncher(
-        onLaunched: () -> Unit,
         onScanned: (ByteArray) -> Unit,
         onCancelled: () -> Unit,
-        onUnavailable: () -> Unit,
-        onError: (String) -> Unit,
+        onUnavailable: (reason: String) -> Unit,
+        onError: (errorCode: String, userMessage: String) -> Unit,
+        onLaunched: () -> Unit,
     ): () -> Unit {
         val currentOnLaunched by rememberUpdatedState(onLaunched)
         val currentOnScanned by rememberUpdatedState(onScanned)
@@ -156,58 +164,68 @@ object IosCameraPreviewProvider : CameraPreviewProvider {
             holder.isDisposed = false
             onDispose {
                 holder.isDisposed = true
-                holder.isBusy = false
-                holder.activeScannerDelegate = null
-                holder.activePresentationDelegate = null
+                holder.clearDelegates()
             }
         }
 
         return remember {
             {
-                if (holder.isBusy) return@remember
                 if (!supportsNativeDocumentScanner) {
-                    currentOnUnavailable()
+                    currentOnUnavailable("unsupported_or_camera_denied")
+                    return@remember
+                }
+                if (holder.isBusy) {
+                    if (!holder.isPresentingScanner) {
+                        currentOnUnavailable("scanner_busy")
+                    }
                     return@remember
                 }
                 val presenter = findTopPresentingViewController(currentViewController)
                 if (presenter == null) {
-                    currentOnUnavailable()
+                    currentOnUnavailable("presenter_missing")
                     return@remember
                 }
                 if (presenter.presentedViewController != null) {
+                    currentOnUnavailable("presenter_busy")
                     return@remember
                 }
 
                 val scannerVc = VNDocumentCameraViewController()
-
-                val clearScannerState = {
-                    holder.isBusy = false
-                    holder.activeScannerDelegate = null
-                    holder.activePresentationDelegate = null
+                var didFinishOnce = false
+                val claimFinish: () -> Boolean = {
+                    if (didFinishOnce) {
+                        false
+                    } else {
+                        didFinishOnce = true
+                        true
+                    }
                 }
 
                 val scannerDelegate = createDocumentScannerDelegate(
                     isDisposed = { holder.isDisposed },
+                    claimFinish = claimFinish,
+                    onRelease = { holder.clearDelegates() },
                     onComplete = { bytes ->
-                        clearScannerState()
                         if (bytes == null || bytes.isEmpty()) {
-                            currentOnError("스캔한 사진을 불러오지 못했어요. 직접 촬영하거나 앨범에서 선택해 주세요.")
+                            currentOnError(
+                                "visionkit_decode_failed",
+                                "스캔한 사진을 불러오지 못했어요. 직접 촬영하거나 앨범에서 선택해 주세요.",
+                            )
                         } else {
                             currentOnScanned(bytes)
                         }
                     },
                     onCancelled = {
-                        clearScannerState()
                         currentOnCancelled()
                     },
-                    onUnavailable = {
-                        clearScannerState()
-                        currentOnUnavailable()
+                    onUnavailable = { reason ->
+                        currentOnUnavailable(reason)
                     },
                 )
                 val presentationDelegate = object : NSObject(), UIAdaptivePresentationControllerDelegateProtocol {
                     override fun presentationControllerDidDismiss(presentationController: UIPresentationController) {
-                        clearScannerState()
+                        if (!claimFinish()) return
+                        holder.clearDelegates()
                         if (!holder.isDisposed) {
                             currentOnCancelled()
                         }
@@ -215,6 +233,7 @@ object IosCameraPreviewProvider : CameraPreviewProvider {
                 }
 
                 holder.isBusy = true
+                holder.isPresentingScanner = true
                 holder.activeScannerDelegate = scannerDelegate
                 holder.activePresentationDelegate = presentationDelegate
                 scannerVc.delegate = scannerDelegate
@@ -494,44 +513,54 @@ private fun configureCaptureSession(
 @OptIn(ExperimentalForeignApi::class)
 private fun createDocumentScannerDelegate(
     isDisposed: () -> Boolean,
+    claimFinish: () -> Boolean,
+    onRelease: () -> Unit,
     onComplete: (ByteArray?) -> Unit,
     onCancelled: () -> Unit,
-    onUnavailable: () -> Unit,
+    onUnavailable: (reason: String) -> Unit,
 ): VNDocumentCameraViewControllerDelegateProtocol =
     object : NSObject(), VNDocumentCameraViewControllerDelegateProtocol {
         override fun documentCameraViewController(
             controller: VNDocumentCameraViewController,
             didFinishWithScan: VNDocumentCameraScan,
         ) {
-            controller.dismissViewControllerAnimated(true, completion = null)
-            if (didFinishWithScan.pageCount.toLong() <= 0L) {
-                if (!isDisposed()) {
-                    onCancelled()
-                }
-                return
-            }
-            val pageImage = didFinishWithScan.imageOfPageAtIndex(0u)
-            val backgroundQueue = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED.toLong(), 0u)
-            dispatch_async(backgroundQueue) {
-                val jpegBytes = if (isDisposed()) {
-                    null
-                } else {
-                    autoreleasepool {
-                        renderStandardSdrJpeg(pageImage, maxDimension = IOS_MAX_IMAGE_DIMENSION_PX)
-                    }
-                }
-                dispatch_async(dispatch_get_main_queue()) {
+            if (!claimFinish()) return
+            val hasPage = didFinishWithScan.pageCount.toLong() > 0L
+            val pageImage = if (hasPage) didFinishWithScan.imageOfPageAtIndex(0u) else null
+            controller.dismissViewControllerAnimated(true) {
+                if (pageImage == null) {
+                    onRelease()
                     if (!isDisposed()) {
-                        onComplete(jpegBytes)
+                        onCancelled()
+                    }
+                    return@dismissViewControllerAnimated
+                }
+                val backgroundQueue = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED.toLong(), 0u)
+                dispatch_async(backgroundQueue) {
+                    val jpegBytes = if (isDisposed()) {
+                        null
+                    } else {
+                        autoreleasepool {
+                            renderStandardSdrJpeg(pageImage, maxDimension = IOS_MAX_IMAGE_DIMENSION_PX)
+                        }
+                    }
+                    dispatch_async(dispatch_get_main_queue()) {
+                        onRelease()
+                        if (!isDisposed()) {
+                            onComplete(jpegBytes)
+                        }
                     }
                 }
             }
         }
 
         override fun documentCameraViewControllerDidCancel(controller: VNDocumentCameraViewController) {
-            controller.dismissViewControllerAnimated(true, completion = null)
-            if (!isDisposed()) {
-                onCancelled()
+            if (!claimFinish()) return
+            controller.dismissViewControllerAnimated(true) {
+                onRelease()
+                if (!isDisposed()) {
+                    onCancelled()
+                }
             }
         }
 
@@ -539,9 +568,13 @@ private fun createDocumentScannerDelegate(
             controller: VNDocumentCameraViewController,
             didFailWithError: NSError,
         ) {
-            controller.dismissViewControllerAnimated(true, completion = null)
-            if (!isDisposed()) {
-                onUnavailable()
+            if (!claimFinish()) return
+            val reason = "visionkit_fail_${didFailWithError.code}"
+            controller.dismissViewControllerAnimated(true) {
+                onRelease()
+                if (!isDisposed()) {
+                    onUnavailable(reason)
+                }
             }
         }
     }
@@ -715,10 +748,10 @@ private fun renderStandardSdrJpeg(
     maxDimension: Double = IOS_MAX_IMAGE_DIMENSION_PX,
 ): ByteArray? {
     val (logicalWidth, logicalHeight) = image.size.useContents { width to height }
+    if (logicalWidth <= 0.0 || logicalHeight <= 0.0) return null
     val scale = if (image.scale > 0.0) image.scale else 1.0
     val rawPixelWidth = (logicalWidth * scale).roundToInt().coerceAtLeast(1)
     val rawPixelHeight = (logicalHeight * scale).roundToInt().coerceAtLeast(1)
-    if (logicalWidth <= 0.0 || logicalHeight <= 0.0) return null
     if (rawPixelWidth > IOS_MAX_SOURCE_DIMENSION_PX || rawPixelHeight > IOS_MAX_SOURCE_DIMENSION_PX) return null
     if (rawPixelWidth.toLong() * rawPixelHeight.toLong() > IOS_MAX_SOURCE_PIXELS) return null
 

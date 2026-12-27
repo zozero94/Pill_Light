@@ -12,6 +12,8 @@ import { DurableObject } from "cloudflare:workers";
 import {
   buildMasterIndexFields,
   extractChoseong,
+  DEFAULT_DAILY_COUNT,
+  DEFAULT_TOTAL_DAYS,
   extractCoreProductStem,
   extractDosageFormCategory,
   extractDosageNumbers,
@@ -23,6 +25,10 @@ import {
   isSingleCharOcrTypoCandidate,
   isVerifiedProductNameMatch,
   LEGACY_BROAD_EFFICACY_GROUPS,
+  MAX_DAILY_COUNT,
+  MAX_TOTAL_DAYS,
+  MIN_DAILY_COUNT,
+  MIN_TOTAL_DAYS,
   normalizeDrugClassLabel,
   parsePrimaryMaterialName,
   pickBestMasterTypoMatchWithMeta,
@@ -714,17 +720,67 @@ async function executeBagParsePipeline(params: {
   const drugsToCache = enrichedResults.filter((r) => r.shouldCache).map((r) => r.drug);
   // Apply per-bag printed guidance only to the response (never overwrite shared D1 drug catalog)
   // Keep drugClass separate so pharmacy tips never erase MFDS drug classification (e.g. 정장제, 진경제)
-  const drugs = enrichedResults.map((r, idx) => {
+  // Also deduplicate items that converged to the same itemSeq after typo recovery while merging guidance/dosage.
+  const mergedBySeq = new Map<
+    string,
+    {
+      drug: DrugSummaryDto;
+      bagGuidance: string;
+      dosage: { dailyCount?: number; totalDays?: number } | null;
+      isNonPill: boolean;
+    }
+  >();
+  for (let idx = 0; idx < enrichedResults.length; idx += 1) {
+    const r = enrichedResults[idx];
     const rawName = uniqueNames[idx];
-    const bagGuidance = rawName ? verification.acceptedGuidanceByName[rawName] : "";
-    if (bagGuidance) {
-      const cleanGuidance = stripLeadingDrugClass(bagGuidance, r.drug.drugClass);
+    const bagGuidance =
+      rawName && Object.hasOwn(verification.acceptedGuidanceByName, rawName)
+        ? verification.acceptedGuidanceByName[rawName]
+        : "";
+    const dosage =
+      rawName && Object.hasOwn(verification.acceptedDosageByName, rawName)
+        ? verification.acceptedDosageByName[rawName]
+        : undefined;
+    const seq = r.drug.itemSeq;
+    const existing = mergedBySeq.get(seq);
+    if (!existing) {
+      mergedBySeq.set(seq, {
+        drug: r.drug,
+        bagGuidance,
+        dosage: dosage ? { ...dosage } : null,
+        isNonPill: Boolean(r.isNonPill),
+      });
+    } else {
+      if (!existing.bagGuidance && bagGuidance) {
+        existing.bagGuidance = bagGuidance;
+      }
+      if (dosage) {
+        if (!existing.dosage) {
+          existing.dosage = { ...dosage };
+        } else {
+          if (existing.dosage.dailyCount === undefined && dosage.dailyCount !== undefined) {
+            existing.dosage.dailyCount = dosage.dailyCount;
+          }
+          if (existing.dosage.totalDays === undefined && dosage.totalDays !== undefined) {
+            existing.dosage.totalDays = dosage.totalDays;
+          }
+        }
+      }
+      if (!r.isNonPill) {
+        existing.isNonPill = false;
+      }
+    }
+  }
+  const mergedEntries = Array.from(mergedBySeq.values());
+  const drugs = mergedEntries.map((entry) => {
+    if (entry.bagGuidance) {
+      const cleanGuidance = stripLeadingDrugClass(entry.bagGuidance, entry.drug.drugClass);
       return {
-        ...r.drug,
-        oneLineEfficacy: cleanGuidance || bagGuidance,
+        ...entry.drug,
+        oneLineEfficacy: cleanGuidance || entry.bagGuidance,
       };
     }
-    return r.drug;
+    return entry.drug;
   });
   const pairMap = new Map<string, ContraindicationPairDto>();
   const newPairsToCache: ContraindicationPairDto[] = [];
@@ -804,33 +860,42 @@ async function executeBagParsePipeline(params: {
     }
   }
 
-  const fallbackDailyCount = clampInt(extracted.result.daily_count, 1, 6, 3);
-  const fallbackTotalDays = clampInt(extracted.result.total_days, 1, 365, 3);
+  const fallbackDailyCount = clampInt(
+    extracted.result.daily_count,
+    MIN_DAILY_COUNT,
+    MAX_DAILY_COUNT,
+    DEFAULT_DAILY_COUNT,
+  );
+  const fallbackTotalDays = clampInt(
+    extracted.result.total_days,
+    MIN_TOTAL_DAYS,
+    MAX_TOTAL_DAYS,
+    DEFAULT_TOTAL_DAYS,
+  );
   const drugDosages: ScannedDrugDosageDto[] = [];
   const dosageEntriesForRep: Array<{ dailyCount?: number; totalDays?: number; isNonPill: boolean }> = [];
-  const seenDosageSeq = new Set<string>();
-  for (let idx = 0; idx < enrichedResults.length; idx += 1) {
-    const rawName = uniqueNames[idx];
-    const drug = drugs[idx];
-    const dosage = rawName ? verification.acceptedDosageByName[rawName] : undefined;
-    if (!drug || !dosage || seenDosageSeq.has(drug.itemSeq)) continue;
-    seenDosageSeq.add(drug.itemSeq);
-    const dto: ScannedDrugDosageDto = { itemSeq: drug.itemSeq };
-    if (dosage.dailyCount !== undefined) dto.dailyCount = dosage.dailyCount;
-    if (dosage.totalDays !== undefined) dto.totalDays = dosage.totalDays;
-    drugDosages.push(dto);
+  for (const entry of mergedEntries) {
     dosageEntriesForRep.push({
-      dailyCount: dosage.dailyCount,
-      totalDays: dosage.totalDays,
-      isNonPill: enrichedResults[idx]?.isNonPill ?? false,
+      dailyCount: entry.dosage?.dailyCount,
+      totalDays: entry.dosage?.totalDays,
+      isNonPill: entry.isNonPill,
     });
+    if (entry.dosage && (entry.dosage.dailyCount !== undefined || entry.dosage.totalDays !== undefined)) {
+      const dto: ScannedDrugDosageDto = { itemSeq: entry.drug.itemSeq };
+      if (entry.dosage.dailyCount !== undefined) dto.dailyCount = entry.dosage.dailyCount;
+      if (entry.dosage.totalDays !== undefined) dto.totalDays = entry.dosage.totalDays;
+      drugDosages.push(dto);
+    }
   }
   const { dailyCount, totalDays } = resolveRepresentativeBagDosage(
     dosageEntriesForRep,
     fallbackDailyCount,
     fallbackTotalDays,
   );
-  const mealRelation = (extracted.result.meal_relation || "식후 30분").trim().slice(0, 30);
+  const rawMealRelation = typeof extracted.result.meal_relation === "string"
+    ? extracted.result.meal_relation
+    : "";
+  const mealRelation = (rawMealRelation || "식후 30분").trim().slice(0, 30);
 
   const latencyMs = Date.now() - startedAt;
   const mfdsMatchedCount = drugs.filter((d) => !d.itemSeq.startsWith("ocr_")).length;
@@ -1384,14 +1449,18 @@ async function extractWithGeoRouting(
   return { extracted: null, colo, usedProxy: false, lastHttpStatus: direct.lastHttpStatus };
 }
 
-function buildGeminiGenerationConfig(model: string): { thinking_level: string } | undefined {
+const GEMINI_MAX_OUTPUT_TOKENS = 8_192;
+
+function buildGeminiGenerationConfig(
+  model: string,
+): { thinking_level?: string; max_output_tokens: number } {
   if (model === "gemini-3.8-flash" || model === "gemini-3.6-flash") {
-    return { thinking_level: "low" };
+    return { thinking_level: "low", max_output_tokens: GEMINI_MAX_OUTPUT_TOKENS };
   }
-  if (model === "gemini-3.5-flash-lite") {
-    return { thinking_level: "minimal" };
+  if (model.includes("flash-lite")) {
+    return { thinking_level: "minimal", max_output_tokens: GEMINI_MAX_OUTPUT_TOKENS };
   }
-  return undefined;
+  return { max_output_tokens: GEMINI_MAX_OUTPUT_TOKENS };
 }
 
 async function extractPrescriptionWithGemini(
@@ -1414,8 +1483,8 @@ async function extractPrescriptionWithGemini(
   const prompt =
     "1) 이 사진이 실제로 글자가 읽히는 한국 약국 약봉투·처방전 사진인지 is_pharmacy_bag(boolean)로 판별하세요. 빈 이미지·흐린 사진·약봉투가 아닌 사진이면 반드시 false로 하고 drugs를 빈 배열로 반환하세요.\n" +
     "2) 사진에서 실제로 눈에 보이는 인쇄 글자만 추측 없이 visible_text에 그대로 전사하세요.\n" +
-    "3) 조제된 의약품 목록을 drugs 배열에 추출하세요. 각 항목은 printed_name(용량 mg 포함, 수량 '1정/1캡슐' 제외), evidence_line(해당 약 이름이 적힌 visible_text의 원본 한 줄 그대로), bag_guidance(해당 약 옆이나 아래에 인쇄된 효능·복약안내 문구 그대로, 없으면 빈 문자열 \"\"), daily_count(해당 약 행에 적힌 1일 복용 횟수 1~6, 안 보이면 0), total_days(해당 약 행에 적힌 총 투약 일수 1~365, '4주분'이면 28 환산, 안 보이면 0), source_section(PRESCRIBED_LIST | CAUTION_NOTE | INGREDIENT_DESC | OTHER), is_uncertain(흐리거나 추측이 섞였으면 true)을 채우세요.\n" +
-    "4) 1일 복용 횟수(daily_count, 1~6, 안 보이면 3), 총 투약 일수(total_days, 1~365, '4주분'이면 28처럼 일수로 환산, 안 보이면 3), 복용 시점(meal_relation, 안 보이면 '식후 30분')을 추출하세요.";
+    `3) 조제된 의약품 목록을 drugs 배열에 추출하세요. 각 항목은 printed_name(용량 mg 포함, 수량 '1정/1캡슐' 제외), evidence_line(해당 약 이름이 적힌 visible_text의 원본 한 줄 그대로), bag_guidance(해당 약 옆이나 아래에 인쇄된 효능·복약안내 문구 그대로, 없으면 빈 문자열 ""), daily_count(해당 약 행에 적힌 1일 복용 횟수 ${MIN_DAILY_COUNT}~${MAX_DAILY_COUNT}, 안 보이면 0), total_days(해당 약 행에 적힌 총 투약 일수 ${MIN_TOTAL_DAYS}~${MAX_TOTAL_DAYS}, '4주분'이면 28 환산, 안 보이면 0), source_section(PRESCRIBED_LIST | CAUTION_NOTE | INGREDIENT_DESC | OTHER), is_uncertain(흐리거나 추측이 섞였으면 true)을 채우세요.\n` +
+    `4) 1일 복용 횟수(daily_count, ${MIN_DAILY_COUNT}~${MAX_DAILY_COUNT}, 안 보이면 ${DEFAULT_DAILY_COUNT}), 총 투약 일수(total_days, ${MIN_TOTAL_DAYS}~${MAX_TOTAL_DAYS}, '4주분'이면 28처럼 일수로 환산, 안 보이면 ${DEFAULT_TOTAL_DAYS}), 복용 시점(meal_relation, 안 보이면 '식후 30분')을 추출하세요.`;
 
   const responseFormat = {
     type: "text",

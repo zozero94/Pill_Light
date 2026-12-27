@@ -30,6 +30,11 @@ fun YakAddDrugOutlineButton(
     enabled: Boolean = true,
     testTag: String? = null,
 ) {
+    val borderColor = if (LocalYakColors.current.isDark) {
+        YakColors.OnSafeGreenTint.copy(alpha = 0.45f)
+    } else {
+        YakColors.SafeGreen.copy(alpha = 0.45f)
+    }
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -37,10 +42,10 @@ fun YakAddDrugOutlineButton(
             .alpha(if (enabled) 1f else 0.45f)
             .clip(AddDrugOutlineButtonShape)
             .background(YakColors.CardWhite)
-            .border(1.dp, YakColors.SafeGreen.copy(alpha = 0.45f), AddDrugOutlineButtonShape)
+            .border(1.dp, borderColor, AddDrugOutlineButtonShape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp)
-            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier),
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(

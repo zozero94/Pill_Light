@@ -1096,19 +1096,26 @@ class EdgeBagScannerRepository(
             )
         }
 
-        val drugDosages = parsed.drugDosages.mapNotNull { dto ->
-            ScannedDrugDosage(
-                itemSeq = dto.itemSeq,
-                dailyCount = dto.dailyCount,
-                totalDays = dto.totalDays,
-            ).normalizedOrNull()
-        }
+        val validSeqs = parsed.drugs.mapTo(HashSet()) { it.itemSeq }
+        val drugDosages = parsed.drugDosages
+            .asSequence()
+            .mapNotNull { dto ->
+                ScannedDrugDosage(
+                    itemSeq = dto.itemSeq,
+                    dailyCount = dto.dailyCount,
+                    totalDays = dto.totalDays,
+                ).normalizedOrNull()
+            }
+            .filter { it.itemSeq in validSeqs }
+            .distinctBy { it.itemSeq }
+            .take(parsed.drugs.size)
+            .toList()
 
         return ScannedPrescription(
             drugs = parsed.drugs,
-            dailyCount = parsed.dailyCount.coerceIn(1, zero.friends.pilllight.core.model.CustomScheduleSpec.MAX_DAILY_COUNT),
-            totalDays = parsed.totalDays.coerceIn(1, zero.friends.pilllight.core.model.CustomScheduleSpec.MAX_TOTAL_DAYS),
-            mealRelation = parsed.mealRelation.ifBlank { "식후 30분" },
+            dailyCount = parsed.dailyCount.coerceIn(1, CustomScheduleSpec.MAX_DAILY_COUNT),
+            totalDays = parsed.totalDays.coerceIn(1, CustomScheduleSpec.MAX_TOTAL_DAYS),
+            mealRelation = parsed.mealRelation.trim().take(30).ifBlank { "식후 30분" },
             diagnostics = diagnostics,
             drugDosages = drugDosages,
         )

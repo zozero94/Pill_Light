@@ -1,7 +1,9 @@
 package zero.friends.pilllight.domain.usecase
 
 import zero.friends.pilllight.core.model.ActiveMedication
+import zero.friends.pilllight.core.model.BagDrugRef
 import zero.friends.pilllight.core.model.DrugSummary
+import zero.friends.pilllight.core.model.ItemSeq
 import zero.friends.pilllight.core.model.PrescriptionId
 
 const val DEFAULT_COLLAPSED_DRUG_LIMIT = 3
@@ -29,6 +31,19 @@ fun isDuplicateDrugInBag(
     candidateItemSeq = candidate.itemSeq.value,
     candidateName = candidate.name,
 )
+
+fun isDuplicateDrugFields(
+    existingDrugs: List<BagDrugRef>,
+    candidateItemSeq: ItemSeq,
+    candidateName: String,
+): Boolean {
+    val normalizedCandidateName = candidateName.trim().lowercase()
+    val trimmedItemSeq = candidateItemSeq.value.trim()
+    return existingDrugs.any { existing ->
+        (trimmedItemSeq.isNotEmpty() && existing.itemSeq.value.trim() == trimmedItemSeq) ||
+            existing.name.trim().lowercase() == normalizedCandidateName
+    }
+}
 
 fun isDuplicateDrugFields(
     existingPairs: List<Pair<String, String>>,
