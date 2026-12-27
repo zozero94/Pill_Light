@@ -34,6 +34,7 @@ import zero.friends.pilllight.core.model.RestoreBagSchedule
 import zero.friends.pilllight.core.model.ScannedPrescription
 import zero.friends.pilllight.core.model.ScheduleId
 import zero.friends.pilllight.core.model.TakeDoseOutcome
+import zero.friends.pilllight.core.model.UntakeDoseOutcome
 import zero.friends.pilllight.core.model.UtcOffsetMinutes
 import zero.friends.pilllight.core.model.clockTime
 import zero.friends.pilllight.core.mvi.ClockProvider
@@ -877,6 +878,82 @@ class FakeMedicationRepository(
         return TakeDoseOutcome(
             shiftedAlarms = shiftedAlarms,
             takenScheduleCount = pendingAtSlot.size,
+        )
+    }
+
+    override suspend fun untakeTimelineSlot(
+        scheduledAt: EpochMinute,
+    ): UntakeDoseOutcome {
+        val takenAtSlot = schedulesFlow.value.filter {
+            it.scheduledAt == scheduledAt && it.status == DoseScheduleStatus.TAKEN
+        }
+        if (takenAtSlot.isEmpty()) {
+            return UntakeDoseOutcome()
+        }
+        val takenIds = takenAtSlot.map { it.id }.toSet()
+        val affectedRxIds = takenAtSlot.map { it.prescriptionId }.distinct()
+        val updatedSchedules = schedulesFlow.value.map { row ->
+            if (row.id in takenIds) {
+                row.copy(status = DoseScheduleStatus.PENDING, takenAt = null)
+            } else {
+                row
+            }
+        }
+        schedulesFlow.value = updatedSchedules
+
+        val validFolderIds = foldersFlow.value.map { it.id }.toSet()
+        val restoredNextAlarms = LinkedHashMap<PrescriptionId, EpochMinute>()
+        val pendingCountByRx = HashMap<PrescriptionId, Int>()
+        val totalCountByRx = HashMap<PrescriptionId, Int>()
+        val latestTakenByRx = HashMap<PrescriptionId, EpochMinute?>()
+
+        for (rxId in affectedRxIds) {
+            val pendingRows = updatedSchedules
+                .filter { it.prescriptionId == rxId && it.status == DoseScheduleStatus.PENDING }
+                .sortedWith(compareBy({ it.scheduledAt }, { it.doseNumber }, { it.id.value }))
+            val takenRows = updatedSchedules
+                .filter { it.prescriptionId == rxId && it.status == DoseScheduleStatus.TAKEN }
+            pendingCountByRx[rxId] = pendingRows.size
+            totalCountByRx[rxId] = pendingRows.size + takenRows.size
+            restoredNextAlarms[rxId] = pendingRows.firstOrNull()?.scheduledAt ?: scheduledAt
+            latestTakenByRx[rxId] = takenRows.maxOfOrNull { it.takenAt ?: it.scheduledAt }
+        }
+
+        flow.update { list ->
+            list.map { med ->
+                val rxId = med.effectivePrescriptionId
+                if (rxId in affectedRxIds) {
+                    val wasCompleted = med.isCompleted
+                    val rem = pendingCountByRx[rxId] ?: 0
+                    val minTotal = totalCountByRx[rxId] ?: rem
+                    val nextAlarm = restoredNextAlarms[rxId] ?: scheduledAt
+                    val priorDaily = med.scheduledOrNull?.dailyCount ?: med.customScheduleSpec?.dailyCount ?: 1
+                    val priorTotal = med.scheduledOrNull?.totalDoses ?: minTotal
+                    med.copy(
+                        schedule = DosageSchedule.Scheduled(
+                            dailyCount = priorDaily,
+                            remainingDoses = rem,
+                            totalDoses = maxOf(priorTotal, minTotal),
+                            nextAlarmAt = nextAlarm,
+                        ),
+                        lastTakenAt = latestTakenByRx[rxId],
+                        completedAt = null,
+                        folderId = if (wasCompleted && med.originalFolderId != null) {
+                            med.originalFolderId?.takeIf { it in validFolderIds }
+                        } else {
+                            med.folderId
+                        },
+                        originalFolderId = if (wasCompleted) null else med.originalFolderId,
+                    )
+                } else {
+                    med
+                }
+            }.sortedWith(alarmOrder)
+        }
+        timelineVersionFlow.update { it + 1 }
+        return UntakeDoseOutcome(
+            restoredNextAlarms = restoredNextAlarms,
+            revertedScheduleCount = takenAtSlot.size,
         )
     }
 

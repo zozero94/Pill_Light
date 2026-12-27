@@ -139,6 +139,11 @@ class RoomMedicationRepositoryTest {
                 .filter { it.scheduledEpochMinute == slotMinute && it.status == DoseScheduleStatus.PENDING.name }
                 .sortedBy { it.id }
 
+        override suspend fun getTakenSchedulesAt(slotMinute: Long): List<DoseScheduleEntity> =
+            schedules.value.values
+                .filter { it.scheduledEpochMinute == slotMinute && it.status == DoseScheduleStatus.TAKEN.name }
+                .sortedBy { it.id }
+
         override suspend fun getPendingSchedulesForPrescription(prescriptionId: String): List<DoseScheduleEntity> =
             schedules.value.values
                 .filter { it.prescriptionId == prescriptionId && it.status == DoseScheduleStatus.PENDING.name }

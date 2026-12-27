@@ -236,6 +236,7 @@ object YakTestTags {
     const val PERMISSION_SKIP_BTN = "permission_skip_btn"
 
     const val HOME_TAKE_NOW_BTN = "home_take_now_btn"
+    const val HOME_UNDO_DOSE_BTN_PREFIX = "home_undo_dose_btn_"
     const val HOME_REMAINING_TEXT = "home_remaining_text"
     const val HOME_SCAN_BTN = "home_scan_btn"
     const val HOME_ADD_SUPPLEMENT_BTN = "home_add_supplement_btn"

@@ -44,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
@@ -68,11 +69,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import zero.friends.pilllight.core.designsystem.LocalYakColors
 import zero.friends.pilllight.core.designsystem.PillThumbnail
 import zero.friends.pilllight.core.designsystem.YakBottomNavBar
 import zero.friends.pilllight.core.designsystem.YakCheckIcon
@@ -226,6 +229,7 @@ sealed interface HomeIntent : UiIntent {
     data object Load : HomeIntent
     data object TakeDoseNow : HomeIntent
     data class TakeDoseCard(val cardId: DoseCardId) : HomeIntent
+    data class UndoDoseCard(val cardId: DoseCardId) : HomeIntent
     data object LoadOlderPage : HomeIntent
     data object LoadNewerPage : HomeIntent
     data class SelectCalendarDay(val epochDay: EpochDay) : HomeIntent
@@ -256,6 +260,7 @@ sealed interface HomeEffect : UiEffect {
             }
     }
     data class ShowDoseTakenFeedback(val shiftedAlarm: Boolean) : HomeEffect
+    data object ShowDoseUndoneFeedback : HomeEffect
 }
 
 class HomeViewModel(
@@ -276,6 +281,7 @@ class HomeViewModel(
     private var calendarWeekGeneration: Long = 0L
     private var lastStreakCacheKey: Pair<Long, EpochDay>? = null
     private var lastStreakValue: Int = 0
+    private var pendingPreserveFocusMinute: EpochMinute? = null
     private val attemptedImageBackfillIds = HashSet<MedicationId>()
 
     init {
@@ -303,6 +309,12 @@ class HomeViewModel(
                 val targetCard = currentState.doseCards.firstOrNull { it.id == intent.cardId }
                 if (targetCard?.status == DoseCardStatus.ACTIVE && targetCard.remainingDoses > 0) {
                     handleTakeDoseNow(targetCardId = intent.cardId)
+                }
+            }
+            is HomeIntent.UndoDoseCard -> {
+                val targetCard = currentState.doseCards.firstOrNull { it.id == intent.cardId }
+                if (targetCard?.status == DoseCardStatus.PAST) {
+                    handleUndoDoseCard(pastCard = targetCard)
                 }
             }
 
@@ -337,8 +349,20 @@ class HomeViewModel(
         windowGeneration += 1L
         val generation = windowGeneration
 
-        val window = medicationRepository.loadInitialTimelineWindow(pageSize = TIMELINE_PAGE_SIZE)
+        val preserveMinute = pendingPreserveFocusMinute
+        pendingPreserveFocusMinute = null
+        var window = medicationRepository.loadInitialTimelineWindow(pageSize = TIMELINE_PAGE_SIZE)
         if (generation != windowGeneration) return
+        if (preserveMinute != null && window.slots.none { it.scheduledAt == preserveMinute }) {
+            val aroundWindow = medicationRepository.loadTimelineWindowAround(
+                pivotMinute = preserveMinute,
+                pageSize = TIMELINE_PAGE_SIZE,
+            )
+            if (generation != windowGeneration) return
+            if (aroundWindow.slots.any { it.scheduledAt == preserveMinute }) {
+                window = aroundWindow
+            }
+        }
         val firstPending = medicationRepository.getFirstPendingSlotMinute()
             ?: window.slots.firstOrNull { !it.isAllTaken }?.scheduledAt
         globalFirstPendingMinute = firstPending
@@ -351,7 +375,10 @@ class HomeViewModel(
             todayEpochDay = todayEpochDay,
             todayStart = todayStart,
         )
-        val defaultIdx = resolveDefaultCardIndex(cards)
+        val preservedIdx = preserveMinute
+            ?.let { target -> cards.indexOfFirst { it.scheduledAt == target } }
+            ?.takeIf { it >= 0 }
+        val defaultIdx = preservedIdx ?: resolveDefaultCardIndex(cards)
         val focusId = cards.getOrNull(defaultIdx)?.id
         val selectedDay = cards.getOrNull(defaultIdx)?.localEpochDay ?: todayEpochDay
         val (weekDays, weekDaysByPage) = loadWeeklyWindowSummaries(selectedDay, todayEpochDay, todayStart)
@@ -773,17 +800,21 @@ class HomeViewModel(
         viewModelScope.launch {
             try {
                 val nowMin = clockProvider.nowEpochMinutes()
-                val outcome = medicationRepository.takeTimelineSlot(
-                    scheduledAt = activeCard.scheduledAt,
-                    takenAt = nowMin,
-                )
-                if (outcome.takenScheduleCount == 0) return@launch
-
-                outcome.shiftedAlarms.forEach { (rxId, adjustedMinute) ->
-                    alarmScheduler.rescheduleNextAlarm(rxId, adjustedMinute)
+                val outcome = withContext(NonCancellable) {
+                    val result = medicationRepository.takeTimelineSlot(
+                        scheduledAt = activeCard.scheduledAt,
+                        takenAt = nowMin,
+                    )
+                    if (result.takenScheduleCount > 0) {
+                        result.shiftedAlarms.forEach { (rxId, adjustedMinute) ->
+                            alarmScheduler.rescheduleNextAlarm(rxId, adjustedMinute)
+                        }
+                        val upcomingSlots = medicationRepository.getUpcomingPendingAlarmMinutes(nowMin)
+                        alarmScheduler.syncUnifiedSlotAlarms(upcomingSlots)
+                    }
+                    result
                 }
-                val upcomingSlots = medicationRepository.getUpcomingPendingAlarmMinutes(nowMin)
-                alarmScheduler.syncUnifiedSlotAlarms(upcomingSlots)
+                if (outcome.takenScheduleCount == 0) return@launch
                 updateState {
                     copy(
                         lastShiftNotice = if (outcome.shiftedAlarm) {
@@ -795,6 +826,45 @@ class HomeViewModel(
                 }
                 sendEffect(HomeEffect.ShowDoseTakenFeedback(shiftedAlarm = outcome.shiftedAlarm))
             } catch (ce: CancellationException) {
+                throw ce
+            } finally {
+                updateState { copy(submissionState = DoseSubmissionState.Idle) }
+            }
+        }
+    }
+
+    private fun handleUndoDoseCard(pastCard: HomeDoseCard) {
+        if (currentState.submissionState !is DoseSubmissionState.Idle) return
+        pendingPreserveFocusMinute = pastCard.scheduledAt
+        updateState { copy(submissionState = DoseSubmissionState.Submitting(pastCard.id)) }
+        viewModelScope.launch {
+            try {
+                val nowMin = clockProvider.nowEpochMinutes()
+                val outcome = withContext(NonCancellable) {
+                    val result = medicationRepository.untakeTimelineSlot(
+                        scheduledAt = pastCard.scheduledAt,
+                    )
+                    if (result.didRevert) {
+                        result.restoredNextAlarms.forEach { (rxId, restoredMinute) ->
+                            alarmScheduler.rescheduleNextAlarm(rxId, restoredMinute)
+                        }
+                        val upcomingSlots = medicationRepository.getUpcomingPendingAlarmMinutes(nowMin)
+                        alarmScheduler.syncUnifiedSlotAlarms(upcomingSlots)
+                    }
+                    result
+                }
+                if (!outcome.didRevert) {
+                    if (pendingPreserveFocusMinute == pastCard.scheduledAt) {
+                        pendingPreserveFocusMinute = null
+                    }
+                    return@launch
+                }
+                updateState { copy(lastShiftNotice = null) }
+                sendEffect(HomeEffect.ShowDoseUndoneFeedback)
+            } catch (ce: CancellationException) {
+                if (pendingPreserveFocusMinute == pastCard.scheduledAt) {
+                    pendingPreserveFocusMinute = null
+                }
                 throw ce
             } finally {
                 updateState { copy(submissionState = DoseSubmissionState.Idle) }
@@ -1146,6 +1216,7 @@ fun HomeScreen(
                         isSubmittingDose = state.submissionState is DoseSubmissionState.Submitting,
                         shiftNotice = state.lastShiftNotice,
                         onTakeCard = { cardId -> onIntent(HomeIntent.TakeDoseCard(cardId)) },
+                        onUndoCard = { cardId -> onIntent(HomeIntent.UndoDoseCard(cardId)) },
                         onOpenBagDetail = { target -> onIntent(HomeIntent.OpenBagDetail(target)) },
                         onCardSettled = { cardId -> onIntent(HomeIntent.OnPagerCardVisible(cardId)) },
                         onLoadOlder = { onIntent(HomeIntent.LoadOlderPage) },
@@ -1195,6 +1266,7 @@ private fun DoseCardsPager(
     isSubmittingDose: Boolean,
     shiftNotice: String?,
     onTakeCard: (DoseCardId) -> Unit,
+    onUndoCard: (DoseCardId) -> Unit,
     onOpenBagDetail: (BagDetailTarget) -> Unit,
     onCardSettled: (DoseCardId) -> Unit,
     onLoadOlder: () -> Unit,
@@ -1279,6 +1351,7 @@ private fun DoseCardsPager(
                 isSubmittingDose = isSubmittingDose,
                 shiftNotice = if (card.status == DoseCardStatus.ACTIVE) shiftNotice else null,
                 onTakeClick = { onTakeCard(card.id) },
+                onUndoClick = { onUndoCard(card.id) },
                 onOpenBagDetail = onOpenBagDetail,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -1306,6 +1379,7 @@ private fun DoseSchedulePagerCard(
     isSubmittingDose: Boolean,
     shiftNotice: String?,
     onTakeClick: () -> Unit,
+    onUndoClick: () -> Unit,
     onOpenBagDetail: (BagDetailTarget) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1452,13 +1526,51 @@ private fun DoseSchedulePagerCard(
                     )
                 }
             }
+        } else if (isPast) {
+            val undoBorderColor = if (LocalYakColors.current.isDark) {
+                YakColors.OnSafeGreenTint.copy(alpha = 0.45f)
+            } else {
+                YakColors.SafeGreen.copy(alpha = 0.40f)
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(Unit) { detectTapGestures {} },
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .alpha(if (!isSubmittingDose) 1f else 0.45f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(YakColors.CardWhite)
+                        .border(1.dp, undoBorderColor, RoundedCornerShape(14.dp))
+                        .clickable(
+                            enabled = !isSubmittingDose,
+                            role = Role.Button,
+                            onClickLabel = "복용 완료 취소",
+                            onClick = onUndoClick,
+                        )
+                        .testTag("${YakTestTags.HOME_UNDO_DOSE_BTN_PREFIX}${card.id}")
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = card.ctaLabel,
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = YakColors.OnSafeGreenTint,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
         } else {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 52.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(if (isPast) YakColors.PastIconBoxBg else YakColors.SoftSurfaceChip)
+                    .background(YakColors.SoftSurfaceChip)
                     .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(14.dp))
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 contentAlignment = Alignment.Center,

@@ -605,6 +605,10 @@ fun PillLightApp(
                                     )
                                 }
 
+                                HomeEffect.ShowDoseUndoneFeedback -> {
+                                    AnalyticsRegistry.current().logEvent("home_dose_undone")
+                                }
+
                                 HomeEffect.NavigateToQuickAdd -> {
                                     AnalyticsRegistry.current().logEvent("home_quick_add_tapped")
                                     quickSearchSessionSeq += 1

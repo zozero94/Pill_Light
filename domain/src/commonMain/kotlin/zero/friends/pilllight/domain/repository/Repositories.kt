@@ -25,6 +25,7 @@ import zero.friends.pilllight.core.model.PrescriptionId
 import zero.friends.pilllight.core.model.RestoreBagSchedule
 import zero.friends.pilllight.core.model.ScannedPrescription
 import zero.friends.pilllight.core.model.TakeDoseOutcome
+import zero.friends.pilllight.core.model.UntakeDoseOutcome
 import zero.friends.pilllight.core.model.UtcOffsetMinutes
 
 interface DrugCatalogRepository {
@@ -125,6 +126,10 @@ interface MedicationRepository {
         scheduledAt: EpochMinute,
         takenAt: EpochMinute,
     ): TakeDoseOutcome
+
+    suspend fun untakeTimelineSlot(
+        scheduledAt: EpochMinute,
+    ): UntakeDoseOutcome = UntakeDoseOutcome()
 
     suspend fun updateMedication(medication: ActiveMedication)
     suspend fun addDrugToCardGroup(

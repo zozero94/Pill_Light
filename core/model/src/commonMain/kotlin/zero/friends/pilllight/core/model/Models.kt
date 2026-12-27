@@ -422,6 +422,14 @@ data class TakeDoseOutcome(
         get() = shiftedAlarms.isNotEmpty()
 }
 
+data class UntakeDoseOutcome(
+    val restoredNextAlarms: Map<PrescriptionId, EpochMinute> = emptyMap(),
+    val revertedScheduleCount: Int = 0,
+) {
+    val didRevert: Boolean
+        get() = revertedScheduleCount > 0
+}
+
 enum class BagScanStage {
     INITIAL,
     DEEP_REANALYSIS,

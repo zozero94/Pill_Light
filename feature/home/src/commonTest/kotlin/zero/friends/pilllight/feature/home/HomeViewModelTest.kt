@@ -938,4 +938,108 @@ class HomeViewModelTest {
         assertEquals(todayDay + 9L, vm.state.value.selectedEpochDay)
         assertEquals(null, vm.state.value.calendarNotice)
     }
+
+    @Test
+    fun undoDoseCardRevertsTakenSlotAndPreservesFocusOnThatCard() = runTest(dispatcher) {
+        val base = EpochMinute(20_700L * 1440L)
+        val slot1 = base + 8 * 60L
+        val slot2 = base + 12 * 60L
+        val slot3 = base + 18 * 60L
+        val med = ActiveMedication(
+            id = MedicationId("rx-undo-0"),
+            prescriptionId = PrescriptionId("rx-undo"),
+            drug = DrugSummary(ItemSeq("1"), "타이레놀정", IngredientCode("C1"), "아세트아미노펜"),
+            schedule = DosageSchedule.Scheduled(
+                dailyCount = 3,
+                remainingDoses = 3,
+                totalDoses = 3,
+                nextAlarmAt = slot1,
+            ),
+        )
+        val medRepo = FakeMedicationRepository()
+        medRepo.registerPrescriptionSchedule(listOf(med), listOf(slot1, slot2, slot3))
+        val scheduler = FakeAlarmScheduler()
+        val vm = HomeViewModel(
+            medicationRepository = medRepo,
+            alarmScheduler = scheduler,
+            clockProvider = FakeClockProvider(epochMinutes = slot1, hour = 8, minute = 0),
+            calendarDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+
+        val card1Id = DoseCardId("slot-$slot1")
+        val card2Id = DoseCardId("slot-$slot2")
+
+        // Take slot1 -> advances to slot2, remaining 2
+        vm.onIntent(HomeIntent.TakeDoseCard(card1Id))
+        advanceUntilIdle()
+        assertTrue(vm.effect.first() is HomeEffect.ShowDoseTakenFeedback)
+        assertEquals(DoseCardStatus.PAST, vm.state.value.doseCards[0].status)
+        assertEquals(DoseCardStatus.ACTIVE, vm.state.value.doseCards[1].status)
+        assertEquals(2, vm.state.value.primaryMedication?.scheduledOrNull?.remainingDoses)
+
+        // Undo slot1 -> stays focused on slot1, reverts slot1 back to ACTIVE, remaining 3, reschedules alarm
+        vm.onIntent(HomeIntent.UndoDoseCard(card1Id))
+        advanceUntilIdle()
+        assertEquals(HomeEffect.ShowDoseUndoneFeedback, vm.effect.first())
+        assertEquals(card1Id, vm.state.value.focusTargetCardId)
+        assertEquals(0, vm.state.value.defaultCardIndex)
+        assertEquals(DoseCardStatus.ACTIVE, vm.state.value.doseCards[0].status)
+        assertEquals(DoseCardStatus.UPCOMING, vm.state.value.doseCards[1].status)
+        assertEquals(3, vm.state.value.primaryMedication?.scheduledOrNull?.remainingDoses)
+        assertEquals(slot1, scheduler.rescheduledAlarms.last().second)
+
+        // Undo on non-PAST card is ignored
+        vm.onIntent(HomeIntent.UndoDoseCard(card2Id))
+        advanceUntilIdle()
+        assertEquals(3, vm.state.value.primaryMedication?.scheduledOrNull?.remainingDoses)
+    }
+
+    @Test
+    fun undoLastDoseReopensCompletedPrescriptionAndCanBeRetaken() = runTest(dispatcher) {
+        val base = EpochMinute(20_700L * 1440L)
+        val slot1 = base + 8 * 60L
+        val slot2 = base + 18 * 60L
+        val med = ActiveMedication(
+            id = MedicationId("rx-last-0"),
+            prescriptionId = PrescriptionId("rx-last"),
+            drug = DrugSummary(ItemSeq("2"), "오티렌정", IngredientCode("C2"), "애엽"),
+            schedule = DosageSchedule.Scheduled(
+                dailyCount = 2,
+                remainingDoses = 2,
+                totalDoses = 2,
+                nextAlarmAt = slot1,
+            ),
+        )
+        val medRepo = FakeMedicationRepository()
+        medRepo.registerPrescriptionSchedule(listOf(med), listOf(slot1, slot2))
+        val vm = HomeViewModel(
+            medicationRepository = medRepo,
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(epochMinutes = slot1, hour = 8, minute = 0),
+            calendarDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+
+        vm.onIntent(HomeIntent.TakeDoseCard(DoseCardId("slot-$slot1")))
+        advanceUntilIdle()
+        val secondCardId = vm.state.value.doseCards[1].id
+        vm.onIntent(HomeIntent.TakeDoseCard(secondCardId))
+        advanceUntilIdle()
+        assertTrue(vm.state.value.primaryMedication?.isCompleted == true)
+        assertEquals("모든 약 복용 완료 ✓", vm.state.value.doseCards.last().title)
+
+        // Undo last dose reopens the completed prescription
+        vm.onIntent(HomeIntent.UndoDoseCard(secondCardId))
+        advanceUntilIdle()
+        assertEquals(false, vm.state.value.primaryMedication?.isCompleted)
+        assertEquals(1, vm.state.value.primaryMedication?.scheduledOrNull?.remainingDoses)
+        assertEquals(DoseCardStatus.ACTIVE, vm.state.value.doseCards[1].status)
+        assertEquals(secondCardId, vm.state.value.focusTargetCardId)
+
+        // Retaking completes it again
+        vm.onIntent(HomeIntent.TakeDoseCard(secondCardId))
+        advanceUntilIdle()
+        assertTrue(vm.state.value.primaryMedication?.isCompleted == true)
+    }
 }

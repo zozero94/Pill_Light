@@ -40,6 +40,7 @@ import zero.friends.pilllight.core.model.ScannedDrugDosage
 import zero.friends.pilllight.core.model.ScannedPrescription
 import zero.friends.pilllight.core.model.ScheduleId
 import zero.friends.pilllight.core.model.TakeDoseOutcome
+import zero.friends.pilllight.core.model.UntakeDoseOutcome
 import zero.friends.pilllight.core.model.UtcOffsetMinutes
 import zero.friends.pilllight.data.remote.BagScanException
 import zero.friends.pilllight.data.remote.PillLightEdgeApi
@@ -848,6 +849,12 @@ class RoomMedicationRepository(
     ): TakeDoseOutcome = dao.takeTimelineSlotAtomic(
         scheduledEpochMinute = scheduledAt.value,
         takenAtEpochMinute = takenAt.value,
+    )
+
+    override suspend fun untakeTimelineSlot(
+        scheduledAt: EpochMinute,
+    ): UntakeDoseOutcome = dao.untakeTimelineSlotAtomic(
+        scheduledEpochMinute = scheduledAt.value,
     )
 
     override suspend fun updateMedication(medication: ActiveMedication) {

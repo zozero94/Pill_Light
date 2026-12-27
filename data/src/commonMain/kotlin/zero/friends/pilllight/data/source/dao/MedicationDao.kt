@@ -14,6 +14,7 @@ import zero.friends.pilllight.core.model.DrugSummary
 import zero.friends.pilllight.core.model.EpochMinute
 import zero.friends.pilllight.core.model.PrescriptionId
 import zero.friends.pilllight.core.model.TakeDoseOutcome
+import zero.friends.pilllight.core.model.UntakeDoseOutcome
 import zero.friends.pilllight.data.source.entity.ActiveMedicationEntity
 import zero.friends.pilllight.data.source.entity.AppMetaEntity
 import zero.friends.pilllight.data.source.entity.BagFolderEntity
@@ -96,6 +97,12 @@ interface MedicationDao {
             "ORDER BY id ASC",
     )
     suspend fun getPendingSchedulesAt(slotMinute: Long): List<DoseScheduleEntity>
+
+    @Query(
+        "SELECT * FROM dose_schedule WHERE scheduledEpochMinute = :slotMinute AND status = 'TAKEN' " +
+            "ORDER BY id ASC",
+    )
+    suspend fun getTakenSchedulesAt(slotMinute: Long): List<DoseScheduleEntity>
 
     @Query(
         "SELECT * FROM dose_schedule WHERE prescriptionId = :prescriptionId AND status = 'PENDING' " +
@@ -273,6 +280,82 @@ interface MedicationDao {
         return TakeDoseOutcome(
             shiftedAlarms = shiftedAlarms,
             takenScheduleCount = pendingAtSlot.size,
+        )
+    }
+
+    @Transaction
+    suspend fun untakeTimelineSlotAtomic(
+        scheduledEpochMinute: Long,
+    ): UntakeDoseOutcome {
+        val takenAtSlot = getTakenSchedulesAt(scheduledEpochMinute)
+        if (takenAtSlot.isEmpty()) {
+            return UntakeDoseOutcome()
+        }
+
+        val revertedUpdates = takenAtSlot.map { row ->
+            row.copy(
+                status = DoseScheduleStatus.PENDING.name,
+                takenAtEpochMinute = null,
+            )
+        }
+        updateSchedules(revertedUpdates)
+
+        val affectedRxIds = takenAtSlot.map { it.prescriptionId }.distinct()
+        val medsByRx = affectedRxIds
+            .chunked(400)
+            .flatMap { chunk -> getMedicationsForPrescriptions(chunk) }
+            .groupBy { it.prescriptionId.ifBlank { it.id } }
+
+        val pendingByRx = affectedRxIds
+            .chunked(400)
+            .flatMap { chunk -> getPendingSchedulesForPrescriptions(chunk) }
+            .groupBy { it.prescriptionId }
+
+        val takenByRx = affectedRxIds
+            .chunked(400)
+            .flatMap { chunk -> getTakenSchedulesForPrescriptions(chunk) }
+            .groupBy { it.prescriptionId }
+
+        val validFolderIds = getFolders().map { it.id }.toSet()
+        val restoredNextAlarms = LinkedHashMap<PrescriptionId, EpochMinute>()
+        val updatedMedications = mutableListOf<ActiveMedicationEntity>()
+
+        for (rxId in affectedRxIds) {
+            val remainingPending = pendingByRx[rxId].orEmpty()
+            val exactRemainingCount = remainingPending.size
+            val earliestPendingMinute = remainingPending.firstOrNull()?.scheduledEpochMinute ?: scheduledEpochMinute
+            val remainingTaken = takenByRx[rxId].orEmpty()
+            val latestTakenMinute = remainingTaken.maxOfOrNull { it.takenAtEpochMinute ?: it.scheduledEpochMinute }
+            val minTotalDoses = remainingTaken.size + exactRemainingCount
+            restoredNextAlarms[PrescriptionId(rxId)] = EpochMinute(earliestPendingMinute)
+
+            for (med in medsByRx[rxId].orEmpty()) {
+                val wasCompleted = med.completedAtEpochMinute != null ||
+                    (med.alarmEnabled && med.totalDoses > 0 && med.remainingDoses <= 0)
+                updatedMedications += med.copy(
+                    alarmEnabled = true,
+                    remainingDoses = exactRemainingCount,
+                    totalDoses = maxOf(med.totalDoses, minTotalDoses),
+                    nextAlarmEpochMinute = earliestPendingMinute,
+                    lastTakenAtEpochMinute = latestTakenMinute,
+                    completedAtEpochMinute = null,
+                    folderId = if (wasCompleted && med.originalFolderId != null) {
+                        med.originalFolderId.takeIf { it in validFolderIds }
+                    } else {
+                        med.folderId
+                    },
+                    originalFolderId = if (wasCompleted) null else med.originalFolderId,
+                )
+            }
+        }
+
+        if (updatedMedications.isNotEmpty()) {
+            updateMedications(updatedMedications)
+        }
+
+        return UntakeDoseOutcome(
+            restoredNextAlarms = restoredNextAlarms,
+            revertedScheduleCount = takenAtSlot.size,
         )
     }
 

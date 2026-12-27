@@ -444,4 +444,42 @@ class RealSqliteMedicationDaoTest {
         assertEquals(0, repo.getStreakDays())
         assertEquals(AppThemeMode.DARK, repo.getThemeMode())
     }
+
+    @Test
+    fun untakeTimelineSlotRevertsTakenSchedulesAndReopensCompletedPrescription() = runTest {
+        val slot1 = kstDayStart + 8.hours
+        val slot2 = kstDayStart + 18.hours
+        val med = ActiveMedication(
+            id = MedicationId("undo-0"),
+            prescriptionId = PrescriptionId("rx-undo-sql"),
+            drug = DrugSummary(ItemSeq("400"), "오티렌정"),
+            schedule = DosageSchedule.Scheduled(2, 2, 2, slot1),
+        )
+        repo.registerPrescriptionSchedule(listOf(med), listOf(slot1, slot2))
+
+        repo.takeTimelineSlot(slot1, slot1)
+        repo.takeTimelineSlot(slot2, slot2)
+        val completed = repo.getActiveMedications().single()
+        assertTrue(completed.isCompleted)
+        assertEquals(0, completed.scheduledOrNull?.remainingDoses)
+
+        val undoOutcome = repo.untakeTimelineSlot(slot2)
+        assertTrue(undoOutcome.didRevert)
+        assertEquals(1, undoOutcome.revertedScheduleCount)
+        assertEquals(slot2, undoOutcome.restoredNextAlarms[PrescriptionId("rx-undo-sql")])
+
+        val reopened = repo.getActiveMedications().single()
+        assertEquals(false, reopened.isCompleted)
+        assertEquals(1, reopened.scheduledOrNull?.remainingDoses)
+        assertEquals(slot2, reopened.scheduledOrNull?.nextAlarmAt)
+        assertEquals(slot1, reopened.lastTakenAt)
+        assertEquals(slot2, repo.getFirstPendingSlotMinute())
+
+        // Undo slot1 too -> lastTakenAt becomes null and next alarm moves to slot1
+        repo.untakeTimelineSlot(slot1)
+        val fullyReverted = repo.getActiveMedications().single()
+        assertEquals(2, fullyReverted.scheduledOrNull?.remainingDoses)
+        assertEquals(slot1, fullyReverted.scheduledOrNull?.nextAlarmAt)
+        assertNull(fullyReverted.lastTakenAt)
+    }
 }
