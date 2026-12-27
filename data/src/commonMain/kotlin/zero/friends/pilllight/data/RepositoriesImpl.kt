@@ -618,7 +618,31 @@ class RoomMedicationRepository(
                 hasMoreNewer = false,
             )
         }
+        return loadWindowAroundPivot(pivot, safePageSize)
+    }
 
+    override suspend fun getSchedulesInRange(
+        startInclusive: EpochMinute,
+        endExclusive: EpochMinute,
+    ): List<DoseScheduleRecord> {
+        if (endExclusive.value <= startInclusive.value) return emptyList()
+        return dao.getSchedulesInRange(startInclusive.value, endExclusive.value).map { it.toDomain() }
+    }
+
+    override suspend fun loadTimelineSlotsInRange(
+        startInclusive: EpochMinute,
+        endExclusive: EpochMinute,
+    ): List<DoseTimelineSlot> {
+        if (endExclusive.value <= startInclusive.value) return emptyList()
+        return hydrateSlots(dao.queryDistinctSlotMinutesInRange(startInclusive.value, endExclusive.value))
+    }
+
+    override suspend fun loadTimelineWindowAround(
+        pivotMinute: EpochMinute,
+        pageSize: Int,
+    ): DoseTimelineWindow = loadWindowAroundPivot(pivotMinute.value, pageSize.coerceIn(1, MAX_TIMELINE_PAGE_SIZE))
+
+    private suspend fun loadWindowAroundPivot(pivot: Long, safePageSize: Int): DoseTimelineWindow {
         val halfOlder = safePageSize / 2
         val halfNewer = safePageSize - halfOlder
         var olderProbe = dao.queryDistinctSlotMinutesBefore(pivot, halfOlder + 1)

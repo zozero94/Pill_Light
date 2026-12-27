@@ -11,6 +11,8 @@ import zero.friends.pilllight.core.model.CardGroupId
 import zero.friends.pilllight.core.model.CustomScheduleSpec
 import zero.friends.pilllight.core.model.DosageSchedule
 import zero.friends.pilllight.core.model.DoseAlarmPlan
+import zero.friends.pilllight.core.model.DoseScheduleRecord
+import zero.friends.pilllight.core.model.DoseTimelineSlot
 import zero.friends.pilllight.core.model.DoseTimelineWindow
 import zero.friends.pilllight.core.model.DrugSummary
 import zero.friends.pilllight.core.model.EpochMinute
@@ -99,6 +101,18 @@ interface MedicationRepository {
     suspend fun loadInitialTimelineWindow(pageSize: Int = 20): DoseTimelineWindow
     suspend fun loadOlderTimelinePage(before: EpochMinute, limit: Int = 20): DoseTimelineWindow
     suspend fun loadNewerTimelinePage(after: EpochMinute, limit: Int = 20): DoseTimelineWindow
+    suspend fun getSchedulesInRange(
+        startInclusive: EpochMinute,
+        endExclusive: EpochMinute,
+    ): List<DoseScheduleRecord> = emptyList()
+    suspend fun loadTimelineSlotsInRange(
+        startInclusive: EpochMinute,
+        endExclusive: EpochMinute,
+    ): List<DoseTimelineSlot> = emptyList()
+    suspend fun loadTimelineWindowAround(
+        pivotMinute: EpochMinute,
+        pageSize: Int = 20,
+    ): DoseTimelineWindow = loadInitialTimelineWindow(pageSize)
     suspend fun takeTimelineSlot(
         scheduledAt: EpochMinute,
         takenAt: EpochMinute,

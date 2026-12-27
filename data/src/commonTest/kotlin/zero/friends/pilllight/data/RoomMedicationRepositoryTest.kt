@@ -118,6 +118,18 @@ class RoomMedicationRepositoryTest {
                 .sortedWith(compareBy({ it.scheduledEpochMinute }, { it.doseNumber }, { it.id }))
         }
 
+        override suspend fun getSchedulesInRange(startInclusive: Long, endExclusive: Long): List<DoseScheduleEntity> =
+            schedules.value.values
+                .filter { it.scheduledEpochMinute >= startInclusive && it.scheduledEpochMinute < endExclusive }
+                .sortedWith(compareBy({ it.scheduledEpochMinute }, { it.doseNumber }, { it.id }))
+
+        override suspend fun queryDistinctSlotMinutesInRange(startInclusive: Long, endExclusive: Long): List<Long> =
+            schedules.value.values
+                .filter { it.scheduledEpochMinute >= startInclusive && it.scheduledEpochMinute < endExclusive }
+                .map { it.scheduledEpochMinute }
+                .distinct()
+                .sorted()
+
         override suspend fun getPendingSchedulesAt(slotMinute: Long): List<DoseScheduleEntity> =
             schedules.value.values
                 .filter { it.scheduledEpochMinute == slotMinute && it.status == DoseScheduleStatus.PENDING.name }
@@ -925,5 +937,38 @@ class RoomMedicationRepositoryTest {
         )
         val mergedAdded = repo.getActiveMedications().first { it.drug.itemSeq == ItemSeq("22") }
         assertEquals(PrescriptionId("rx-a"), mergedAdded.prescriptionId)
+    }
+
+    @Test
+    fun rangeQueriesAndWindowAroundPivotReturnExpectedSlots() = runTest {
+        val dao = FakeMedicationDao()
+        val repo = RoomMedicationRepository(dao)
+        val day1 = EpochMinute(100 * 1440L + 8 * 60L)
+        val day2 = EpochMinute(101 * 1440L + 8 * 60L)
+        val day3 = EpochMinute(102 * 1440L + 8 * 60L)
+
+        repo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("rx-cal"),
+                    prescriptionId = PrescriptionId("rx-cal"),
+                    drug = DrugSummary(ItemSeq("1"), "캘린더약"),
+                    schedule = DosageSchedule.Scheduled(1, 3, 3, day1),
+                ),
+            ),
+            alarmEpochMinutes = listOf(day1, day2, day3),
+        )
+
+        val day2Start = EpochMinute(101 * 1440L)
+        val day2End = EpochMinute(102 * 1440L)
+        val rangeRecords = repo.getSchedulesInRange(day2Start, day2End)
+        assertEquals(listOf(day2), rangeRecords.map { it.scheduledAt })
+
+        val rangeSlots = repo.loadTimelineSlotsInRange(day2Start, day2End)
+        assertEquals(listOf(day2), rangeSlots.map { it.scheduledAt })
+
+        val around = repo.loadTimelineWindowAround(pivotMinute = day2, pageSize = 2)
+        assertEquals(listOf(day1, day2), around.slots.map { it.scheduledAt })
+        assertTrue(around.hasMoreNewer)
     }
 }

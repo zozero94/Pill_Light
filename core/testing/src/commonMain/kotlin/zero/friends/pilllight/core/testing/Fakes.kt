@@ -563,7 +563,49 @@ class FakeMedicationRepository(
                 hasMoreNewer = false,
             )
         }
+        return buildWindowAround(distinctMinutes, pivot, safePageSize)
+    }
 
+    override suspend fun getSchedulesInRange(
+        startInclusive: EpochMinute,
+        endExclusive: EpochMinute,
+    ): List<DoseScheduleRecord> {
+        if (endExclusive <= startInclusive) return emptyList()
+        return schedulesFlow.value
+            .filter { it.scheduledAt >= startInclusive && it.scheduledAt < endExclusive }
+            .sortedWith(compareBy({ it.scheduledAt }, { it.doseNumber }, { it.id.value }))
+    }
+
+    override suspend fun loadTimelineSlotsInRange(
+        startInclusive: EpochMinute,
+        endExclusive: EpochMinute,
+    ): List<DoseTimelineSlot> {
+        if (endExclusive <= startInclusive) return emptyList()
+        val minutes = schedulesFlow.value
+            .filter { it.scheduledAt >= startInclusive && it.scheduledAt < endExclusive }
+            .map { it.scheduledAt }
+            .distinct()
+            .sorted()
+        return buildSlots(minutes)
+    }
+
+    override suspend fun loadTimelineWindowAround(
+        pivotMinute: EpochMinute,
+        pageSize: Int,
+    ): DoseTimelineWindow {
+        val safePageSize = pageSize.coerceIn(1, 100)
+        val distinctMinutes = schedulesFlow.value.map { it.scheduledAt }.distinct().sorted()
+        if (distinctMinutes.isEmpty()) {
+            return DoseTimelineWindow(emptyList(), hasMoreOlder = false, hasMoreNewer = false)
+        }
+        return buildWindowAround(distinctMinutes, pivotMinute, safePageSize)
+    }
+
+    private fun buildWindowAround(
+        distinctMinutes: List<EpochMinute>,
+        pivot: EpochMinute,
+        safePageSize: Int,
+    ): DoseTimelineWindow {
         val olderAll = distinctMinutes.filter { it < pivot }
         val newerAll = distinctMinutes.filter { it >= pivot }
         val halfOlder = safePageSize / 2

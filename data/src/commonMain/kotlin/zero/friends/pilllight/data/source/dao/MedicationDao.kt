@@ -77,6 +77,20 @@ interface MedicationDao {
     suspend fun getSchedulesForSlotMinutes(slotMinutes: List<Long>): List<DoseScheduleEntity>
 
     @Query(
+        "SELECT * FROM dose_schedule " +
+            "WHERE scheduledEpochMinute >= :startInclusive AND scheduledEpochMinute < :endExclusive " +
+            "ORDER BY scheduledEpochMinute ASC, doseNumber ASC, id ASC",
+    )
+    suspend fun getSchedulesInRange(startInclusive: Long, endExclusive: Long): List<DoseScheduleEntity>
+
+    @Query(
+        "SELECT DISTINCT scheduledEpochMinute FROM dose_schedule " +
+            "WHERE scheduledEpochMinute >= :startInclusive AND scheduledEpochMinute < :endExclusive " +
+            "ORDER BY scheduledEpochMinute ASC",
+    )
+    suspend fun queryDistinctSlotMinutesInRange(startInclusive: Long, endExclusive: Long): List<Long>
+
+    @Query(
         "SELECT * FROM dose_schedule WHERE scheduledEpochMinute = :slotMinute AND status = 'PENDING' " +
             "ORDER BY id ASC",
     )
