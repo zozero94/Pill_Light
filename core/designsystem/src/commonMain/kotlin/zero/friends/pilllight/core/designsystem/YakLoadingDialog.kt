@@ -1,6 +1,7 @@
 package zero.friends.pilllight.core.designsystem
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -10,14 +11,22 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.CircularProgressIndicator
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,7 +48,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import io.github.alexzhirkevich.compottie.Compottie
+import io.github.alexzhirkevich.compottie.LottieComposition
 import io.github.alexzhirkevich.compottie.LottieCompositionSpec
 import io.github.alexzhirkevich.compottie.animateLottieCompositionAsState
 import io.github.alexzhirkevich.compottie.rememberLottieComposition
@@ -47,6 +59,11 @@ import io.github.alexzhirkevich.compottie.rememberLottiePainter
 import org.jetbrains.compose.resources.ExperimentalResourceApi
 import zero.friends.pilllight.core.designsystem.resources.Res
 
+private const val PILL_BOUNCE_LOTTIE_PATH = "files/pill_bounce_loading.json"
+private val LoadingDialogCardShape = RoundedCornerShape(24.dp)
+private val LoadingLottieStageShape = RoundedCornerShape(16.dp)
+
+@Immutable
 sealed interface YakLoadingDialogState {
     data object Hidden : YakLoadingDialogState
 
@@ -57,19 +74,23 @@ sealed interface YakLoadingDialogState {
 }
 
 @OptIn(ExperimentalResourceApi::class)
+private object PillBounceLottieSpec : LottieCompositionSpec {
+    override val key: String = PILL_BOUNCE_LOTTIE_PATH
+
+    override suspend fun load(): LottieComposition =
+        LottieComposition.parse(Res.readBytes(PILL_BOUNCE_LOTTIE_PATH).decodeToString())
+}
+
 @Composable
 fun YakPillBounceLottie(
     modifier: Modifier = Modifier,
+    isPlaying: Boolean = true,
     contentDescription: String? = null,
 ) {
-    val compositionResult = rememberLottieComposition("files/pill_bounce_loading.json") {
-        LottieCompositionSpec.JsonString(
-            Res.readBytes("files/pill_bounce_loading.json").decodeToString(),
-        )
-    }
+    val compositionResult = rememberLottieComposition(PillBounceLottieSpec)
     val progressState = animateLottieCompositionAsState(
         composition = compositionResult.value,
-        isPlaying = true,
+        isPlaying = isPlaying,
         iterations = Compottie.IterateForever,
     )
 
@@ -78,6 +99,7 @@ fun YakPillBounceLottie(
             painter = rememberLottiePainter(
                 composition = compositionResult.value,
                 progress = { progressState.value },
+                enableExpressions = false,
             ),
             contentDescription = contentDescription,
             modifier = modifier,
@@ -90,7 +112,15 @@ fun YakPillBounceLottie(
             CircularProgressIndicator(
                 color = YakColors.SafeGreen,
                 strokeWidth = 3.dp,
-                modifier = Modifier.size(28.dp),
+                modifier = Modifier
+                    .size(28.dp)
+                    .then(
+                        if (contentDescription == null) {
+                            Modifier.clearAndSetSemantics {}
+                        } else {
+                            Modifier
+                        },
+                    ),
             )
         }
     }
@@ -100,29 +130,55 @@ fun YakPillBounceLottie(
 fun YakLoadingDialog(
     state: YakLoadingDialogState,
     modifier: Modifier = Modifier,
+    scrimColor: Color = YakColors.ModalScrim,
+    indicator: @Composable (isPlaying: Boolean) -> Unit = { playing ->
+        YakPillBounceLottie(
+            isPlaying = playing,
+            modifier = Modifier.size(width = 144.dp, height = 72.dp),
+        )
+    },
     testTag: String = YakTestTags.LOADING_DIALOG,
 ) {
-    var lastVisible by remember { mutableStateOf<YakLoadingDialogState.Visible?>(null) }
+    val isVisible = state is YakLoadingDialogState.Visible
+    var lastVisible by remember { mutableStateOf(state as? YakLoadingDialogState.Visible) }
+    val transitionState = remember { MutableTransitionState(isVisible) }
+    transitionState.targetState = isVisible
+
     SideEffect {
         if (state is YakLoadingDialogState.Visible) {
             lastVisible = state
         }
     }
 
-    val isVisible = state is YakLoadingDialogState.Visible
-    val active = (state as? YakLoadingDialogState.Visible) ?: lastVisible
+    LaunchedEffect(transitionState.isIdle, transitionState.currentState, isVisible) {
+        if (!isVisible && transitionState.isIdle && !transitionState.currentState) {
+            lastVisible = null
+        }
+    }
 
-    AnimatedVisibility(
-        visible = isVisible,
-        enter = fadeIn(animationSpec = tween(durationMillis = 140)),
-        exit = fadeOut(animationSpec = tween(durationMillis = 120)),
-        modifier = modifier.fillMaxSize(),
+    val active = (state as? YakLoadingDialogState.Visible) ?: lastVisible
+    if (active == null || (!isVisible && transitionState.isIdle && !transitionState.currentState)) {
+        return
+    }
+
+    Dialog(
+        onDismissRequest = {},
+        properties = DialogProperties(
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false,
+            usePlatformDefaultWidth = false,
+        ),
     ) {
-        if (active != null) {
+        AnimatedVisibility(
+            visibleState = transitionState,
+            enter = fadeIn(animationSpec = tween(durationMillis = 140)),
+            exit = fadeOut(animationSpec = tween(durationMillis = 120)),
+            modifier = modifier.fillMaxSize(),
+        ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.42f))
+                    .background(scrimColor)
                     .pointerInput(Unit) {
                         awaitPointerEventScope {
                             while (true) {
@@ -130,6 +186,9 @@ fun YakLoadingDialog(
                             }
                         }
                     }
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .imePadding()
+                    .padding(horizontal = 24.dp, vertical = 16.dp)
                     .then(
                         if (!isVisible) {
                             Modifier.clearAndSetSemantics { hideFromAccessibility() }
@@ -143,17 +202,24 @@ fun YakLoadingDialog(
                 Column(
                     modifier = Modifier
                         .widthIn(min = 224.dp, max = 280.dp)
-                        .clip(RoundedCornerShape(24.dp))
+                        .clip(LoadingDialogCardShape)
                         .background(YakColors.CardWhite)
-                        .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(24.dp))
+                        .border(1.dp, YakColors.BorderSubtle, LoadingDialogCardShape)
+                        .verticalScroll(rememberScrollState())
                         .padding(horizontal = 24.dp, vertical = 22.dp)
                         .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    YakPillBounceLottie(
-                        modifier = Modifier.size(width = 144.dp, height = 72.dp),
-                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(LoadingLottieStageShape)
+                            .background(YakColors.CanvasBg)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        indicator(isVisible)
+                    }
                     Text(
                         text = active.title,
                         fontSize = 15.5.sp,

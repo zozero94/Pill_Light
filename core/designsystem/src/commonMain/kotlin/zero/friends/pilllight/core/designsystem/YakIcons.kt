@@ -173,6 +173,8 @@ fun YakCloseIcon(
     )
 }
 
+private const val DISABLED_ICON_ALPHA = 0.38f
+
 @Composable
 fun YakCloseIconButton(
     onClick: () -> Unit,
@@ -194,7 +196,7 @@ fun YakCloseIconButton(
         contentAlignment = Alignment.Center,
     ) {
         YakCloseIcon(
-            tint = if (enabled) tint else tint.copy(alpha = 0.35f),
+            tint = if (enabled) tint else tint.copy(alpha = DISABLED_ICON_ALPHA),
             modifier = Modifier.size(iconSize),
         )
     }
@@ -207,6 +209,8 @@ fun YakInputClearButton(
     enabled: Boolean = true,
     contentDescription: String = "입력 내용 지우기",
 ) {
+    val badgeColor = YakColors.InputClearBg
+    val iconColor = YakColors.InputClearIcon
     Box(
         modifier = modifier
             .size(48.dp)
@@ -219,11 +223,11 @@ fun YakInputClearButton(
             modifier = Modifier
                 .size(22.dp)
                 .clip(CircleShape)
-                .background(YakColors.SoftSurfaceChip),
+                .background(if (enabled) badgeColor else badgeColor.copy(alpha = DISABLED_ICON_ALPHA)),
             contentAlignment = Alignment.Center,
         ) {
             YakCloseIcon(
-                tint = if (enabled) YakColors.TextSecondary else YakColors.TextMuted.copy(alpha = 0.4f),
+                tint = if (enabled) iconColor else iconColor.copy(alpha = DISABLED_ICON_ALPHA),
                 modifier = Modifier.size(11.dp),
             )
         }

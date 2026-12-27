@@ -51,6 +51,8 @@ data class YakColorPalette(
     val calendarSaturdayBlue: Color,
     val borderSubtle: Color,
     val dividerSubtle: Color,
+    val inputClearBg: Color,
+    val inputClearIcon: Color,
 )
 
 val LightYakColors = YakColorPalette(
@@ -91,6 +93,8 @@ val LightYakColors = YakColorPalette(
     calendarSaturdayBlue = Color(0xFF2563EB),
     borderSubtle = Color(0xFFE2E8E4),
     dividerSubtle = Color(0xFFEEF2EF),
+    inputClearBg = Color(0xFFD8DFE8),
+    inputClearIcon = Color(0xFF334155),
 )
 
 /**
@@ -134,6 +138,8 @@ val DarkYakColors = YakColorPalette(
     calendarSaturdayBlue = Color(0xFF60A5FA), // WCAG AA 7.53:1 on CardWhite (#18202B)
     borderSubtle = Color(0xFF283342),
     dividerSubtle = Color(0xFF222C3A),
+    inputClearBg = Color(0xFF3B485B),
+    inputClearIcon = Color(0xFFE2E8F0),
 )
 
 val LocalYakColors = staticCompositionLocalOf { LightYakColors }
@@ -191,6 +197,8 @@ object YakColors {
     val PastCardSurface: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.pastCardSurface
     val PastIconBoxBg: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.pastIconBoxBg
     val SoftSurfaceChip: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.softSurfaceChip
+    val InputClearBg: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.inputClearBg
+    val InputClearIcon: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.inputClearIcon
     val SafeGreen: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.safeGreen
     val SafeGreenBright: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.safeGreenBright
     val SafeGreenTint: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.safeGreenTint
@@ -294,7 +302,7 @@ object YakTestTags {
 
     const val SEARCH_INPUT = "search_input"
     const val SEARCH_CLEAR_BTN = "search_clear_btn"
-    const val SEARCH_ADDING_OVERLAY = "search_adding_overlay"
+    const val SEARCH_LOADING_DIALOG = "search_loading_dialog"
     const val LOADING_DIALOG = "yak_loading_dialog"
     const val SEARCH_DUPLICATE_NOTICE = "search_duplicate_notice"
     const val SEARCH_RESULT_ADD_PREFIX = "search_result_add_"
