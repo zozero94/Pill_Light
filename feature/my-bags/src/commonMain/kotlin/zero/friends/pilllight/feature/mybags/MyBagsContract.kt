@@ -43,6 +43,7 @@ data class MyBagCardUi(
     val lastTakenLabel: String?,
     val allDrugs: List<DrugSummary>,
     val sortOrder: Int = 0,
+    val doseProgressText: String? = null,
 ) {
     val bagDetailTarget: BagDetailTarget
         get() = if (isCompleted) {
@@ -50,6 +51,20 @@ data class MyBagCardUi(
         } else {
             BagDetailTarget.ActiveGroup(cardGroupId)
         }
+}
+
+internal const val MY_BAGS_COLLAPSED_DRUG_LIMIT = 3
+
+internal fun hiddenItemCountForMyBagCard(totalCount: Int): Int =
+    (totalCount - MY_BAGS_COLLAPSED_DRUG_LIMIT).coerceAtLeast(0)
+
+internal fun <T> visibleItemsForMyBagCard(
+    items: List<T>,
+    expanded: Boolean,
+): List<T> = if (expanded || items.size <= MY_BAGS_COLLAPSED_DRUG_LIMIT) {
+    items
+} else {
+    items.subList(0, MY_BAGS_COLLAPSED_DRUG_LIMIT)
 }
 
 sealed interface MyBagsSheetState {

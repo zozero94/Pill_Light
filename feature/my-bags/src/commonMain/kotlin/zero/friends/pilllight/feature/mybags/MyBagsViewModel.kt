@@ -597,12 +597,17 @@ class MyBagsViewModel(
         } else {
             "${primaryDrug.name} 외 ${group.size - 1}종"
         }
-        val singleSummaryText = if (!anyAlarmEnabled || sampleScheduled == null) {
-            singleDrugLabel
+        val doseProgressText = if (!anyAlarmEnabled || sampleScheduled == null) {
+            null
         } else if (isCompleted) {
-            "$singleDrugLabel · 총 ${sampleScheduled.totalDoses}${unit} 복용 완료"
+            "총 ${sampleScheduled.totalDoses}${unit} 복용 완료"
         } else {
-            "$singleDrugLabel · ${sampleScheduled.remainingDoses}/${sampleScheduled.totalDoses}${unit} 남음"
+            "${sampleScheduled.remainingDoses}/${sampleScheduled.totalDoses}${unit} 남음"
+        }
+        val singleSummaryText = if (doseProgressText == null) {
+            singleDrugLabel
+        } else {
+            "$singleDrugLabel · $doseProgressText"
         }
 
         val lastTakenEpoch = group.mapNotNull { it.lastTakenAt ?: it.completedAt }.maxOrNull()
@@ -637,6 +642,7 @@ class MyBagsViewModel(
             lastTakenLabel = lastTakenLabel,
             allDrugs = group.map { it.drug },
             sortOrder = group.minOf { it.sortOrder },
+            doseProgressText = doseProgressText,
         )
     }
 

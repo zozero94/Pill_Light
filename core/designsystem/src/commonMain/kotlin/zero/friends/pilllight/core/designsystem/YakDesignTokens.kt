@@ -295,6 +295,7 @@ object YakTestTags {
     const val MY_BAGS_EMPTY_SCAN_BTN = "my_bags_empty_scan_btn"
     const val MY_BAGS_EMPTY_QUICK_ADD_BTN = "my_bags_empty_quick_add_btn"
     const val MY_BAGS_CARD_PREFIX = "my_bags_card_"
+    const val MY_BAGS_EXPAND_DRUGS_BTN_PREFIX = "my_bags_expand_drugs_btn_"
     const val MY_BAGS_PRN_TAKE_PREFIX = "my_bags_prn_take_"
     const val BAG_DETAIL_BACK_BTN = "bag_detail_back_btn"
     const val BAG_DETAIL_RENAME_BTN = "bag_detail_rename_btn"

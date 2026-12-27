@@ -2,6 +2,7 @@ package zero.friends.pilllight.feature.mybags
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -64,6 +65,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -444,6 +446,7 @@ fun MyBagsScreen(
                             MyBagCardItem(
                                 card = card,
                                 showDragHandle = !state.isCompletedTab,
+                                isDragged = isDragged,
                                 isMergeHover = isMergeHover,
                                 isMergeBlocked = isMergeBlocked,
                                 borderColor = animatedBorderColor,
@@ -884,6 +887,7 @@ private fun MyBagsEmptyCard(
 private fun MyBagCardItem(
     card: MyBagCardUi,
     showDragHandle: Boolean,
+    isDragged: Boolean,
     isMergeHover: Boolean,
     isMergeBlocked: Boolean,
     borderColor: Color,
@@ -892,6 +896,15 @@ private fun MyBagCardItem(
     onPrnTakeClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var isDrugsExpanded by rememberSaveable(card.bagDetailTarget.storageKey) { mutableStateOf(false) }
+
+    LaunchedEffect(isDragged) {
+        if (isDragged && isDrugsExpanded) {
+            isDrugsExpanded = false
+        }
+    }
+    val effectiveExpanded = isDrugsExpanded && !isDragged
+
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(20.dp))
@@ -1047,95 +1060,89 @@ private fun MyBagCardItem(
                 }
             }
 
-            // Card Body: Bundled rows vs PRN row with [1회 먹음] vs Single row
-            when {
-                card.isMerged -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        card.subGroups.forEach { sub ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(YakColors.CardInnerRowBg)
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    PillThumbnail(
-                                        imageUrl = sub.thumbnailUrl,
-                                        contentDescription = sub.label,
-                                        drugName = sub.label,
-                                        containerColor = YakColors.CardWhite,
-                                        modifier = Modifier
-                                            .size(36.dp)
-                                            .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(8.dp)),
-                                        cornerRadius = 8.dp,
-                                    )
-                                    Text(
-                                        text = sub.label,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = YakColors.TextPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    text = sub.remainingLabel,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = YakColors.OnSafeGreenTint,
-                                )
-                            }
-                        }
-                    }
+            // Card Body: Bundled rows (max 3 + expand) vs Single/PRN (progress/PRN action + max 3 drugs + expand)
+            if (card.isMerged) {
+                val hiddenSubCount = hiddenItemCountForMyBagCard(card.subGroups.size)
+                val visibleSubGroups = remember(card.subGroups, effectiveExpanded) {
+                    visibleItemsForMyBagCard(card.subGroups, effectiveExpanded)
                 }
-
-                !card.alarmEnabled && !card.isCompleted -> {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(if (hiddenSubCount > 0) Modifier.animateContentSize() else Modifier),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (hiddenSubCount > 0) {
+                        MyBagExpandHeaderRow(
+                            countLabel = "묶인 약봉투 ${card.subGroups.size}개",
+                            hiddenCount = hiddenSubCount,
+                            unitSuffix = "개",
+                            expanded = effectiveExpanded,
+                            cardGroupId = card.cardGroupId,
+                            onToggle = { isDrugsExpanded = !isDrugsExpanded },
+                        )
+                    }
+                    visibleSubGroups.forEach { sub ->
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(YakColors.CardInnerRowBg)
+                                .border(1.dp, YakColors.DividerSubtle, RoundedCornerShape(12.dp))
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f),
                         ) {
-                            PillThumbnail(
-                                imageUrl = card.primaryThumbnailUrl,
-                                contentDescription = card.primaryDrugName,
-                                drugName = card.primaryDrugName,
-                                containerColor = YakColors.CardInnerRowBg,
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(8.dp)),
-                                cornerRadius = 8.dp,
-                            )
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                PillThumbnail(
+                                    imageUrl = sub.thumbnailUrl,
+                                    contentDescription = sub.label,
+                                    drugName = sub.label,
+                                    containerColor = YakColors.CardWhite,
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(8.dp))
+                                        .clearAndSetSemantics {},
+                                    cornerRadius = 8.dp,
+                                )
                                 Text(
-                                    text = card.primaryDrugName,
+                                    text = sub.label,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = YakColors.TextPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                Text(
-                                    text = card.lastTakenLabel ?: "아직 복용 기록 없음",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = YakColors.TextMuted,
-                                )
                             }
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = sub.remainingLabel,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = YakColors.OnSafeGreenTint,
+                            )
                         }
-
+                    }
+                }
+            } else {
+                // Secondary status / PRN take row
+                if (!card.alarmEnabled && !card.isCompleted) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = card.lastTakenLabel ?: "아직 복용 기록 없음",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = YakColors.TextSecondary,
+                            modifier = Modifier.weight(1f),
+                        )
                         Spacer(Modifier.width(8.dp))
                         Box(
                             modifier = Modifier
@@ -1155,42 +1162,134 @@ private fun MyBagCardItem(
                             )
                         }
                     }
+                } else {
+                    val progressLine = buildList {
+                        card.doseProgressText?.takeIf { it.isNotBlank() }?.let(::add)
+                        if (card.isCompleted) {
+                            card.lastTakenLabel?.takeIf { it.isNotBlank() }?.let(::add)
+                        } else if (card.mealRelation.isNotBlank()) {
+                            add(card.mealRelation)
+                        }
+                    }.joinToString(" · ")
+                    if (progressLine.isNotBlank()) {
+                        Text(
+                            text = progressLine,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = YakColors.TextSecondary,
+                        )
+                    }
                 }
 
-                else -> {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                // Divider + Compact Drug List (shows max 3 by default, expandable when >= 4)
+                if (card.allDrugs.isNotEmpty()) {
+                    val hiddenDrugCount = hiddenItemCountForMyBagCard(card.allDrugs.size)
+                    val visibleDrugs = remember(card.allDrugs, effectiveExpanded) {
+                        visibleItemsForMyBagCard(card.allDrugs, effectiveExpanded)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .background(YakColors.DividerSubtle),
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(if (hiddenDrugCount > 0) Modifier.animateContentSize() else Modifier),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        PillThumbnail(
-                            imageUrl = card.primaryThumbnailUrl,
-                            contentDescription = card.primaryDrugName,
-                            drugName = card.primaryDrugName,
-                            containerColor = YakColors.CardInnerRowBg,
-                            modifier = Modifier
-                                .size(36.dp)
-                                .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(8.dp)),
-                            cornerRadius = 8.dp,
-                        )
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = card.singleSummaryText,
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = YakColors.TextSecondary,
+                        if (hiddenDrugCount > 0) {
+                            MyBagExpandHeaderRow(
+                                countLabel = "포함된 약 ${card.allDrugs.size}종",
+                                hiddenCount = hiddenDrugCount,
+                                unitSuffix = "종",
+                                expanded = effectiveExpanded,
+                                cardGroupId = card.cardGroupId,
+                                onToggle = { isDrugsExpanded = !isDrugsExpanded },
                             )
-                            if (card.isCompleted && card.lastTakenLabel != null) {
+                        }
+                        visibleDrugs.forEach { drug ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(YakColors.CardInnerRowBg)
+                                    .border(1.dp, YakColors.DividerSubtle, RoundedCornerShape(12.dp))
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                PillThumbnail(
+                                    imageUrl = drug.pillImageUrl,
+                                    contentDescription = drug.name,
+                                    drugName = drug.name,
+                                    containerColor = YakColors.SafeGreenTintSoft,
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clearAndSetSemantics {},
+                                    cornerRadius = 8.dp,
+                                )
                                 Text(
-                                    text = card.lastTakenLabel,
-                                    fontSize = 12.sp,
-                                    color = YakColors.TextMuted,
+                                    text = drug.name,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    lineHeight = 1.35.em,
+                                    color = YakColors.TextPrimary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun MyBagExpandHeaderRow(
+    countLabel: String,
+    hiddenCount: Int,
+    unitSuffix: String,
+    expanded: Boolean,
+    cardGroupId: CardGroupId,
+    onToggle: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = countLabel,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Bold,
+            color = YakColors.TextSecondary,
+        )
+        Box(
+            modifier = Modifier
+                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .testTag("${YakTestTags.MY_BAGS_EXPAND_DRUGS_BTN_PREFIX}$cardGroupId")
+                .clickable(role = Role.Button, onClick = onToggle)
+                .clearAndSetSemantics {
+                    contentDescription = if (expanded) {
+                        "목록 접기"
+                    } else {
+                        "${hiddenCount}${unitSuffix} 더 보기"
+                    }
+                }
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = if (expanded) "접기 ▴" else "+ ${hiddenCount}${unitSuffix} 더 보기 ▾",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = YakColors.OnSafeGreenTint,
+            )
         }
     }
 }

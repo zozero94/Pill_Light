@@ -410,4 +410,54 @@ class MyBagsViewModelTest {
         assertEquals(BagFilterTab.Folder(folder.id, "영양제"), vm.state.value.selectedFilter)
         assertEquals("영양제", vm.state.value.folders.single().name)
     }
+
+    @Test
+    fun visibleItemsForMyBagCardCapsAtThreeUntilExpandedAndFormatsDoseProgress() = runTest(dispatcher) {
+        assertEquals(0, hiddenItemCountForMyBagCard(0))
+        assertEquals(emptyList<String>(), visibleItemsForMyBagCard(emptyList<String>(), expanded = false))
+
+        val threeItems = listOf("약1", "약2", "약3")
+        assertEquals(0, hiddenItemCountForMyBagCard(threeItems.size))
+        assertEquals(threeItems, visibleItemsForMyBagCard(threeItems, expanded = false))
+
+        val fourItems = listOf("약1", "약2", "약3", "약4")
+        assertEquals(1, hiddenItemCountForMyBagCard(fourItems.size))
+        assertEquals(threeItems, visibleItemsForMyBagCard(fourItems, expanded = false))
+        assertEquals(fourItems, visibleItemsForMyBagCard(fourItems, expanded = true))
+
+        val fiveItems = listOf("약1", "약2", "약3", "약4", "약5")
+        assertEquals(2, hiddenItemCountForMyBagCard(fiveItems.size))
+        assertEquals(threeItems, visibleItemsForMyBagCard(fiveItems, expanded = false))
+        assertEquals(fiveItems, visibleItemsForMyBagCard(fiveItems, expanded = true))
+
+        val medRepo = FakeMedicationRepository(
+            initial = listOf(
+                ActiveMedication(
+                    id = MedicationId("m-act"),
+                    prescriptionId = PrescriptionId("rx-act"),
+                    drug = DrugSummary(ItemSeq("1"), "감기약"),
+                    schedule = DosageSchedule.Scheduled(3, 6, 9, EpochMinute(8 * 60L)),
+                ),
+                ActiveMedication(
+                    id = MedicationId("m-done"),
+                    prescriptionId = PrescriptionId("rx-done"),
+                    drug = DrugSummary(ItemSeq("2"), "완료약"),
+                    schedule = DosageSchedule.Scheduled(3, 0, 9, EpochMinute(8 * 60L)),
+                    completedAt = EpochMinute(100L),
+                ),
+                ActiveMedication(
+                    id = MedicationId("m-prn"),
+                    prescriptionId = PrescriptionId("rx-prn"),
+                    drug = DrugSummary(ItemSeq("3"), "상비약"),
+                    schedule = DosageSchedule.AsNeeded,
+                ),
+            ),
+        )
+        val vm = MyBagsViewModel(medRepo, EvaluateDurSignalUseCase(FakeDrugCatalogRepository()), FakeClockProvider(), durDispatcher = dispatcher)
+        advanceUntilIdle()
+
+        assertEquals("6/9포 남음", vm.state.value.activeCards.first { it.cardGroupId == CardGroupId("rx-act") }.doseProgressText)
+        assertEquals(null, vm.state.value.activeCards.first { it.cardGroupId == CardGroupId("rx-prn") }.doseProgressText)
+        assertEquals("총 9포 복용 완료", vm.state.value.completedCards.single().doseProgressText)
+    }
 }
