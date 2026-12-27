@@ -436,6 +436,29 @@ fun BagDetailScreen(
                     state.medications.forEach { med ->
                         DetailDrugCard(drug = med.drug)
                     }
+
+                    if (!state.isCompleted) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(YakColors.CardWhite)
+                                .border(1.dp, YakColors.SafeGreen.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                                .clickable(enabled = !state.isMutating, role = Role.Button) {
+                                    onIntent(BagDetailIntent.OpenAddDrugSearch)
+                                }
+                                .testTag(YakTestTags.BAG_DETAIL_ADD_DRUG_BTN),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "+ 약 추가하기",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = YakColors.OnSafeGreenTint,
+                            )
+                        }
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(8.dp))

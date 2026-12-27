@@ -74,6 +74,7 @@ sealed interface BagDetailIntent : UiIntent {
     data class ToggleAlarm(val enabled: Boolean) : BagDetailIntent
     data object OpenScheduleSheet : BagDetailIntent
     data class ApplySchedule(val spec: CustomScheduleSpec) : BagDetailIntent
+    data object OpenAddDrugSearch : BagDetailIntent
     data object TakePrnDose : BagDetailIntent
 
     data object UnmergeGroup : BagDetailIntent
@@ -85,5 +86,6 @@ sealed interface BagDetailIntent : UiIntent {
 
 sealed interface BagDetailEffect : UiEffect {
     data object NavigateBack : BagDetailEffect
+    data class OpenAddDrugSearch(val cardGroupId: CardGroupId) : BagDetailEffect
     data class ShowToast(val message: String) : BagDetailEffect
 }

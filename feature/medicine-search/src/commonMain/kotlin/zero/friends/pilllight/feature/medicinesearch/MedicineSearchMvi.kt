@@ -51,6 +51,7 @@ import zero.friends.pilllight.core.designsystem.YakCloseIconButton
 import zero.friends.pilllight.core.designsystem.YakColors
 import zero.friends.pilllight.core.designsystem.YakTestTags
 import zero.friends.pilllight.core.model.ActiveMedication
+import zero.friends.pilllight.core.model.CardGroupId
 import zero.friends.pilllight.core.model.DosageSchedule
 import zero.friends.pilllight.core.model.DrugSummary
 import zero.friends.pilllight.core.model.FolderId
@@ -74,6 +75,10 @@ sealed interface SearchPurpose {
         val useDailyMorningAlarm: Boolean = true,
     ) : SearchPurpose
 
+    data class AddToBag(
+        val cardGroupId: CardGroupId,
+    ) : SearchPurpose
+
     data class ReplaceScannedDrug(
         val targetItemSeq: ItemSeq,
         val initialQuery: String = "",
@@ -87,9 +92,12 @@ data class MedicineSearchUiState(
     val results: List<DrugSummary> = emptyList(),
     val isSearching: Boolean = false,
     val addingItemSeq: ItemSeq? = null,
+    val duplicateNotice: String? = null,
 ) : UiState {
     val isReplaceMode: Boolean
         get() = purpose is SearchPurpose.ReplaceScannedDrug
+    val isAddToBagMode: Boolean
+        get() = purpose is SearchPurpose.AddToBag
 }
 
 sealed interface MedicineSearchIntent : UiIntent {
@@ -155,10 +163,12 @@ class MedicineSearchViewModel(
                 searchJob?.cancel()
                 if (trimmed.length < 2) {
                     searchJob = null
-                    updateState { copy(query = query, results = emptyList(), isSearching = false) }
+                    updateState {
+                        copy(query = query, results = emptyList(), isSearching = false, duplicateNotice = null)
+                    }
                     return
                 }
-                updateState { copy(query = query, isSearching = true) }
+                updateState { copy(query = query, isSearching = true, duplicateNotice = null) }
                 searchJob = viewModelScope.launch {
                     delay(SEARCH_DEBOUNCE)
                     val matched = searchDrugsUseCase(query)
@@ -171,7 +181,7 @@ class MedicineSearchViewModel(
                 val capturedSessionId = currentState.sessionId
                 val purpose = currentState.purpose
                 val originalDrug = intent.drug
-                updateState { copy(addingItemSeq = originalDrug.itemSeq) }
+                updateState { copy(addingItemSeq = originalDrug.itemSeq, duplicateNotice = null) }
                 addJob = viewModelScope.launch {
                     try {
                         val resolvedDrug = try {
@@ -191,6 +201,25 @@ class MedicineSearchViewModel(
                                         drug = resolvedDrug,
                                     ),
                                 )
+                                return@launch
+                            }
+
+                            is SearchPurpose.AddToBag -> {
+                                val added = medicationRepository.addDrugToCardGroup(
+                                    cardGroupId = purpose.cardGroupId,
+                                    drug = resolvedDrug,
+                                )
+                                if (currentState.sessionId == capturedSessionId) {
+                                    if (added) {
+                                        sendEffect(MedicineSearchEffect.DrugAdded(capturedSessionId, resolvedDrug.name))
+                                    } else {
+                                        updateState {
+                                            copy(
+                                                duplicateNotice = "'${resolvedDrug.name}'은(는) 이미 이 약봉투에 들어 있어요",
+                                            )
+                                        }
+                                    }
+                                }
                                 return@launch
                             }
 
@@ -296,7 +325,11 @@ fun MedicineSearchScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = if (state.isReplaceMode) "약 이름 찾아 바꾸기" else "약·영양제 추가",
+                text = when (state.purpose) {
+                    is SearchPurpose.ReplaceScannedDrug -> "약 이름 찾아 바꾸기"
+                    is SearchPurpose.AddToBag -> "이 약봉투에 약 추가"
+                    is SearchPurpose.AddMedication -> "약·영양제 추가"
+                },
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold,
                 color = YakColors.TextPrimary,
@@ -332,6 +365,23 @@ fun MedicineSearchScreen(
                 .fillMaxWidth()
                 .testTag(YakTestTags.SEARCH_INPUT),
         )
+
+        state.duplicateNotice?.let { notice ->
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(YakColors.WarnYellowTint)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+            ) {
+                Text(
+                    text = notice,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = YakColors.OnWarnYellowTint,
+                )
+            }
+        }
 
         if (state.isSearching) {
             Text(

@@ -10,11 +10,16 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import zero.friends.pilllight.core.model.ActiveMedication
+import zero.friends.pilllight.core.model.CardGroupId
+import zero.friends.pilllight.core.model.DosageSchedule
 import zero.friends.pilllight.core.model.DrugSummary
 import zero.friends.pilllight.core.model.EpochMinute
 import zero.friends.pilllight.core.model.FolderId
 import zero.friends.pilllight.core.model.IngredientCode
 import zero.friends.pilllight.core.model.ItemSeq
+import zero.friends.pilllight.core.model.MedicationId
+import zero.friends.pilllight.core.model.PrescriptionId
 import zero.friends.pilllight.core.testing.FakeAlarmScheduler
 import zero.friends.pilllight.core.testing.FakeClockProvider
 import zero.friends.pilllight.core.testing.FakeDrugCatalogRepository
@@ -320,5 +325,44 @@ class MedicineSearchViewModelTest {
         assertEquals("펠루비", vm.state.value.query)
         assertTrue(vm.state.value.isReplaceMode)
         assertEquals(MedicineSearchEffect.DrugAdded(sessionId = 2, drugName = "타이레놀정"), vm.effect.first())
+    }
+
+    @Test
+    fun addToBagAppendsDrugToExistingGroupAndShowsDuplicateNotice() = runTest(dispatcher) {
+        val baseDrug = DrugSummary(ItemSeq("1"), "감기약", IngredientCode("C1"), "성분1", "감기", "완화")
+        val addedDrug = DrugSummary(ItemSeq("2"), "위장약", IngredientCode("C2"), "레바미피드", "위장보호", "위 보호")
+        val medRepo = FakeMedicationRepository(
+            initial = listOf(
+                ActiveMedication(
+                    id = MedicationId("rx-1"),
+                    prescriptionId = PrescriptionId("rx-1"),
+                    drug = baseDrug,
+                    schedule = DosageSchedule.Scheduled(3, 6, 9, EpochMinute(1000L)),
+                    cardGroupId = CardGroupId("grp-1"),
+                ),
+            ),
+        )
+        val vm = MedicineSearchViewModel(
+            searchDrugsUseCase = SearchDrugsByChoseongUseCase(FakeDrugCatalogRepository(drugs = listOf(baseDrug, addedDrug))),
+            medicationRepository = medRepo,
+            clockProvider = FakeClockProvider(),
+            purpose = SearchPurpose.AddToBag(cardGroupId = CardGroupId("grp-1")),
+            initialSessionId = 7,
+        )
+        advanceUntilIdle()
+        assertTrue(vm.state.value.isAddToBagMode)
+
+        // Adding duplicate drug shows inline notice without emitting DrugAdded
+        vm.onIntent(MedicineSearchIntent.AddDrug(baseDrug))
+        advanceUntilIdle()
+        assertEquals(1, medRepo.getActiveMedications().size)
+        assertTrue(vm.state.value.duplicateNotice?.contains("감기약") == true)
+
+        // Adding new drug appends to the same group and emits DrugAdded
+        vm.onIntent(MedicineSearchIntent.AddDrug(addedDrug))
+        advanceUntilIdle()
+        assertEquals(2, medRepo.getActiveMedications().size)
+        assertEquals(null, vm.state.value.duplicateNotice)
+        assertEquals(MedicineSearchEffect.DrugAdded(sessionId = 7, drugName = "위장약"), vm.effect.first())
     }
 }

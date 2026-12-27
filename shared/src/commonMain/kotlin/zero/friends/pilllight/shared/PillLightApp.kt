@@ -100,6 +100,7 @@ private enum class MainSubRoute {
 internal sealed interface QuickSearchModalState {
     data object Hidden : QuickSearchModalState
     data class AddMedication(val sessionId: Int, val targetFolderId: FolderId?) : QuickSearchModalState
+    data class AddToBag(val sessionId: Int, val cardGroupId: CardGroupId) : QuickSearchModalState
     data class ReplaceDurDrug(val sessionId: Int, val targetItemSeq: ItemSeq) : QuickSearchModalState
 }
 
@@ -108,6 +109,7 @@ internal val QuickSearchModalStateSaver: Saver<QuickSearchModalState, Any> = lis
         when (state) {
             QuickSearchModalState.Hidden -> listOf("hidden")
             is QuickSearchModalState.AddMedication -> listOf("add", state.sessionId, state.targetFolderId?.value)
+            is QuickSearchModalState.AddToBag -> listOf("add_to_bag", state.sessionId, state.cardGroupId.value)
             is QuickSearchModalState.ReplaceDurDrug -> listOf("replace", state.sessionId, state.targetItemSeq.value)
         }
     },
@@ -117,6 +119,17 @@ internal val QuickSearchModalStateSaver: Saver<QuickSearchModalState, Any> = lis
                 sessionId = saved.getOrNull(1) as? Int ?: 0,
                 targetFolderId = (saved.getOrNull(2) as? String)?.takeIf { it.isNotBlank() }?.let(::FolderId),
             )
+            "add_to_bag" -> {
+                val groupId = (saved.getOrNull(2) as? String)?.takeIf { it.isNotBlank() }
+                if (groupId != null) {
+                    QuickSearchModalState.AddToBag(
+                        sessionId = saved.getOrNull(1) as? Int ?: 0,
+                        cardGroupId = CardGroupId(groupId),
+                    )
+                } else {
+                    QuickSearchModalState.Hidden
+                }
+            }
             "replace" -> {
                 val seq = (saved.getOrNull(2) as? String)?.takeIf { it.isNotBlank() }
                 if (seq != null) {
@@ -328,6 +341,9 @@ fun PillLightApp(
         if (currentRoute != AppRootRoute.DUR_RESULT && quickSearchModal is QuickSearchModalState.ReplaceDurDrug) {
             quickSearchModal = QuickSearchModalState.Hidden
         }
+        if (currentRoute != AppRootRoute.BAG_DETAIL && quickSearchModal is QuickSearchModalState.AddToBag) {
+            quickSearchModal = QuickSearchModalState.Hidden
+        }
     }
 
     LaunchedEffect(currentRoute, isDarkTheme) {
@@ -518,7 +534,7 @@ fun PillLightApp(
                                 }
                             }
 
-                            backHandler(route == currentRoute) {
+                            backHandler(route == currentRoute && !isQuickSearchOpen) {
                                 if (detailState.sheetState !is BagDetailSheetState.Hidden) {
                                     detailVm.onIntent(BagDetailIntent.DismissSheet)
                                 } else {
@@ -531,6 +547,14 @@ fun PillLightApp(
                                     when (eff) {
                                         BagDetailEffect.NavigateBack -> {
                                             mainSubRouteName = safeBagDetailReturnRoute.name
+                                        }
+                                        is BagDetailEffect.OpenAddDrugSearch -> {
+                                            AnalyticsRegistry.current().logEvent("bag_detail_add_drug_tapped")
+                                            quickSearchSessionSeq += 1
+                                            quickSearchModal = QuickSearchModalState.AddToBag(
+                                                sessionId = quickSearchSessionSeq,
+                                                cardGroupId = eff.cardGroupId,
+                                            )
                                         }
                                         is BagDetailEffect.ShowToast -> Unit
                                     }
@@ -856,11 +880,15 @@ fun PillLightApp(
             QuickSearchModalState.Hidden -> Unit
 
             is QuickSearchModalState.AddMedication,
+            is QuickSearchModalState.AddToBag,
             is QuickSearchModalState.ReplaceDurDrug,
             -> {
                 val (sessionId, purpose) = when (modal) {
                     is QuickSearchModalState.AddMedication -> modal.sessionId to SearchPurpose.AddMedication(
                         targetFolderId = modal.targetFolderId,
+                    )
+                    is QuickSearchModalState.AddToBag -> modal.sessionId to SearchPurpose.AddToBag(
+                        cardGroupId = modal.cardGroupId,
                     )
                     is QuickSearchModalState.ReplaceDurDrug -> modal.sessionId to SearchPurpose.ReplaceScannedDrug(
                         targetItemSeq = modal.targetItemSeq,

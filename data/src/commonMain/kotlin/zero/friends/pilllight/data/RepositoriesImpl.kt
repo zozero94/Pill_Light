@@ -675,6 +675,43 @@ class RoomMedicationRepository(
         dao.update(medication.toEntity())
     }
 
+    override suspend fun addDrugToCardGroup(
+        cardGroupId: CardGroupId,
+        drug: DrugSummary,
+    ): Boolean {
+        val groupMeds = dao.getAll()
+            .map { it to it.toDomain() }
+            .filter { !it.second.isCompleted && it.second.effectiveCardGroupId == cardGroupId }
+        if (groupMeds.isEmpty()) return false
+
+        val normalizedName = drug.name.trim().lowercase()
+        val isDuplicate = groupMeds.any { (_, domain) ->
+            (drug.itemSeq.isNotBlank() && domain.drug.itemSeq == drug.itemSeq) ||
+                domain.drug.name.trim().lowercase() == normalizedName
+        }
+        if (isDuplicate) return false
+
+        val anchor = groupMeds.firstOrNull { it.first.alarmEnabled }?.first ?: groupMeds.first().first
+        val anchorRxId = anchor.prescriptionId.ifBlank { anchor.id }
+        val newEntity = anchor.copy(
+            id = "$anchorRxId-added-${drug.itemSeq.value.ifBlank { "drug" }}-${++addedMedicationSeq}-${Random.nextInt(1000, 10000)}",
+            itemSeq = drug.itemSeq.value,
+            name = drug.name,
+            ingredientCode = drug.ingredientCode.value,
+            ingredientName = drug.ingredientName,
+            efficacyGroup = drug.efficacyGroup,
+            oneLineEfficacy = drug.oneLineEfficacy,
+            cautionTag = drug.cautionTag,
+            isExtendedRelease = drug.isExtendedRelease,
+            pillImageUrl = drug.pillImageUrl,
+            catalogRevision = drug.catalogRevision,
+            drugClass = drug.drugClass,
+            prescriptionId = anchorRxId,
+        )
+        dao.upsertAll(listOf(newEntity))
+        return true
+    }
+
     override suspend fun getStreakDays(): Int =
         dao.getStreakDays() ?: 0
 
@@ -791,6 +828,9 @@ class RoomMedicationRepository(
 
         @Volatile
         var customScheduleRevisionSeq: Long = 0L
+
+        @Volatile
+        var addedMedicationSeq: Long = 0L
     }
 }
 

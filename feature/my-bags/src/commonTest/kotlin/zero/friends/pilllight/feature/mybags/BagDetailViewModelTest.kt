@@ -261,4 +261,63 @@ class BagDetailViewModelTest {
         advanceUntilIdle()
         assertTrue(medRepo.getActiveMedications().isEmpty())
     }
+
+    @Test
+    fun openAddDrugSearchOnlyFiresOnActiveBagAndDetectsIntraBagContraindication() = runTest(dispatcher) {
+        val ibuprofen = DrugSummary(ItemSeq("1"), "이부프로펜정", IngredientCode("INGR_IBUP"), "이부프로펜", "소염진통", "진통")
+        val aspirin = DrugSummary(ItemSeq("2"), "아스피린정", IngredientCode("INGR_ASPI"), "아스피린", "항혈전", "혈전예방")
+        val catalog = FakeDrugCatalogRepository(
+            drugs = listOf(ibuprofen, aspirin),
+            contraindications = setOf(IngredientCode("INGR_IBUP") to IngredientCode("INGR_ASPI")),
+        )
+        val medRepo = FakeMedicationRepository(
+            initial = listOf(
+                ActiveMedication(
+                    id = MedicationId("m1"),
+                    prescriptionId = PrescriptionId("rx-1"),
+                    drug = ibuprofen,
+                    schedule = DosageSchedule.Scheduled(1, 3, 3, EpochMinute(1000L)),
+                    cardGroupId = CardGroupId("g-solo"),
+                ),
+            ),
+        )
+        val vm = BagDetailViewModel(
+            cardGroupId = CardGroupId("g-solo"),
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(catalog),
+            clockProvider = FakeClockProvider(),
+            durDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+        assertTrue(vm.state.value.durAlerts.isEmpty())
+
+        vm.onIntent(BagDetailIntent.OpenAddDrugSearch)
+        assertEquals(BagDetailEffect.OpenAddDrugSearch(CardGroupId("g-solo")), vm.effect.first())
+
+        // Adding contraindicated drug into the ONLY active bag must trigger intra-prescription DUR alert
+        assertTrue(medRepo.addDrugToCardGroup(CardGroupId("g-solo"), aspirin))
+        advanceUntilIdle()
+        assertEquals(2, vm.state.value.medications.size)
+        assertEquals(1, vm.state.value.durAlerts.size)
+        assertTrue(vm.state.value.durAlerts.single().isIntraPrescription)
+
+        // Completed bag ignores OpenAddDrugSearch
+        medRepo.completeCardGroup(CardGroupId("g-solo"), completedAt = EpochMinute(2000L))
+        advanceUntilIdle()
+        val completedEffects = mutableListOf<BagDetailEffect>()
+        val completedVm = BagDetailViewModel(
+            target = BagDetailTarget.CompletedBag(PrescriptionId("rx-1")),
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(catalog),
+            clockProvider = FakeClockProvider(),
+            durDispatcher = dispatcher,
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            completedVm.effect.collect { completedEffects += it }
+        }
+        advanceUntilIdle()
+        completedVm.onIntent(BagDetailIntent.OpenAddDrugSearch)
+        advanceUntilIdle()
+        assertTrue(completedEffects.none { it is BagDetailEffect.OpenAddDrugSearch })
+    }
 }

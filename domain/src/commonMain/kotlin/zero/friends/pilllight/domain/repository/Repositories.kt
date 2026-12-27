@@ -104,6 +104,7 @@ interface MedicationRepository {
     ): TakeDoseOutcome
 
     suspend fun updateMedication(medication: ActiveMedication)
+    suspend fun addDrugToCardGroup(cardGroupId: CardGroupId, drug: DrugSummary): Boolean = false
     suspend fun getStreakDays(): Int
     suspend fun incrementStreakDays(): Int
 }

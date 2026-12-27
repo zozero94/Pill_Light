@@ -125,6 +125,12 @@ class BagDetailViewModel(
 
             is BagDetailIntent.ApplySchedule -> applyCustomSchedule(intent.spec)
 
+            BagDetailIntent.OpenAddDrugSearch -> {
+                val activeGroup = target as? BagDetailTarget.ActiveGroup ?: return
+                if (currentState.isCompleted || currentState.isMutating) return
+                sendEffect(BagDetailEffect.OpenAddDrugSearch(activeGroup.cardGroupId))
+            }
+
             BagDetailIntent.TakePrnDose -> {
                 val rxIds = currentState.medications
                     .map { it.effectivePrescriptionId }
@@ -373,14 +379,10 @@ class BagDetailViewModel(
                 val otherActiveDrugs = allMeds
                     .filter { !it.isCompleted && it.effectiveCardGroupId != activeGroupId }
                     .map { it.drug }
-                if (otherActiveDrugs.isEmpty()) {
-                    emptyList()
-                } else {
-                    evaluateDurSignalUseCase(
-                        newDrugs = groupMeds.map { it.drug },
-                        existingDrugs = otherActiveDrugs,
-                    ).alerts
-                }
+                evaluateDurSignalUseCase(
+                    newDrugs = groupMeds.map { it.drug },
+                    existingDrugs = otherActiveDrugs,
+                ).alerts
             }
         }
 

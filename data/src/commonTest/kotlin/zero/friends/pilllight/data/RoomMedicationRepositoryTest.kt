@@ -783,4 +783,45 @@ class RoomMedicationRepositoryTest {
         ).map { kstMidnightUtc + it }
         assertEquals(expected, mergedSourceSlots)
     }
+
+    @Test
+    fun addDrugToCardGroupInheritsScheduleMetadataReflectsInTimelineAndBlocksDuplicates() = runTest {
+        val dao = FakeMedicationDao()
+        val repo = RoomMedicationRepository(dao)
+        val slot = EpochMinute(12 * 60L + 30L)
+        val baseDrug = DrugSummary(ItemSeq("1"), "감기약", IngredientCode("C1"), "성분1", "감기", "완화")
+        val addedDrug = DrugSummary(ItemSeq("2"), "위장약", IngredientCode("C2"), "레바미피드", "위장보호", "위 보호")
+
+        repo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("rx-base"),
+                    prescriptionId = PrescriptionId("rx-base"),
+                    drug = baseDrug,
+                    schedule = DosageSchedule.Scheduled(3, 3, 3, slot),
+                    bagTitle = "이비인후과",
+                    cardGroupId = CardGroupId("grp-base"),
+                    folderId = FolderId("f-cold"),
+                ),
+            ),
+            alarmEpochMinutes = listOf(slot),
+        )
+
+        assertTrue(repo.addDrugToCardGroup(CardGroupId("grp-base"), addedDrug))
+        // Duplicate by itemSeq or normalized name must be rejected
+        assertFalse(repo.addDrugToCardGroup(CardGroupId("grp-base"), addedDrug))
+        assertFalse(repo.addDrugToCardGroup(CardGroupId("grp-base"), DrugSummary(ItemSeq("999"), "  위장약  ")))
+
+        val allMeds = repo.getActiveMedications()
+        assertEquals(2, allMeds.size)
+        val addedMed = allMeds.first { it.drug.itemSeq == ItemSeq("2") }
+        assertEquals(PrescriptionId("rx-base"), addedMed.prescriptionId)
+        assertEquals(CardGroupId("grp-base"), addedMed.cardGroupId)
+        assertEquals(FolderId("f-cold"), addedMed.folderId)
+        assertEquals("이비인후과", addedMed.bagTitle)
+        assertEquals(3, addedMed.scheduledOrNull?.totalDoses)
+
+        val window = repo.loadInitialTimelineWindow(pageSize = 20)
+        assertEquals(setOf("감기약", "위장약"), window.slots.single().drugs.map { it.name }.toSet())
+    }
 }

@@ -92,6 +92,7 @@ class FakeMedicationRepository(
     private val streakFlow = MutableStateFlow(streak)
     private var folderSeq = 0
     private var customRevSeq = 0L
+    private var addedMedSeq = 0L
 
     override fun observeActiveMedications(): Flow<List<ActiveMedication>> = flow.asStateFlow()
     override fun observeTimelineChanges(): Flow<Long> = timelineVersionFlow.asStateFlow()
@@ -726,6 +727,32 @@ class FakeMedicationRepository(
             list.map { if (it.id == medication.id) medication else it }
                 .sortedWith(alarmOrder)
         }
+    }
+
+    override suspend fun addDrugToCardGroup(
+        cardGroupId: CardGroupId,
+        drug: DrugSummary,
+    ): Boolean {
+        val groupMeds = flow.value.filter { !it.isCompleted && it.effectiveCardGroupId == cardGroupId }
+        if (groupMeds.isEmpty()) return false
+
+        val normalizedName = drug.name.trim().lowercase()
+        val isDuplicate = groupMeds.any { med ->
+            (drug.itemSeq.isNotBlank() && med.drug.itemSeq == drug.itemSeq) ||
+                med.drug.name.trim().lowercase() == normalizedName
+        }
+        if (isDuplicate) return false
+
+        val anchor = groupMeds.firstOrNull { it.isScheduled } ?: groupMeds.first()
+        val anchorRxId = anchor.effectivePrescriptionId
+        val newMed = anchor.copy(
+            id = MedicationId("${anchorRxId.value}-added-${drug.itemSeq.value.ifBlank { "drug" }}-${++addedMedSeq}"),
+            drug = drug,
+            prescriptionId = anchorRxId,
+        )
+        flow.update { list -> (list + newMed).sortedWith(alarmOrder) }
+        timelineVersionFlow.update { it + 1 }
+        return true
     }
 
     override suspend fun getStreakDays(): Int = streakFlow.value
