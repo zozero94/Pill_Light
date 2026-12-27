@@ -65,6 +65,11 @@ kotlin {
             implementation(kotlin("test"))
             implementation(libs.kotlin.coroutines.test)
         }
+        if (!isIosOnly) {
+            androidUnitTest.dependencies {
+                implementation(libs.robolectric)
+            }
+        }
     }
 }
 

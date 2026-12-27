@@ -4,6 +4,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
@@ -47,8 +48,7 @@ class MonthlyCalendarViewModelTest {
         Dispatchers.resetMain()
     }
 
-    @Test
-    fun loadsMonthUsesNowForTodaySlotsNavigatesBackHandlesCompletedAndBoundsYears() = runTest(dispatcher) {
+    private suspend fun seedStandardMonthRepo(): FakeMedicationRepository {
         val medRepo = FakeMedicationRepository()
         val yesterdaySlot = todayStart - 1.days + 8.hours
         val todayMorning = todayStart + 8.hours
@@ -83,11 +83,14 @@ class MonthlyCalendarViewModelTest {
             ),
             alarmEpochMinutes = listOf(todayMorning, todayEarlyMissed, todayLunch, todayDinner),
         )
+        return medRepo
+    }
 
-        // Now = 12:00 today: 08:00 Taken, 10:00 Missed, 12:00 DueNow, 18:00 Upcoming
+    @Test
+    fun classifiesTodaySlotsAndComputesMonthStatsFromCurrentTime() = runTest(dispatcher) {
         val vm = MonthlyCalendarViewModel(
             launch = MonthlyCalendarLaunch(initialEpochDay = todayDay),
-            medicationRepository = medRepo,
+            medicationRepository = seedStandardMonthRepo(),
             clockProvider = FakeClockProvider(epochMinutes = todayStart + 12.hours, hour = 12, minute = 0),
             calendarDispatcher = dispatcher,
         )
@@ -106,18 +109,24 @@ class MonthlyCalendarViewModelTest {
         assertEquals(50, vm.state.value.stats.completionRatePercent)
         assertEquals(1, vm.state.value.stats.perfectDaysCount)
         assertEquals(1, vm.state.value.stats.streakDays)
+        assertTrue(vm.state.value.isLoaded)
+    }
 
-        // Use real computed bagDetailTarget from state (no hard-coding)
-        val computedTarget = vm.state.value.selectedDaySlots[2].bagDetailTarget!!
-        assertEquals(BagDetailTarget.ActiveGroup(CardGroupId("g-t")), computedTarget)
-        vm.onIntent(MonthlyCalendarIntent.OpenSlotDetail(computedTarget))
-        assertEquals(MonthlyCalendarEffect.OpenBagDetail(computedTarget), vm.effect.first())
+    @Test
+    fun routesActiveAndCompletedBagDetailTargetsAndNavigateBack() = runTest(dispatcher) {
+        val vm = MonthlyCalendarViewModel(
+            launch = MonthlyCalendarLaunch(initialEpochDay = todayDay),
+            medicationRepository = seedStandardMonthRepo(),
+            clockProvider = FakeClockProvider(epochMinutes = todayStart + 12.hours, hour = 12, minute = 0),
+            calendarDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
 
-        // NavigateBack emits effect
-        vm.onIntent(MonthlyCalendarIntent.NavigateBack)
-        assertEquals(MonthlyCalendarEffect.NavigateBack, vm.effect.first())
+        val activeTarget = vm.state.value.selectedDaySlots[2].bagDetailTarget!!
+        assertEquals(BagDetailTarget.ActiveGroup(CardGroupId("g-t")), activeTarget)
+        vm.onIntent(MonthlyCalendarIntent.OpenSlotDetail(activeTarget))
+        assertEquals(MonthlyCalendarEffect.OpenBagDetail(activeTarget), vm.effect.first())
 
-        // Completed bag maps to BagDetailTarget.CompletedBag
         vm.onIntent(MonthlyCalendarIntent.SelectDay(todayDay - 1L))
         advanceUntilIdle()
         assertEquals(
@@ -125,12 +134,24 @@ class MonthlyCalendarViewModelTest {
             vm.state.value.selectedDaySlots.single().bagDetailTarget,
         )
 
-        // Empty day returns empty slot list
+        vm.onIntent(MonthlyCalendarIntent.NavigateBack)
+        assertEquals(MonthlyCalendarEffect.NavigateBack, vm.effect.first())
+    }
+
+    @Test
+    fun navigatesMonthsHandlesEmptyDaysAndClampsYearBounds() = runTest(dispatcher) {
+        val vm = MonthlyCalendarViewModel(
+            launch = MonthlyCalendarLaunch(initialEpochDay = todayDay),
+            medicationRepository = seedStandardMonthRepo(),
+            clockProvider = FakeClockProvider(epochMinutes = todayStart + 12.hours, hour = 12, minute = 0),
+            calendarDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+
         vm.onIntent(MonthlyCalendarIntent.SelectDay(todayDay - 2L))
         advanceUntilIdle()
         assertTrue(vm.state.value.selectedDaySlots.isEmpty())
 
-        // Selecting a date in another month shifts displayed month
         val janDay = EpochDay(civilDateToEpochDay(2027, 1, 5))
         vm.onIntent(MonthlyCalendarIntent.SelectDay(janDay))
         advanceUntilIdle()
@@ -138,10 +159,9 @@ class MonthlyCalendarViewModelTest {
         assertEquals(janDay, vm.state.value.selectedEpochDay)
         assertEquals(0, vm.state.value.stats.elapsedScheduledDoses)
 
-        // Year bounds clamp at CALENDAR_MIN_YEAR / CALENDAR_MAX_YEAR
         vm.onIntent(MonthlyCalendarIntent.SelectDay(EpochDay(civilDateToEpochDay(CALENDAR_MIN_YEAR, 1, 1))))
         advanceUntilIdle()
-        assertEquals(false, vm.state.value.canGoPreviousMonth)
+        assertFalse(vm.state.value.canGoPreviousMonth)
         vm.onIntent(MonthlyCalendarIntent.PreviousMonth)
         advanceUntilIdle()
         assertEquals("${CALENDAR_MIN_YEAR}년 1월", vm.state.value.monthLabel)
@@ -150,6 +170,5 @@ class MonthlyCalendarViewModelTest {
         advanceUntilIdle()
         assertEquals("2026년 12월", vm.state.value.monthLabel)
         assertEquals(todayDay, vm.state.value.selectedEpochDay)
-        assertTrue(vm.state.value.isLoaded)
     }
 }

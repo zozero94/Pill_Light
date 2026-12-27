@@ -1,0 +1,295 @@
+package zero.friends.pilllight.data
+
+import android.database.sqlite.SQLiteDatabase
+import androidx.room.Room
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.test.runTest
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import zero.friends.pilllight.core.model.ActiveMedication
+import zero.friends.pilllight.core.model.AddDrugToBagOutcome
+import zero.friends.pilllight.core.model.BagDetailTarget
+import zero.friends.pilllight.core.model.CardGroupId
+import zero.friends.pilllight.core.model.DosageSchedule
+import zero.friends.pilllight.core.model.DrugSummary
+import zero.friends.pilllight.core.model.EpochMinute
+import zero.friends.pilllight.core.model.IngredientCode
+import zero.friends.pilllight.core.model.ItemSeq
+import zero.friends.pilllight.core.model.MedicationId
+import zero.friends.pilllight.core.model.PrescriptionId
+import zero.friends.pilllight.core.model.UtcOffsetMinutes
+import zero.friends.pilllight.data.source.MIGRATION_3_4
+import zero.friends.pilllight.data.source.PillLightDatabase
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.minutes
+
+/**
+ * Real SQLite regression tests (via Robolectric's native host SQLite engine) for [PillLightDatabase],
+ * [zero.friends.pilllight.data.source.dao.MedicationDao] SQL queries, @Transaction atomicity,
+ * and schema migrations. Zero emulator required.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class RealSqliteMedicationDaoTest {
+
+    private lateinit var db: PillLightDatabase
+    private lateinit var repo: RoomMedicationRepository
+
+    private val kstOffset = UtcOffsetMinutes(540)
+    // 2026-12-27 00:00 KST = 2026-12-26 15:00 UTC
+    private val kstDayStart = EpochMinute(20_813L * 1.days.inWholeMinutes + 15.hours.inWholeMinutes)
+
+    @BeforeTest
+    fun setUp() {
+        val context = RuntimeEnvironment.getApplication()
+        db = Room.inMemoryDatabaseBuilder(context, PillLightDatabase::class.java)
+            .allowMainThreadQueries()
+            .addMigrations(MIGRATION_3_4)
+            .build()
+        repo = RoomMedicationRepository(db.medicationDao())
+    }
+
+    @AfterTest
+    fun tearDown() {
+        if (::db.isInitialized) db.close()
+    }
+
+    @Test
+    fun registerScheduleAndTakeSlotShiftsCloseAlarmAtomically() = runTest {
+        val lunch = kstDayStart + 12.hours + 30.minutes
+        val dinner = kstDayStart + 18.hours + 30.minutes
+        val tomorrowMorning = kstDayStart + 1.days + 8.hours
+
+        val coldMed = ActiveMedication(
+            id = MedicationId("cold-0"),
+            prescriptionId = PrescriptionId("rx-cold"),
+            drug = DrugSummary(ItemSeq("100"), "감기약", IngredientCode("C1"), "성분1", "감기", "완화"),
+            schedule = DosageSchedule.Scheduled(dailyCount = 3, remainingDoses = 2, totalDoses = 2, nextAlarmAt = lunch),
+            cardGroupId = CardGroupId("grp-cold"),
+            bagTitle = "감기약 봉투",
+        )
+        val vitMed = ActiveMedication(
+            id = MedicationId("vit-0"),
+            prescriptionId = PrescriptionId("rx-vit"),
+            drug = DrugSummary(ItemSeq("200"), "비타민D", IngredientCode("C2"), "비타민D", "영양제", "보조"),
+            schedule = DosageSchedule.Scheduled(dailyCount = 1, remainingDoses = 2, totalDoses = 2, nextAlarmAt = lunch),
+            cardGroupId = CardGroupId("grp-vit"),
+            bagTitle = "영양제",
+        )
+
+        repo.registerPrescriptionSchedule(listOf(coldMed), listOf(lunch, dinner))
+        repo.registerPrescriptionSchedule(listOf(vitMed), listOf(lunch, tomorrowMorning))
+
+        assertEquals(lunch, repo.getFirstPendingSlotMinute())
+
+        // Take lunch late at 15:00 -> shifts rx-cold dinner (18:30 -> 20:00, min 5h gap) AND rx-vit tomorrowMorning (08:00 -> 09:00, min 18h gap)
+        val takenAt = kstDayStart + 15.hours
+        val outcome = repo.takeTimelineSlot(scheduledAt = lunch, takenAt = takenAt)
+
+        assertEquals(
+            mapOf(
+                PrescriptionId("rx-cold") to (kstDayStart + 20.hours),
+                PrescriptionId("rx-vit") to (kstDayStart + 1.days + 9.hours),
+            ),
+            outcome.shiftedAlarms,
+        )
+        assertEquals(2, outcome.takenScheduleCount)
+        assertEquals(kstDayStart + 20.hours, repo.getFirstPendingSlotMinute())
+
+        val persisted = repo.getActiveMedications().associateBy { it.id }
+        assertEquals(1, persisted[MedicationId("cold-0")]?.scheduledOrNull?.remainingDoses)
+        assertEquals(kstDayStart + 20.hours, persisted[MedicationId("cold-0")]?.scheduledOrNull?.nextAlarmAt)
+        assertEquals(1, persisted[MedicationId("vit-0")]?.scheduledOrNull?.remainingDoses)
+        assertEquals(kstDayStart + 1.days + 9.hours, persisted[MedicationId("vit-0")]?.scheduledOrNull?.nextAlarmAt)
+    }
+
+    @Test
+    fun mergeCardGroupsUsesKstMealBucketsExcludesCompletedAndAssignsDistinctGroupId() = runTest {
+        val lunch = kstDayStart + 12.hours + 30.minutes
+        val dinner = kstDayStart + 18.hours + 30.minutes
+        val past = kstDayStart - 1.days + 8.hours
+
+        val doneMed = ActiveMedication(
+            id = MedicationId("done-0"),
+            prescriptionId = PrescriptionId("rx-done"),
+            drug = DrugSummary(ItemSeq("1"), "완료약"),
+            schedule = DosageSchedule.Scheduled(1, 0, 1, past),
+            cardGroupId = CardGroupId("grp-a"),
+            completedAt = past,
+        )
+        val medA = ActiveMedication(
+            id = MedicationId("a-0"),
+            prescriptionId = PrescriptionId("rx-a"),
+            drug = DrugSummary(ItemSeq("2"), "약A"),
+            schedule = DosageSchedule.Scheduled(2, 2, 2, lunch),
+            cardGroupId = CardGroupId("grp-a"),
+        )
+        val medB = ActiveMedication(
+            id = MedicationId("b-0"),
+            prescriptionId = PrescriptionId("rx-b"),
+            drug = DrugSummary(ItemSeq("3"), "약B"),
+            schedule = DosageSchedule.Scheduled(2, 2, 2, lunch + 20.minutes),
+            cardGroupId = CardGroupId("grp-b"),
+        )
+
+        repo.registerPrescriptionSchedule(listOf(doneMed), listOf(past))
+        repo.registerPrescriptionSchedule(listOf(medA), listOf(lunch, dinner))
+        repo.registerPrescriptionSchedule(listOf(medB), listOf(lunch + 20.minutes, dinner + 20.minutes))
+
+        repo.mergeCardGroups(
+            sourceGroupId = CardGroupId("grp-b"),
+            targetGroupId = CardGroupId("grp-a"),
+            localUtcOffset = kstOffset,
+        )
+
+        val all = repo.getActiveMedications().associateBy { it.id }
+        val mergedGroupA = all[MedicationId("a-0")]!!.cardGroupId
+        val mergedGroupB = all[MedicationId("b-0")]!!.cardGroupId
+        assertEquals(mergedGroupA, mergedGroupB)
+        assertTrue(mergedGroupA.value.startsWith("grp-"))
+        // Completed prescription must stay isolated on its old group id
+        assertEquals(CardGroupId("grp-a"), all[MedicationId("done-0")]?.cardGroupId)
+
+        // KST lunch and dinner slots must remain TWO distinct buckets (not collapsed into one UTC bucket)
+        val upcomingSlots = repo.getUpcomingPendingAlarmMinutes(kstDayStart)
+        assertEquals(2, upcomingSlots.size)
+        assertEquals(lunch, upcomingSlots[0])
+        assertEquals(dinner, upcomingSlots[1])
+    }
+
+    @Test
+    fun addDrugToCardGroupAtomicPreventsDuplicatesRejectsCompletedAndInheritsSchedule() = runTest {
+        val slot = kstDayStart + 8.hours
+        val base = ActiveMedication(
+            id = MedicationId("base-0"),
+            prescriptionId = PrescriptionId("rx-base"),
+            drug = DrugSummary(ItemSeq("10"), "Tylenol"),
+            schedule = DosageSchedule.Scheduled(2, 4, 4, slot),
+            cardGroupId = CardGroupId("grp-live"),
+            mealRelation = "식전 30분",
+        )
+        val completed = ActiveMedication(
+            id = MedicationId("done-0"),
+            prescriptionId = PrescriptionId("rx-done"),
+            drug = DrugSummary(ItemSeq("11"), "완료약"),
+            schedule = DosageSchedule.Scheduled(1, 0, 1, slot),
+            cardGroupId = CardGroupId("grp-done"),
+            completedAt = slot,
+        )
+        repo.registerPrescriptionSchedule(listOf(base), listOf(slot, slot + 10.hours), mealRelation = "식전 30분")
+        repo.registerPrescriptionSchedule(listOf(completed), listOf(slot))
+
+        assertEquals(
+            AddDrugToBagOutcome.BagNotFound,
+            repo.addDrugToCardGroup(CardGroupId(" "), DrugSummary(ItemSeq("20"), "신규약")),
+        )
+        assertEquals(
+            AddDrugToBagOutcome.BagNotFound,
+            repo.addDrugToCardGroup(CardGroupId("grp-done"), DrugSummary(ItemSeq("20"), "신규약")),
+        )
+        assertEquals(
+            AddDrugToBagOutcome.AlreadyExists,
+            repo.addDrugToCardGroup(CardGroupId("grp-live"), DrugSummary(ItemSeq("999"), "  tylenol ")),
+        )
+        assertEquals(
+            AddDrugToBagOutcome.Added,
+            repo.addDrugToCardGroup(CardGroupId("grp-live"), DrugSummary(ItemSeq("20"), "위장약")),
+        )
+
+        val liveMeds = repo.getActiveMedications().filter { it.cardGroupId == CardGroupId("grp-live") }
+        assertEquals(2, liveMeds.size)
+        val added = liveMeds.first { it.drug.itemSeq == ItemSeq("20") }
+        assertEquals("식전 30분", added.mealRelation)
+        assertEquals(4, added.scheduledOrNull?.totalDoses)
+    }
+
+    @Test
+    fun calendarDateRangeQueryCompleteAndPermanentDeleteWorkAgainstRealSqlite() = runTest {
+        val day1 = kstDayStart + 8.hours
+        val day2 = kstDayStart + 1.days + 8.hours
+        val med = ActiveMedication(
+            id = MedicationId("cal-0"),
+            prescriptionId = PrescriptionId("rx-cal"),
+            drug = DrugSummary(ItemSeq("30"), "혈압약"),
+            schedule = DosageSchedule.Scheduled(1, 2, 2, day1),
+            cardGroupId = CardGroupId("grp-cal"),
+        )
+        repo.registerPrescriptionSchedule(listOf(med), listOf(day1, day2))
+
+        val day1Only = repo.loadTimelineSlotsInRange(kstDayStart, kstDayStart + 1.days)
+        assertEquals(1, day1Only.size)
+        assertEquals(day1, day1Only.single().scheduledAt)
+
+        val bothDays = repo.loadTimelineSlotsInRange(kstDayStart, kstDayStart + 2.days)
+        assertEquals(2, bothDays.size)
+
+        repo.completeCardGroup(CardGroupId("grp-cal"), completedAt = day1 + 1.hours)
+        assertNull(repo.getFirstPendingSlotMinute())
+
+        repo.deleteBagTargetPermanently(BagDetailTarget.CompletedBag(PrescriptionId("rx-cal")))
+        assertTrue(repo.getActiveMedications().isEmpty())
+        assertTrue(repo.loadTimelineSlotsInRange(kstDayStart, kstDayStart + 2.days).isEmpty())
+    }
+
+    @Test
+    fun migration3To4PreservesExistingRowsAndAddsDefaultScheduleSpecJson() = runTest {
+        val context = RuntimeEnvironment.getApplication()
+        val tempFile = File.createTempFile("pilllight_mig_3_4_", ".db", context.cacheDir)
+        try {
+            // Seed exact v3 schema from data/schemas/zero.friends.pilllight.data.source.PillLightDatabase/3.json
+            SQLiteDatabase.openOrCreateDatabase(tempFile, null).use { rawDb ->
+                rawDb.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `active_medication` (`id` TEXT NOT NULL, `itemSeq` TEXT NOT NULL, `name` TEXT NOT NULL, `ingredientCode` TEXT NOT NULL, `ingredientName` TEXT NOT NULL, `efficacyGroup` TEXT NOT NULL, `oneLineEfficacy` TEXT NOT NULL, `cautionTag` TEXT, `isExtendedRelease` INTEGER NOT NULL, `pillImageUrl` TEXT, `catalogRevision` TEXT, `drugClass` TEXT NOT NULL, `remainingDoses` INTEGER NOT NULL, `totalDoses` INTEGER NOT NULL, `dailyCount` INTEGER NOT NULL, `nextAlarmEpochMinute` INTEGER NOT NULL, `syncedAtEpochMinute` INTEGER NOT NULL, `prescriptionId` TEXT NOT NULL, `mealRelation` TEXT NOT NULL, `bagTitle` TEXT NOT NULL, `cardGroupId` TEXT NOT NULL, `folderId` TEXT, `originalFolderId` TEXT, `sortOrder` INTEGER NOT NULL, `alarmEnabled` INTEGER NOT NULL, `lastTakenAtEpochMinute` INTEGER, `completedAtEpochMinute` INTEGER, PRIMARY KEY(`id`))",
+                )
+                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_active_medication_nextAlarmEpochMinute` ON `active_medication` (`nextAlarmEpochMinute`)")
+                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_active_medication_prescriptionId` ON `active_medication` (`prescriptionId`)")
+                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_active_medication_cardGroupId` ON `active_medication` (`cardGroupId`)")
+                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_active_medication_folderId` ON `active_medication` (`folderId`)")
+                rawDb.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `dose_schedule` (`id` TEXT NOT NULL, `prescriptionId` TEXT NOT NULL, `doseNumber` INTEGER NOT NULL, `totalDoses` INTEGER NOT NULL, `dailyCount` INTEGER NOT NULL, `mealRelation` TEXT NOT NULL, `scheduledEpochMinute` INTEGER NOT NULL, `status` TEXT NOT NULL, `takenAtEpochMinute` INTEGER, PRIMARY KEY(`id`))",
+                )
+                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_dose_schedule_scheduledEpochMinute` ON `dose_schedule` (`scheduledEpochMinute`)")
+                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_dose_schedule_status_scheduledEpochMinute` ON `dose_schedule` (`status`, `scheduledEpochMinute`)")
+                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_dose_schedule_prescriptionId_status_scheduledEpochMinute` ON `dose_schedule` (`prescriptionId`, `status`, `scheduledEpochMinute`)")
+                rawDb.execSQL("CREATE TABLE IF NOT EXISTS `app_meta` (`key` TEXT NOT NULL, `streakDays` INTEGER NOT NULL, PRIMARY KEY(`key`))")
+                rawDb.execSQL("CREATE TABLE IF NOT EXISTS `bag_folder` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `sortOrder` INTEGER NOT NULL, `createdAtEpochMinute` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                rawDb.execSQL("CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY, identity_hash TEXT)")
+                rawDb.execSQL("INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES(42, 'd8c2e4ca7e89e31ae934e5064c44022a')")
+                rawDb.execSQL(
+                    "INSERT INTO active_medication (id, itemSeq, name, ingredientCode, ingredientName, efficacyGroup, oneLineEfficacy, cautionTag, isExtendedRelease, pillImageUrl, catalogRevision, drugClass, remainingDoses, totalDoses, dailyCount, nextAlarmEpochMinute, syncedAtEpochMinute, prescriptionId, mealRelation, bagTitle, cardGroupId, folderId, originalFolderId, sortOrder, alarmEnabled, lastTakenAtEpochMinute, completedAtEpochMinute) " +
+                        "VALUES ('m1', '202100001', '타이레놀정', 'INGR_1', '아세트아미노펜', '해열진통', '두통 완화', NULL, 0, NULL, 'v1', '일반의약품', 3, 9, 3, 1000, 900, 'rx1', '식후 30분', '감기 봉투', 'grp1', NULL, NULL, 0, 1, NULL, NULL)",
+                )
+                rawDb.version = 3
+            }
+
+            // Reopen with Room v4 + MIGRATION_3_4 (validates full schema hash + preserved row)
+            val migratedDb = Room.databaseBuilder(context, PillLightDatabase::class.java, tempFile.absolutePath)
+                .allowMainThreadQueries()
+                .addMigrations(MIGRATION_3_4)
+                .build()
+            try {
+                val rows = RoomMedicationRepository(migratedDb.medicationDao()).getActiveMedications()
+                assertEquals(1, rows.size)
+                assertEquals(MedicationId("m1"), rows.single().id)
+                assertEquals("타이레놀정", rows.single().drug.name)
+                assertNull(rows.single().customScheduleSpec)
+            } finally {
+                migratedDb.close()
+            }
+        } finally {
+            tempFile.delete()
+            File("${tempFile.absolutePath}-wal").delete()
+            File("${tempFile.absolutePath}-shm").delete()
+        }
+    }
+}

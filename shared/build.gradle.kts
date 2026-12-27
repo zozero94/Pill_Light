@@ -64,6 +64,15 @@ kotlin {
         }
         commonTest.dependencies {
             implementation(kotlin("test"))
+            implementation(project(":core:testing"))
+            implementation(libs.kotlin.coroutines.test)
+        }
+        if (!isIosOnly) {
+            androidUnitTest.dependencies {
+                implementation(libs.androidx.room.runtime)
+                implementation(libs.androidx.sqlite.bundled)
+                implementation(libs.robolectric)
+            }
         }
     }
 }
