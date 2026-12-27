@@ -55,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import zero.friends.pilllight.core.designsystem.PillThumbnail
+import zero.friends.pilllight.core.designsystem.YakAddDrugOutlineButton
 import zero.friends.pilllight.core.designsystem.YakAnimatedBottomSheet
 import zero.friends.pilllight.core.designsystem.YakChevronDownIcon
 import zero.friends.pilllight.core.designsystem.YakCloseIconButton
@@ -434,27 +435,11 @@ fun BagDetailScreen(
                     }
 
                     if (!state.isCompleted) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(YakColors.CardWhite)
-                                .border(1.dp, YakColors.SafeGreen.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
-                                .clickable(enabled = !state.isMutating, role = Role.Button) {
-                                    onIntent(BagDetailIntent.OpenAddDrugSearch)
-                                }
-                                .padding(horizontal = 16.dp, vertical = 12.dp)
-                                .testTag(YakTestTags.BAG_DETAIL_ADD_DRUG_BTN),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = "+ 약 추가하기",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = YakColors.OnSafeGreenTint,
-                            )
-                        }
+                        YakAddDrugOutlineButton(
+                            onClick = { onIntent(BagDetailIntent.OpenAddDrugSearch) },
+                            enabled = !state.isMutating,
+                            testTag = YakTestTags.BAG_DETAIL_ADD_DRUG_BTN,
+                        )
                     }
                 }
 

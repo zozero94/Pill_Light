@@ -124,6 +124,10 @@ internal sealed interface QuickSearchModalState {
     data object Hidden : QuickSearchModalState
     data class AddMedication(val sessionId: Int, val targetFolderId: FolderId?) : QuickSearchModalState
     data class AddToBag(val sessionId: Int, val cardGroupId: CardGroupId) : QuickSearchModalState
+    data class AddToDurBag(
+        val sessionId: Int,
+        val existingDrugPairs: List<Pair<String, String>>,
+    ) : QuickSearchModalState
     data class ReplaceDurDrug(val sessionId: Int, val targetItemSeq: ItemSeq) : QuickSearchModalState
 }
 
@@ -133,6 +137,15 @@ internal val QuickSearchModalStateSaver: Saver<QuickSearchModalState, Any> = lis
             QuickSearchModalState.Hidden -> listOf("hidden")
             is QuickSearchModalState.AddMedication -> listOf("add", state.sessionId, state.targetFolderId?.value)
             is QuickSearchModalState.AddToBag -> listOf("add_to_bag", state.sessionId, state.cardGroupId.value)
+            is QuickSearchModalState.AddToDurBag -> buildList {
+                add("add_to_dur")
+                add(state.sessionId)
+                add(state.existingDrugPairs.size)
+                for ((seq, name) in state.existingDrugPairs) {
+                    add(seq)
+                    add(name)
+                }
+            }
             is QuickSearchModalState.ReplaceDurDrug -> listOf("replace", state.sessionId, state.targetItemSeq.value)
         }
     },
@@ -151,6 +164,23 @@ internal val QuickSearchModalStateSaver: Saver<QuickSearchModalState, Any> = lis
                     )
                 } else {
                     QuickSearchModalState.Hidden
+                }
+            }
+            "add_to_dur" -> {
+                val sessionId = saved.getOrNull(1) as? Int
+                val pairCount = (saved.getOrNull(2) as? Int)?.coerceAtLeast(0)
+                if (sessionId == null || pairCount == null) {
+                    QuickSearchModalState.Hidden
+                } else {
+                    val pairs = buildList {
+                        for (i in 0 until pairCount) {
+                            val base = 3 + i * 2
+                            val seq = saved.getOrNull(base) as? String ?: break
+                            val name = saved.getOrNull(base + 1) as? String ?: break
+                            add(seq to name)
+                        }
+                    }
+                    QuickSearchModalState.AddToDurBag(sessionId = sessionId, existingDrugPairs = pairs)
                 }
             }
             "replace" -> {
@@ -207,9 +237,10 @@ internal fun decodeBagDetailTarget(raw: String): BagDetailTarget? = when {
     else -> null
 }
 
-private sealed interface PendingDurReplacement {
-    data object None : PendingDurReplacement
-    data class Ready(val targetItemSeq: ItemSeq, val replacement: DrugSummary) : PendingDurReplacement
+private sealed interface PendingDurDrugMutation {
+    data object None : PendingDurDrugMutation
+    data class Replace(val targetItemSeq: ItemSeq, val replacement: DrugSummary) : PendingDurDrugMutation
+    data class Add(val drug: DrugSummary) : PendingDurDrugMutation
 }
 
 private enum class InAppCameraPermissionFlow {
@@ -268,8 +299,8 @@ fun PillLightApp(
     var quickSearchModal by rememberSaveable(stateSaver = QuickSearchModalStateSaver) {
         mutableStateOf<QuickSearchModalState>(QuickSearchModalState.Hidden)
     }
-    var pendingDurReplacement by remember {
-        mutableStateOf<PendingDurReplacement>(PendingDurReplacement.None)
+    var pendingDurDrugMutation by remember {
+        mutableStateOf<PendingDurDrugMutation>(PendingDurDrugMutation.None)
     }
     var cameraPermissionFlowName by rememberSaveable { mutableStateOf(InAppCameraPermissionFlow.IDLE.name) }
 
@@ -396,6 +427,7 @@ fun PillLightApp(
             QuickSearchModalState.Hidden -> null
             is QuickSearchModalState.AddMedication -> m.sessionId
             is QuickSearchModalState.AddToBag -> m.sessionId
+            is QuickSearchModalState.AddToDurBag -> m.sessionId
             is QuickSearchModalState.ReplaceDurDrug -> m.sessionId
         },
     )
@@ -418,7 +450,10 @@ fun PillLightApp(
         ) {
             quickSearchModal = QuickSearchModalState.Hidden
         }
-        if (currentRoute != AppRootRoute.DUR_RESULT && quickSearchModal is QuickSearchModalState.ReplaceDurDrug) {
+        if (currentRoute != AppRootRoute.DUR_RESULT &&
+            (quickSearchModal is QuickSearchModalState.ReplaceDurDrug ||
+                quickSearchModal is QuickSearchModalState.AddToDurBag)
+        ) {
             quickSearchModal = QuickSearchModalState.Hidden
         }
         if (currentRoute != AppRootRoute.BAG_DETAIL && quickSearchModal is QuickSearchModalState.AddToBag) {
@@ -975,6 +1010,15 @@ fun PillLightApp(
                                     AnalyticsRegistry.current().logEvent("dur_quick_add_tapped")
                                 }
 
+                                is DurResultEffect.OpenAddDrugSearch -> {
+                                    AnalyticsRegistry.current().logEvent("dur_add_drug_tapped")
+                                    quickSearchSessionSeq += 1
+                                    quickSearchModal = QuickSearchModalState.AddToDurBag(
+                                        sessionId = quickSearchSessionSeq,
+                                        existingDrugPairs = eff.existingDrugPairs,
+                                    )
+                                }
+
                                 is DurResultEffect.OpenReplaceDrugSearch -> {
                                     AnalyticsRegistry.current().logEvent("dur_unverified_edit_tapped")
                                     quickSearchSessionSeq += 1
@@ -985,7 +1029,9 @@ fun PillLightApp(
                                 }
 
                                 is DurResultEffect.ScanFailed -> {
-                                    if (quickSearchModal is QuickSearchModalState.ReplaceDurDrug) {
+                                    if (quickSearchModal is QuickSearchModalState.ReplaceDurDrug ||
+                                        quickSearchModal is QuickSearchModalState.AddToDurBag
+                                    ) {
                                         quickSearchModal = QuickSearchModalState.Hidden
                                     }
                                     val tracker = AnalyticsRegistry.current()
@@ -1022,15 +1068,20 @@ fun PillLightApp(
                         }
                     }
 
-                    LaunchedEffect(durVm, pendingDurReplacement) {
-                        val pending = pendingDurReplacement as? PendingDurReplacement.Ready ?: return@LaunchedEffect
-                        durVm.onIntent(
-                            DurResultIntent.ReplaceRecognizedDrug(
-                                oldItemSeq = pending.targetItemSeq,
-                                replacement = pending.replacement,
-                            ),
-                        )
-                        pendingDurReplacement = PendingDurReplacement.None
+                    LaunchedEffect(durVm, pendingDurDrugMutation) {
+                        when (val pending = pendingDurDrugMutation) {
+                            PendingDurDrugMutation.None -> return@LaunchedEffect
+                            is PendingDurDrugMutation.Replace -> durVm.onIntent(
+                                DurResultIntent.ReplaceRecognizedDrug(
+                                    oldItemSeq = pending.targetItemSeq,
+                                    replacement = pending.replacement,
+                                ),
+                            )
+                            is PendingDurDrugMutation.Add -> durVm.onIntent(
+                                DurResultIntent.AddRecognizedDrug(drug = pending.drug),
+                            )
+                        }
+                        pendingDurDrugMutation = PendingDurDrugMutation.None
                     }
 
                     DurResultScreen(
@@ -1135,6 +1186,7 @@ fun PillLightApp(
 
             is QuickSearchModalState.AddMedication,
             is QuickSearchModalState.AddToBag,
+            is QuickSearchModalState.AddToDurBag,
             is QuickSearchModalState.ReplaceDurDrug,
             -> {
                 val (sessionId, purpose) = when (modal) {
@@ -1143,6 +1195,9 @@ fun PillLightApp(
                     )
                     is QuickSearchModalState.AddToBag -> modal.sessionId to SearchPurpose.AddToBag(
                         cardGroupId = modal.cardGroupId,
+                    )
+                    is QuickSearchModalState.AddToDurBag -> modal.sessionId to SearchPurpose.AddToScannedBag(
+                        existingDrugPairs = modal.existingDrugPairs,
                     )
                     is QuickSearchModalState.ReplaceDurDrug -> modal.sessionId to SearchPurpose.ReplaceScannedDrug(
                         targetItemSeq = modal.targetItemSeq,
@@ -1174,12 +1229,20 @@ fun PillLightApp(
                                 quickSearchModal = QuickSearchModalState.Hidden
                             }
 
+                            is DrugSelectionResult.SelectedForScannedBag -> {
+                                if (modal is QuickSearchModalState.AddToDurBag) {
+                                    AnalyticsRegistry.current().logEvent("dur_drug_added")
+                                    pendingDurDrugMutation = PendingDurDrugMutation.Add(drug = result.drug)
+                                }
+                                quickSearchModal = QuickSearchModalState.Hidden
+                            }
+
                             is DrugSelectionResult.Replaced -> {
                                 if (modal is QuickSearchModalState.ReplaceDurDrug &&
                                     result.targetItemSeq == modal.targetItemSeq
                                 ) {
                                     AnalyticsRegistry.current().logEvent("dur_unverified_drug_replaced")
-                                    pendingDurReplacement = PendingDurReplacement.Ready(
+                                    pendingDurDrugMutation = PendingDurDrugMutation.Replace(
                                         targetItemSeq = result.targetItemSeq,
                                         replacement = result.drug,
                                     )
@@ -1204,6 +1267,10 @@ fun PillLightApp(
                         when (eff) {
                             is MedicineSearchEffect.DrugAdded -> {
                                 completeModal(DrugSelectionResult.Added(eff.drugName))
+                            }
+
+                            is MedicineSearchEffect.DrugSelectedForScannedBag -> {
+                                completeModal(DrugSelectionResult.SelectedForScannedBag(drug = eff.drug))
                             }
 
                             is MedicineSearchEffect.DrugSelectedForReplace -> {

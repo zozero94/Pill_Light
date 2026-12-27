@@ -279,6 +279,7 @@ object YakTestTags {
     const val DUR_RETRY_CAPTURE_BTN = "dur_retry_capture_btn"
     const val DUR_DISMISS_WITHOUT_ALARM_BTN = "dur_dismiss_without_alarm_btn"
     const val DUR_QUICK_ADD_BTN = "dur_quick_add_btn"
+    const val DUR_ADD_DRUG_BTN = "dur_add_drug_btn"
     const val DUR_CUSTOM_SCHEDULE_BTN = "dur_custom_schedule_btn"
     const val CUSTOM_SCHEDULE_BACK_BTN = "custom_schedule_back_btn"
     const val CUSTOM_SCHEDULE_START_TODAY_BTN = "custom_schedule_start_today_btn"

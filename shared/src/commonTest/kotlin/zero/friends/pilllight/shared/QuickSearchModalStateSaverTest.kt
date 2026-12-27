@@ -18,6 +18,11 @@ class QuickSearchModalStateSaverTest {
             QuickSearchModalState.AddMedication(sessionId = 1, targetFolderId = null),
             QuickSearchModalState.AddMedication(sessionId = 2, targetFolderId = FolderId("folder-vit")),
             QuickSearchModalState.AddToBag(sessionId = 4, cardGroupId = CardGroupId("grp-cold")),
+            QuickSearchModalState.AddToDurBag(
+                sessionId = 5,
+                existingDrugPairs = listOf("100" to "타이레놀정", "200" to "레바미피드정"),
+            ),
+            QuickSearchModalState.AddToDurBag(sessionId = 6, existingDrugPairs = emptyList()),
             QuickSearchModalState.ReplaceDurDrug(sessionId = 3, targetItemSeq = ItemSeq("ocr_keltu")),
         )
 
@@ -57,6 +62,14 @@ class QuickSearchModalStateSaverTest {
         assertEquals(
             QuickSearchModalState.Hidden,
             QuickSearchModalStateSaver.restore(listOf("add_to_bag")),
+        )
+        assertEquals(
+            QuickSearchModalState.Hidden,
+            QuickSearchModalStateSaver.restore(listOf("add_to_dur", "bad")),
+        )
+        assertEquals(
+            QuickSearchModalState.AddToDurBag(sessionId = 8, existingDrugPairs = listOf("100" to "약A")),
+            QuickSearchModalStateSaver.restore(listOf("add_to_dur", 8, 2, "100", "약A", "truncated")),
         )
     }
 }

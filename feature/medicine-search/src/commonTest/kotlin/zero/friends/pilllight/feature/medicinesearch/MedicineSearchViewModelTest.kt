@@ -648,4 +648,51 @@ class MedicineSearchViewModelTest {
         assertEquals(DrugSelectionState.Idle, failVm.state.value.selectionState)
         assertEquals(YakLoadingDialogState.Hidden, failVm.state.value.toLoadingDialogState())
     }
+
+    @Test
+    fun addToScannedBagBlocksDuplicateBeforeEnrichAndReturnsEnrichedDrug() = runTest(dispatcher) {
+        val existingDrug = DrugSummary(ItemSeq("1"), "타이레놀정 500mg")
+        val newDrug = DrugSummary(ItemSeq("2"), "레바미피드정 100mg")
+        val enrichedNewDrug = newDrug.copy(oneLineEfficacy = "위 점막 보호")
+        var enrichCallCount = 0
+        val catalog = object : DrugCatalogRepository {
+            override suspend fun getAllDrugs(): List<DrugSummary> = listOf(existingDrug, newDrug)
+            override suspend fun getContraindicationPairs(): Set<Pair<IngredientCode, IngredientCode>> = emptySet()
+            override suspend fun enrichDrugForRegistration(drug: DrugSummary): DrugSummary {
+                enrichCallCount += 1
+                return enrichedNewDrug
+            }
+        }
+        val vm = MedicineSearchViewModel(
+            searchDrugsUseCase = SearchDrugsByChoseongUseCase(catalog),
+            medicationRepository = FakeMedicationRepository(),
+            clockProvider = FakeClockProvider(),
+            drugCatalogRepository = catalog,
+            purpose = SearchPurpose.AddToScannedBag(
+                existingDrugPairs = listOf("1" to "타이레놀정 500mg"),
+            ),
+            initialSessionId = 77,
+        )
+
+        vm.onIntent(MedicineSearchIntent.AddDrug(existingDrug))
+        advanceUntilIdle()
+        assertEquals(0, enrichCallCount)
+        assertEquals(MedicineSearchNotice.AlreadyInBag(existingDrug.name), vm.state.value.notice)
+        assertEquals(DrugSelectionState.Idle, vm.state.value.selectionState)
+
+        vm.onIntent(MedicineSearchIntent.AddDrug(newDrug))
+        advanceUntilIdle()
+        assertEquals(1, enrichCallCount)
+        assertEquals(
+            DrugSelectionState.Completed(
+                itemSeq = newDrug.itemSeq,
+                result = DrugSelectionResult.SelectedForScannedBag(enrichedNewDrug),
+            ),
+            vm.state.value.selectionState,
+        )
+        assertEquals(
+            MedicineSearchEffect.DrugSelectedForScannedBag(sessionId = 77, drug = enrichedNewDrug),
+            vm.effect.first(),
+        )
+    }
 }

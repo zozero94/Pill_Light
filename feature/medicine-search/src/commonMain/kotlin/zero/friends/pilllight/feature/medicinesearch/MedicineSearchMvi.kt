@@ -90,6 +90,7 @@ import zero.friends.pilllight.domain.repository.AlarmScheduler
 import zero.friends.pilllight.domain.repository.DrugCatalogRepository
 import zero.friends.pilllight.domain.repository.MedicationRepository
 import zero.friends.pilllight.domain.usecase.SearchDrugsByChoseongUseCase
+import zero.friends.pilllight.domain.usecase.isDuplicateDrugFields
 import zero.friends.pilllight.domain.usecase.isDuplicateDrugInBag
 
 private const val MAX_DISPLAY_RESULTS = 20
@@ -121,6 +122,10 @@ sealed interface SearchPurpose {
         val cardGroupId: CardGroupId,
     ) : SearchPurpose
 
+    data class AddToScannedBag(
+        val existingDrugPairs: List<Pair<String, String>> = emptyList(),
+    ) : SearchPurpose
+
     data class ReplaceScannedDrug(
         val targetItemSeq: ItemSeq,
         val initialQuery: String = "",
@@ -129,6 +134,7 @@ sealed interface SearchPurpose {
 
 sealed interface DrugSelectionResult {
     data class Added(val drugName: String) : DrugSelectionResult
+    data class SelectedForScannedBag(val drug: DrugSummary) : DrugSelectionResult
     data class Replaced(val targetItemSeq: ItemSeq, val drug: DrugSummary) : DrugSelectionResult
 }
 
@@ -189,7 +195,9 @@ internal fun MedicineSearchUiState.toLoadingDialogState(): YakLoadingDialogState
     } else {
         when (purpose) {
             is SearchPurpose.ReplaceScannedDrug -> ReplaceLoadingDialogState
-            is SearchPurpose.AddToBag -> AddToBagLoadingDialogState
+            is SearchPurpose.AddToBag,
+            is SearchPurpose.AddToScannedBag,
+            -> AddToBagLoadingDialogState
             is SearchPurpose.AddMedication -> AddMedicationLoadingDialogState
         }
     }
@@ -204,6 +212,10 @@ sealed interface MedicineSearchIntent : UiIntent {
 sealed interface MedicineSearchEffect : UiEffect {
     val sessionId: Int
     data class DrugAdded(override val sessionId: Int, val drugName: String) : MedicineSearchEffect
+    data class DrugSelectedForScannedBag(
+        override val sessionId: Int,
+        val drug: DrugSummary,
+    ) : MedicineSearchEffect
     data class DrugSelectedForReplace(
         override val sessionId: Int,
         val targetItemSeq: ItemSeq,
@@ -328,7 +340,9 @@ class MedicineSearchViewModel(
                         }
                     else -> content
                 }
-                val initialSelectionState = if (purpose is SearchPurpose.AddToBag) {
+                val initialSelectionState = if (
+                    purpose is SearchPurpose.AddToBag || purpose is SearchPurpose.AddToScannedBag
+                ) {
                     DrugSelectionState.CheckingLocal(originalDrug.itemSeq)
                 } else {
                     DrugSelectionState.Submitting(originalDrug.itemSeq)
@@ -359,6 +373,22 @@ class MedicineSearchViewModel(
                             updateState {
                                 copy(selectionState = DrugSelectionState.Submitting(originalDrug.itemSeq))
                             }
+                        } else if (purpose is SearchPurpose.AddToScannedBag) {
+                            if (
+                                isDuplicateDrugFields(
+                                    existingPairs = purpose.existingDrugPairs,
+                                    candidateItemSeq = originalDrug.itemSeq.value,
+                                    candidateName = originalDrug.name,
+                                )
+                            ) {
+                                updateState {
+                                    copy(notice = MedicineSearchNotice.AlreadyInBag(originalDrug.name))
+                                }
+                                return@launch
+                            }
+                            updateState {
+                                copy(selectionState = DrugSelectionState.Submitting(originalDrug.itemSeq))
+                            }
                         }
 
                         val resolvedDrug = try {
@@ -370,6 +400,39 @@ class MedicineSearchViewModel(
                         }
                         if (currentState.sessionId != capturedSessionId) return@launch
                         when (purpose) {
+                            is SearchPurpose.AddToScannedBag -> {
+                                if (
+                                    isDuplicateDrugFields(
+                                        existingPairs = purpose.existingDrugPairs,
+                                        candidateItemSeq = resolvedDrug.itemSeq.value,
+                                        candidateName = resolvedDrug.name,
+                                    )
+                                ) {
+                                    if (currentState.sessionId == capturedSessionId) {
+                                        updateState {
+                                            copy(notice = MedicineSearchNotice.AlreadyInBag(resolvedDrug.name))
+                                        }
+                                    }
+                                    return@launch
+                                }
+                                val result = DrugSelectionResult.SelectedForScannedBag(drug = resolvedDrug)
+                                updateState {
+                                    copy(
+                                        selectionState = DrugSelectionState.Completed(
+                                            itemSeq = originalDrug.itemSeq,
+                                            result = result,
+                                        ),
+                                    )
+                                }
+                                sendEffect(
+                                    MedicineSearchEffect.DrugSelectedForScannedBag(
+                                        sessionId = capturedSessionId,
+                                        drug = resolvedDrug,
+                                    ),
+                                )
+                                return@launch
+                            }
+
                             is SearchPurpose.ReplaceScannedDrug -> {
                                 val result = DrugSelectionResult.Replaced(
                                     targetItemSeq = purpose.targetItemSeq,
@@ -604,7 +667,9 @@ fun MedicineSearchScreen(
                 Text(
                     text = when (state.purpose) {
                         is SearchPurpose.ReplaceScannedDrug -> "약 이름 찾아 바꾸기"
-                        is SearchPurpose.AddToBag -> "이 약봉투에 약 추가"
+                        is SearchPurpose.AddToBag,
+                        is SearchPurpose.AddToScannedBag,
+                        -> "이 약봉투에 약 추가"
                         is SearchPurpose.AddMedication -> "약·영양제 추가"
                     },
                     fontSize = 18.sp,
@@ -726,6 +791,7 @@ fun MedicineSearchScreen(
                     is SearchPurpose.ReplaceScannedDrug ->
                         "바꿀 약 이름을 입력해 보세요" to "약봉투에 적힌 제품명 2글자 이상을 입력해 주세요"
                     is SearchPurpose.AddToBag,
+                    is SearchPurpose.AddToScannedBag,
                     is SearchPurpose.AddMedication,
                     -> "약 이름이나 성분을 입력해 보세요" to "식약처 의약품·영양제를 2글자 이상으로 찾을 수 있어요"
                 }

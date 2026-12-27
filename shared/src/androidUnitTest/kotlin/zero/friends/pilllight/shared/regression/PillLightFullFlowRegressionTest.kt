@@ -418,4 +418,37 @@ class PillLightFullFlowRegressionTest {
             assertEquals(emptyList(), harness.alarmScheduler.syncedUnifiedSlots.last())
         }
     }
+
+    @Test
+    fun durResultAddDrugReevaluatesAndRegistersCombinedPrescription() = runTest(dispatcher) {
+        val clock = MutableClockProvider(epochMinutes = kstDayStart + 10.hours, hour = 10, minute = 0)
+        val extraDrug = DrugSummary(
+            ItemSeq("300"),
+            "레바미피드정",
+            IngredientCode("INGR_REBA"),
+            "레바미피드",
+            "위장보호",
+            "위 점막 보호",
+        )
+        PillLightRegressionHarness(
+            dispatcher = dispatcher,
+            clock = clock,
+            drugs = listOf(coldDrug, extraDrug),
+            parsedPrescription = ScannedPrescription(listOf(coldDrug), dailyCount = 3, totalDays = 3),
+        ).use { harness ->
+            val durVm = harness.createDurResultVm()
+            durVm.onIntent(DurResultIntent.StartAnalysis)
+            advanceUntilIdle()
+            durVm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+
+            durVm.onIntent(DurResultIntent.AddRecognizedDrug(extraDrug))
+            advanceUntilIdle()
+            durVm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+            durVm.onIntent(DurResultIntent.ConfirmRegisterAlarms)
+            advanceUntilIdle()
+
+            val saved = harness.medicationRepository.getActiveMedications()
+            assertEquals(setOf(coldDrug.itemSeq, extraDrug.itemSeq), saved.map { it.drug.itemSeq }.toSet())
+        }
+    }
 }

@@ -795,4 +795,53 @@ class DurResultViewModelTest {
         assertEquals(false, settled.content.hasBlockingConflicts)
         assertEquals(2, settled.content.safeDrugs.size)
     }
+
+    @Test
+    fun addRecognizedDrugReevaluatesDurAndIgnoresDuplicates() = runTest(dispatcher) {
+        val aspirin = DrugSummary(ItemSeq("1"), "아스피린프로텍트정", IngredientCode("INGR_ASPI"), "아스피린", "항혈전", "혈전 예방")
+        val ibuprofen = DrugSummary(ItemSeq("2"), "이부프로펜정", IngredientCode("INGR_IBUP"), "이부프로펜", "소염진통", "통증 완화")
+        val vitamin = DrugSummary(ItemSeq("3"), "비타민D", IngredientCode("INGR_VITD"), "비타민D", "영양제", "뼈 건강")
+        val catalog = FakeDrugCatalogRepository(
+            contraindications = setOf(IngredientCode("INGR_IBUP") to IngredientCode("INGR_ASPI")),
+        )
+        val medRepo = FakeMedicationRepository()
+        val vm = DurResultViewModel(
+            bagScannerRepository = FakeBagScannerRepository(
+                ScannedPrescription(listOf(aspirin), dailyCount = 1, totalDays = 3),
+            ),
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(catalog),
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(10 * 60L), hour = 10, minute = 0),
+        )
+        vm.onIntent(DurResultIntent.StartAnalysis)
+        advanceUntilIdle()
+        vm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+        assertEquals(DurSignal.SAFE, vm.state.value.durResult.overallSignal)
+
+        vm.onIntent(DurResultIntent.RequestAddDrug)
+        assertEquals(
+            DurResultEffect.OpenAddDrugSearch(listOf("1" to "아스피린프로텍트정")),
+            vm.effect.first(),
+        )
+
+        // Duplicate ignored without re-spinning
+        vm.onIntent(DurResultIntent.AddRecognizedDrug(aspirin))
+        assertTrue(vm.state.value.phase is DurAnalysisPhase.Settled)
+        assertEquals(1, vm.state.value.prescription?.drugs?.size)
+
+        // Adding safe vitamin keeps SAFE and updates list
+        vm.onIntent(DurResultIntent.AddRecognizedDrug(vitamin))
+        advanceUntilIdle()
+        assertEquals(2, vm.state.value.prescription?.drugs?.size)
+        assertEquals(DurSignal.SAFE, vm.state.value.durResult.overallSignal)
+        vm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+
+        // Adding conflicting ibuprofen flips DUR signal to DANGER
+        vm.onIntent(DurResultIntent.AddRecognizedDrug(ibuprofen))
+        advanceUntilIdle()
+        assertEquals(3, vm.state.value.prescription?.drugs?.size)
+        assertEquals(DurSignal.DANGER, vm.state.value.durResult.overallSignal)
+        assertTrue(vm.state.value.hasBlockingConflicts)
+    }
 }

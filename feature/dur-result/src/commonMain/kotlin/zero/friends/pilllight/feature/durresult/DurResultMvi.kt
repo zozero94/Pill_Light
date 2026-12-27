@@ -89,6 +89,7 @@ import kotlinx.coroutines.launch
 import zero.friends.pilllight.core.designsystem.DurRouletteLottie
 import zero.friends.pilllight.core.designsystem.DurRoulettePhase
 import zero.friends.pilllight.core.designsystem.PillThumbnail
+import zero.friends.pilllight.core.designsystem.YakAddDrugOutlineButton
 import zero.friends.pilllight.core.designsystem.YakCollapsingTopBarContainer
 import zero.friends.pilllight.core.designsystem.YakColors
 import zero.friends.pilllight.core.designsystem.YakCustomScheduleScreen
@@ -121,6 +122,7 @@ import zero.friends.pilllight.domain.repository.BagScannerRepository
 import zero.friends.pilllight.domain.repository.MedicationRepository
 import zero.friends.pilllight.domain.usecase.DoseScheduleCalculator
 import zero.friends.pilllight.domain.usecase.EvaluateDurSignalUseCase
+import zero.friends.pilllight.domain.usecase.isDuplicateDrugInBag
 
 private val DurBadgeBg = Color(0xFF7FFC97)
 private val DurBadgeText = Color(0xFF005320)
@@ -289,6 +291,8 @@ sealed interface DurResultIntent : UiIntent {
     data class ApplyCustomSchedule(val spec: CustomScheduleSpec) : DurResultIntent
     data object DismissTooltip : DurResultIntent
     data class RemoveRecognizedDrug(val itemSeq: ItemSeq) : DurResultIntent
+    data object RequestAddDrug : DurResultIntent
+    data class AddRecognizedDrug(val drug: DrugSummary) : DurResultIntent
     data class RequestReplaceDrug(val drug: DrugSummary) : DurResultIntent
     data class ReplaceRecognizedDrug(val oldItemSeq: ItemSeq, val replacement: DrugSummary) : DurResultIntent
     data object RetryCapture : DurResultIntent
@@ -302,6 +306,7 @@ sealed interface DurResultEffect : UiEffect {
     data object NavigateBackToCamera : DurResultEffect
     data object Dismissed : DurResultEffect
     data object NavigateToQuickAdd : DurResultEffect
+    data class OpenAddDrugSearch(val existingDrugPairs: List<Pair<String, String>>) : DurResultEffect
     data class OpenReplaceDrugSearch(val targetDrug: DrugSummary) : DurResultEffect
     data class ScanFailed(val errorCode: String, val isSystemFailure: Boolean) : DurResultEffect
     data class RegistrationFailed(
@@ -354,6 +359,16 @@ class DurResultViewModel(
             }
 
             is DurResultIntent.RemoveRecognizedDrug -> removeRecognizedDrug(intent.itemSeq)
+            DurResultIntent.RequestAddDrug -> {
+                if (currentState.phase is DurAnalysisPhase.RegisteringAlarms || currentState.isReevaluating) return
+                val drugs = currentState.prescription?.drugs ?: return
+                sendEffect(
+                    DurResultEffect.OpenAddDrugSearch(
+                        existingDrugPairs = drugs.map { it.itemSeq.value to it.name },
+                    ),
+                )
+            }
+            is DurResultIntent.AddRecognizedDrug -> addRecognizedDrug(intent.drug)
             is DurResultIntent.RequestReplaceDrug -> {
                 if (currentState.phase is DurAnalysisPhase.RegisteringAlarms) return
                 sendEffect(DurResultEffect.OpenReplaceDrugSearch(intent.drug))
@@ -482,6 +497,62 @@ class DurResultViewModel(
                         isSystemFailure = isSystemFailure,
                     ),
                 )
+            }
+        }
+    }
+
+    private fun addRecognizedDrug(drug: DrugSummary) {
+        if (currentState.phase is DurAnalysisPhase.RegisteringAlarms) return
+        val currentContent = currentState.evaluatedContent ?: return
+        val currentPrescription = currentContent.prescription
+        if (isDuplicateDrugInBag(currentPrescription.drugs, drug)) return
+
+        val updatedDrugs = currentPrescription.drugs + drug
+        val nextGeneration = currentState.durCheckGeneration + 1
+        val updatedContent = currentContent.copy(
+            prescription = currentPrescription.copy(drugs = updatedDrugs),
+            isTooltipVisible = false,
+        )
+        reevaluateJob?.cancel()
+        updateState {
+            copy(phase = DurAnalysisPhase.Reevaluating(content = updatedContent, generation = nextGeneration))
+        }
+        reevaluateJob = viewModelScope.launch {
+            try {
+                val existing = medicationRepository.getActiveMedications()
+                    .filter { !it.isCompleted }
+                    .map { it.drug }
+                val latestContent = currentState.evaluatedContent ?: return@launch
+                val updatedDur = evaluateDurSignalUseCase(latestContent.prescription.drugs, existing)
+                val rec = latestContent.recommendation
+                updateState {
+                    val latest = evaluatedContent ?: return@updateState this
+                    if (phase !is DurAnalysisPhase.Reevaluating || durCheckGeneration != nextGeneration) {
+                        return@updateState this
+                    }
+                    copy(
+                        phase = DurAnalysisPhase.SpinningToResult(
+                            content = latest.copy(
+                                durResult = updatedDur,
+                                isTooltipVisible = updatedDur.alerts.isEmpty() &&
+                                    rec.showProximityTooltip &&
+                                    !rec.tooltipMessage.isNullOrBlank(),
+                            ),
+                            generation = nextGeneration,
+                        ),
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                updateState {
+                    val latest = evaluatedContent ?: return@updateState this
+                    if (phase is DurAnalysisPhase.Reevaluating && durCheckGeneration == nextGeneration) {
+                        copy(phase = DurAnalysisPhase.SpinningToResult(latest, nextGeneration))
+                    } else {
+                        this
+                    }
+                }
             }
         }
     }
@@ -973,7 +1044,7 @@ fun DurResultScreen(
                                         color = YakColors.TextPrimary,
                                     )
                                     Text(
-                                        text = "사진에 없는 약이 들어왔다면 제외를 눌러 빼주세요",
+                                        text = "빠진 약은 추가하고 잘못 들어온 약은 제외해 주세요",
                                         fontSize = 12.sp,
                                         color = YakColors.TextMuted,
                                     )
@@ -990,6 +1061,11 @@ fun DurResultScreen(
                                         },
                                     )
                                 }
+                                YakAddDrugOutlineButton(
+                                    onClick = { onIntent(DurResultIntent.RequestAddDrug) },
+                                    enabled = !state.isRegisteringAlarms && !state.isReevaluating,
+                                    testTag = YakTestTags.DUR_ADD_DRUG_BTN,
+                                )
                             }
                         }
 
