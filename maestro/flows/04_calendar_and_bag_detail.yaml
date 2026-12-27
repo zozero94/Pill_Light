@@ -1,0 +1,29 @@
+appId: ${APP_ID}
+---
+- launchApp:
+    clearState: true
+- tapOn:
+    id: "permission_allow_btn"
+- tapOn:
+    id: "home_open_monthly_calendar_btn"
+- assertVisible:
+    id: "calendar_month_label"
+- tapOn:
+    id: "calendar_prev_month_btn"
+- tapOn:
+    id: "calendar_today_btn"
+- tapOn:
+    id: "calendar_back_btn"
+- tapOn:
+    id: "nav_tab_my_bags"
+- assertVisible:
+    id: "my_bags_filter_all"
+- tapOn:
+    id: "my_bags_add_folder_btn"
+- tapOn:
+    id: "folder_name_input"
+- inputText: "임시"
+- tapOn:
+    id: "folder_name_clear_btn"
+- tapOn:
+    id: "folder_sheet_close_btn"
