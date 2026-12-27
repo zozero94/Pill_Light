@@ -78,7 +78,10 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -1843,8 +1846,19 @@ private fun FirstDoseSelectionCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+                val dangerHighlightColor = YakColors.OnDangerRedTint
                 Text(
-                    text = "약마다 복용 일수·횟수가 달라요. 알람은 아래 일정 하나로 같이 울려요.",
+                    text = buildAnnotatedString {
+                        withStyle(
+                            SpanStyle(
+                                color = dangerHighlightColor,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                        ) {
+                            append("약마다 복용 일수·횟수가 달라요.")
+                        }
+                        append(" 알람은 아래 일정 하나로 같이 울려요.")
+                    },
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     lineHeight = 18.sp,
