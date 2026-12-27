@@ -31,7 +31,7 @@ export const CAUTION_LINE_REGEX =
   /(중복\s*복용|병용\s*금지|함께\s*(복용하지|드시지)|복용하지\s*마|드시지\s*마|타\s*(진통제|해열제|감기약)|다른\s*(진통제|해열제|감기약)|등과\s*함께|등의?\s*(해열|진통|감기)|예\s*[:：]|성분이?\s*포함되어)/;
 
 const DOSAGE_UNIT_REGEX =
-  /(?:(?<![A-Za-z0-9])\d+(?:\.\d+)?(?:\s*\/\s*\d+(?:\.\d+)?)*\s*(?:mg|mcg|g|ml|iu|%|밀리리터|밀리그램|밀리그람|밀리그|밀리|밀(?=\s*$)|그램|그람|정|캡슐|포|회)(?:\s*\/\s*\d*(?:\.\d+)?\s*(?:mg|mcg|g|ml|iu|%|밀리리터|밀리그램|밀리그람|밀리그|밀리|그램|그람|정|캡슐|포)?)?|\d+(?:\.\d+)?(?:\s*\/\s*\d+(?:\.\d+)?)+)/gi;
+  /(?:(?<![A-Za-z0-9])\d+(?:\.\d+)?(?:\s*\/\s*\d+(?:\.\d+)?)*\s*(?:mg|mcg|g|ml|iu|%|밀리리터|밀리그램|밀리그람|밀리그|밀리리|밀리|밀(?=\s*$)|그램|그람|정|캡슐|포|회)(?:\s*\/\s*\d*(?:\.\d+)?\s*(?:mg|mcg|g|ml|iu|%|밀리리터|밀리그램|밀리그람|밀리그|밀리리|밀리|밀(?=\s*$)|그램|그람|정|캡슐|포)?)?|\d+(?:\.\d+)?(?:\s*\/\s*\d+(?:\.\d+)?)+)/gi;
 const TRAILING_BARE_FORM_DOSAGE_REGEX =
   /(정|트로키제|트로키|캡슐|캅셀|시럽|현탁액|내복액|점비액|점안액|점안제|점이액|비강분무액|비강분무제|분무액|흡입액|가글액|외용액|주사액|주사제|주사|주|엘릭서|과립|세립|산제|카타플라스마|플라스타|프라스타|연고|크림|패취|패치|좌제|좌약|가글|액|겔)\s*\d+(?:\.\d+)?(?:\s*\/\s*\d*(?:\.\d+)?)*\s*$/g;
 const FORM_SUFFIX_REGEX =
@@ -374,12 +374,12 @@ function isExactDosageMatch(scannedNums: string[], candNums: string[]): boolean 
 
 function extractPrimaryDosageUnit(name: string): string | null {
   const beforeParen = name.split(/[(\[]/)[0] ?? name;
-  const match = /\d+(?:\.\d+)?\s*(mcg|mg|밀리그램|밀리그람|밀리|g|그램|그람|ml|밀리리터|iu|%)/i.exec(beforeParen);
+  const match = /\d+(?:\.\d+)?\s*(mcg|mg|ml|밀리리터|밀리그램|밀리그람|밀리그|밀리리|밀리|g|그램|그람|iu|%)/i.exec(beforeParen);
   if (!match) return null;
   const unit = (match[1] ?? "").toLowerCase();
-  if (unit === "밀리그램" || unit === "밀리그람" || unit === "밀리") return "mg";
+  if (unit === "밀리리터" || unit === "밀리리") return "ml";
+  if (unit === "밀리그램" || unit === "밀리그람" || unit === "밀리그" || unit === "밀리") return "mg";
   if (unit === "그램" || unit === "그람") return "g";
-  if (unit === "밀리리터") return "ml";
   return unit;
 }
 
@@ -394,6 +394,9 @@ function isTypoDistanceAccepted(
   sameChoseong: boolean,
   unitsCompatible: boolean,
 ): boolean {
+  if (candStemLen === scannedStemLen && dist.rawJamoDist === 0) {
+    return unitsCompatible;
+  }
   if (scannedStemLen === 2) {
     if (candStemLen !== 2) return false;
     const oneJamoClose =
@@ -487,9 +490,12 @@ export function pickBestMasterTypoMatchWithMeta<T extends MasterTypoCandidate>(
   for (const cand of candidates) {
     const candName = cand.itemName ?? "";
     if (!candName) continue;
+    if (cand.formCat && cand.formCat !== "OTHER" && cand.formCat !== scannedForm) continue;
+    if (cand.isEr === 1 && !scannedIsEr) continue;
+
     const candStem = extractCoreProductStem(candName);
     const candStemLen = Array.from(candStem).length;
-    if (candStemLen < 2) continue;
+    if (candStemLen < 2 || Math.abs(candStemLen - scannedStemLen) > 1) continue;
 
     const candForm =
       cand.formCat && cand.formCat !== "OTHER"
@@ -506,6 +512,10 @@ export function pickBestMasterTypoMatchWithMeta<T extends MasterTypoCandidate>(
         ? cand.dosageKey.split("/").filter(Boolean)
         : extractDosageNumbers(candName);
     if (!isDosageCompatibleForTypo(scannedStemLen, scannedNums, candNums)) continue;
+
+    // Fast syllable edit-distance prune skips >90% of candidates before 2D jamo DP
+    const prelimSylDist = editDistance(scannedStem, candStem);
+    if (prelimSylDist > 2) continue;
 
     const dosageExact = isExactDosageMatch(scannedNums, candNums);
     const candUnit = extractPrimaryDosageUnit(candName);

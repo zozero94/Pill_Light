@@ -2437,9 +2437,8 @@ async function handleOcrCorrectionReport(
   console.log(
     JSON.stringify({
       event: "ocr_user_correction",
-      rawName,
+      rawLen: rawName.length,
       matchedItemSeq,
-      matchedName,
     }),
   );
 
@@ -2585,18 +2584,40 @@ async function resolveCanonicalFromDrugMaster(
   const stemLen = Array.from(stem).length;
   if (stemLen < 2) return null;
 
-  const exactRes = await db
-    .prepare(
-      `SELECT item_seq, item_name, stem, stem_len, form_cat, is_er, dosage_key,
-              ingr_name, drug_class, pill_image_url, permit_date
-       FROM drug_master
-       WHERE stem = ?1
-       LIMIT 30`,
-    )
-    .bind(stem)
-    .all<DrugMasterRow>();
+  const stemBounds = prefixRangeBounds(stem);
+  const exactStatements: D1PreparedStatement[] = [
+    db
+      .prepare(
+        `SELECT item_seq, item_name, stem, stem_len, form_cat, is_er, dosage_key,
+                ingr_name, drug_class, pill_image_url, permit_date
+         FROM drug_master
+         WHERE stem = ?1
+         LIMIT 30`,
+      )
+      .bind(stem),
+  ];
+  if (stemBounds) {
+    exactStatements.push(
+      db
+        .prepare(
+          `SELECT item_seq, item_name, stem, stem_len, form_cat, is_er, dosage_key,
+                  ingr_name, drug_class, pill_image_url, permit_date
+           FROM drug_master
+           WHERE item_name >= ?1 AND item_name < ?2
+           LIMIT 30`,
+        )
+        .bind(stemBounds.lower, stemBounds.upper),
+    );
+  }
+  const exactBatches = await db.batch<DrugMasterRow>(exactStatements);
+  const exactBySeq = new Map<string, DrugMasterRow>();
+  for (const batch of exactBatches) {
+    for (const row of batch.results ?? []) {
+      if (!exactBySeq.has(row.item_seq)) exactBySeq.set(row.item_seq, row);
+    }
+  }
 
-  const exactCandidates = (exactRes.results ?? []).filter((row) =>
+  const exactCandidates = Array.from(exactBySeq.values()).filter((row) =>
     isVerifiedProductNameMatch(rawName, row.item_name),
   );
   if (exactCandidates.length > 0) {
@@ -2629,16 +2650,17 @@ async function resolveCanonicalFromDrugMaster(
   const maxLen = stemLen + 1;
   const firstCharBounds = prefixRangeBounds(Array.from(stem)[0] ?? "");
 
+  const altFormCat = formCat === "LIQUID" ? "OTHER" : formCat;
   const statements: D1PreparedStatement[] = [
     db
       .prepare(
         `SELECT item_seq, item_name, stem, stem_len, form_cat, is_er, dosage_key,
                 ingr_name, drug_class, pill_image_url, permit_date
          FROM drug_master
-         WHERE form_cat = ?1 AND is_er = ?2 AND stem_len = ?3 AND vowels = ?4
+         WHERE form_cat IN (?1, ?2) AND is_er = ?3 AND stem_len = ?4 AND vowels = ?5
          LIMIT 60`,
       )
-      .bind(formCat, isEr, stemLen, vowels),
+      .bind(formCat, altFormCat, isEr, stemLen, vowels),
   ];
 
   if (firstCharBounds) {
@@ -2648,10 +2670,10 @@ async function resolveCanonicalFromDrugMaster(
           `SELECT item_seq, item_name, stem, stem_len, form_cat, is_er, dosage_key,
                   ingr_name, drug_class, pill_image_url, permit_date
            FROM drug_master
-           WHERE stem >= ?1 AND stem < ?2 AND form_cat = ?3 AND is_er = ?4 AND stem_len BETWEEN ?5 AND ?6
+           WHERE stem >= ?1 AND stem < ?2 AND form_cat IN (?3, ?4) AND is_er = ?5 AND stem_len BETWEEN ?6 AND ?7
            LIMIT 120`,
         )
-        .bind(firstCharBounds.lower, firstCharBounds.upper, formCat, isEr, minLen, maxLen),
+        .bind(firstCharBounds.lower, firstCharBounds.upper, formCat, altFormCat, isEr, minLen, maxLen),
     );
   }
 
@@ -2662,14 +2684,14 @@ async function resolveCanonicalFromDrugMaster(
           `SELECT item_seq, item_name, stem, stem_len, form_cat, is_er, dosage_key,
                   ingr_name, drug_class, pill_image_url, permit_date
            FROM drug_master
-           WHERE form_cat = ?1 AND is_er = ?2 AND dosage_key = ?3 AND stem_len BETWEEN ?4 AND ?5
+           WHERE form_cat IN (?1, ?2) AND is_er = ?3 AND dosage_key = ?4 AND stem_len BETWEEN ?5 AND ?6
            LIMIT 80`,
         )
-        .bind(formCat, isEr, dosageKey, minLen, maxLen),
+        .bind(formCat, altFormCat, isEr, dosageKey, minLen, maxLen),
     );
   }
 
-  if (stemLen >= 6) {
+  if (stemLen >= 4) {
     const stemChoseongBounds = prefixRangeBounds(extractChoseong(stem));
     if (stemChoseongBounds) {
       statements.push(
@@ -2705,7 +2727,9 @@ async function resolveCanonicalFromDrugMaster(
   }));
 
   const winner = pickBestMasterTypoMatchWithMeta(rawName, typoCandidates);
-  return winner ? { row: winner.candidate.row, recovered: true, visualCost: winner.visualCost } : null;
+  return winner
+    ? { row: winner.candidate.row, recovered: winner.rawJamoDist > 0, visualCost: winner.visualCost }
+    : null;
 }
 
 async function searchDrugMasterRows(
@@ -2837,14 +2861,22 @@ async function fetchMfdsPageWithTotal(
   }
 }
 
+interface ExistingMasterSnap {
+  item_name: string;
+  stem: string;
+  form_cat: string;
+  dosage_key: string;
+  ingr_name: string;
+  drug_class: string;
+  pill_image_url: string | null;
+  permit_date: string | null;
+}
+
 async function loadExistingMasterRowsBySeq(
   db: D1Database,
   itemSeqs: string[],
-): Promise<Map<string, { item_name: string; ingr_name: string; drug_class: string; pill_image_url: string | null; permit_date: string | null }>> {
-  const map = new Map<
-    string,
-    { item_name: string; ingr_name: string; drug_class: string; pill_image_url: string | null; permit_date: string | null }
-  >();
+): Promise<Map<string, ExistingMasterSnap>> {
+  const map = new Map<string, ExistingMasterSnap>();
   if (itemSeqs.length === 0) return map;
   const chunkSize = 80;
   for (let i = 0; i < itemSeqs.length; i += chunkSize) {
@@ -2852,19 +2884,13 @@ async function loadExistingMasterRowsBySeq(
     const placeholders = chunk.map((_, idx) => `?${idx + 1}`).join(", ");
     const res = await db
       .prepare(
-        `SELECT item_seq, item_name, ingr_name, drug_class, pill_image_url, permit_date
+        `SELECT item_seq, item_name, stem, form_cat, dosage_key,
+                ingr_name, drug_class, pill_image_url, permit_date
          FROM drug_master
          WHERE item_seq IN (${placeholders})`,
       )
       .bind(...chunk)
-      .all<{
-        item_seq: string;
-        item_name: string;
-        ingr_name: string;
-        drug_class: string;
-        pill_image_url: string | null;
-        permit_date: string | null;
-      }>();
+      .all<ExistingMasterSnap & { item_seq: string }>();
     for (const row of res.results ?? []) {
       map.set(row.item_seq, row);
     }
@@ -2980,9 +3006,13 @@ async function syncDrugMasterRollingChunk(env: WorkerEnv): Promise<void> {
     const effectiveImg = prev?.pill_image_url || imgUrl;
     const effectivePermitDate = permitDate || prev?.permit_date || null;
 
+    const idx = buildMasterIndexFields(itemName);
     if (
       prev &&
       prev.item_name === itemName &&
+      prev.stem === idx.stem &&
+      prev.form_cat === idx.formCat &&
+      prev.dosage_key === idx.dosageKey &&
       prev.ingr_name === effectiveIngr &&
       prev.drug_class === effectiveClass &&
       prev.pill_image_url === effectiveImg &&
@@ -2990,8 +3020,6 @@ async function syncDrugMasterRollingChunk(env: WorkerEnv): Promise<void> {
     ) {
       continue;
     }
-
-    const idx = buildMasterIndexFields(itemName);
     permitWrites.push(
       db
         .prepare(

@@ -494,4 +494,29 @@ test("exact-choseong vowel OCR recovery matches 마운자르프로필드펜주5�
     ...buildMasterIndexFields("대혼이부프로펜정"),
   };
   assert.equal(pickBestMasterTypoMatch("대훈이부프로펜정", [ambigA, ambigB]), null);
+
+  // Unit compatibility: 밀리리터 must map to ml (not mg), and truncated secondary ratio units must strip cleanly
+  assert.equal(
+    extractCoreProductStem("마운자로프리필드펜주5밀리그램/0.5밀"),
+    "마운자로프리필드펜",
+  );
+  assert.equal(
+    extractCoreProductStem("마운자로프리필드펜주5밀리그램/0.5밀리리"),
+    "마운자로프리필드펜",
+  );
+  assert.equal(pickBestMasterTypoMatch("마운자르프로필드펜주5mcg", [staleTarget]), null);
+
+  const saline20 = {
+    itemSeq: "200109999",
+    itemName: "대한멸균생리식염수20밀리리터",
+    ...buildMasterIndexFields("대한멸균생리식염수20밀리리터", "주사제"),
+  };
+  assert.equal(
+    pickBestMasterTypoMatch("대한멸균생리식염주20ml", [{ ...saline20, itemName: "대한멸균생리식염주20밀리리터", formCat: "LIQUID" }])?.itemSeq,
+    "200109999",
+  );
+  // Zero-typo stale D1 row recovered via choseong must report rawJamoDist === 0
+  const zeroTypo = pickBestMasterTypoMatchWithMeta("마운자로프리필드펜주5밀", [staleTarget]);
+  assert.equal(zeroTypo?.candidate.itemSeq, "202301984");
+  assert.equal(zeroTypo?.rawJamoDist, 0);
 });
