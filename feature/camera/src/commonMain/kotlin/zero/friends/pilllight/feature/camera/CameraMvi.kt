@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -24,7 +23,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -46,7 +44,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -79,6 +76,11 @@ private val CameraScrimBrush = Brush.verticalGradient(
     ),
 )
 
+sealed interface CameraScannerMode {
+    data object NativeDocumentScanner : CameraScannerMode
+    data object InAppFallback : CameraScannerMode
+}
+
 sealed interface CameraPermissionState {
     data object Granted : CameraPermissionState
     data class Denied(val requiresSettingsRedirect: Boolean = false) : CameraPermissionState
@@ -100,6 +102,7 @@ value class CaptureTriggerToken(val sequence: Int = 0) {
 }
 
 data class CameraUiState(
+    val scannerMode: CameraScannerMode = CameraScannerMode.InAppFallback,
     val permissionState: CameraPermissionState = CameraPermissionState.Denied(),
     val captureState: CameraCaptureState = CameraCaptureState.Idle,
     val flashEnabled: Boolean = false,
@@ -133,6 +136,15 @@ sealed interface CameraIntent : UiIntent {
         override fun hashCode(): Int = imageBytes.contentHashCode()
     }
 
+    data class OnDocumentScanned(val imageBytes: ByteArray) : CameraIntent {
+        override fun equals(other: Any?): Boolean =
+            other is OnDocumentScanned && imageBytes.contentEquals(other.imageBytes)
+
+        override fun hashCode(): Int = imageBytes.contentHashCode()
+    }
+
+    data object FallbackToInAppCamera : CameraIntent
+
     data class OnCaptureError(val message: String) : CameraIntent
     data object DismissError : CameraIntent
     data object ToggleFlash : CameraIntent
@@ -158,7 +170,11 @@ sealed interface CameraEffect : UiEffect {
     data object NavigateBack : CameraEffect
 }
 
-class CameraViewModel : MviViewModel<CameraUiState, CameraIntent, CameraEffect>(CameraUiState()) {
+class CameraViewModel(
+    initialScannerMode: CameraScannerMode = CameraScannerMode.InAppFallback,
+) : MviViewModel<CameraUiState, CameraIntent, CameraEffect>(
+    CameraUiState(scannerMode = initialScannerMode),
+) {
     override fun onIntent(intent: CameraIntent) {
         when (intent) {
             is CameraIntent.SyncCameraPermission -> {
@@ -223,8 +239,33 @@ class CameraViewModel : MviViewModel<CameraUiState, CameraIntent, CameraEffect>(
                 }
             }
 
+            is CameraIntent.OnDocumentScanned -> {
+                if (intent.imageBytes.isEmpty()) {
+                    updateState {
+                        copy(
+                            scannerMode = CameraScannerMode.InAppFallback,
+                            captureState = CameraCaptureState.Error(
+                                "스캔한 사진을 불러오지 못했어요. 직접 촬영하거나 앨범에서 선택해 주세요.",
+                            ),
+                        )
+                    }
+                } else {
+                    updateState { copy(captureState = CameraCaptureState.Idle) }
+                    sendEffect(CameraEffect.NavigateToDurResult(intent.imageBytes))
+                }
+            }
+
+            CameraIntent.FallbackToInAppCamera -> {
+                updateState { copy(scannerMode = CameraScannerMode.InAppFallback) }
+            }
+
             is CameraIntent.OnCaptureError -> {
-                updateState { copy(captureState = CameraCaptureState.Error(intent.message)) }
+                updateState {
+                    copy(
+                        scannerMode = CameraScannerMode.InAppFallback,
+                        captureState = CameraCaptureState.Error(intent.message),
+                    )
+                }
             }
 
             CameraIntent.DismissError -> {
@@ -292,6 +333,26 @@ fun CameraScreen(
             .fillMaxSize()
             .background(LightYakColors.textPrimary),
     ) {
+        if (state.scannerMode is CameraScannerMode.NativeDocumentScanner) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.Start,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                YakCloseIconButton(
+                    onClick = { onIntent(CameraIntent.Close) },
+                    tint = Color.White,
+                    iconSize = 22.dp,
+                    modifier = Modifier.testTag(YakTestTags.CAMERA_CLOSE_BTN),
+                )
+            }
+            return@Box
+        }
+
         // Layer 1: Live platform camera preview (CameraX on Android, fallback on iOS/tests)
         if (state.cameraPermissionGranted) {
             previewSlot(
@@ -379,36 +440,33 @@ fun CameraScreen(
                 }
             }
 
-            // Center Viewfinder Guide or Permission Fallback
+            // Center Viewfinder (gridless full-bleed) or Permission Fallback
             BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .padding(horizontal = 24.dp),
-                contentAlignment = Alignment.Center,
+                contentAlignment = if (state.cameraPermissionGranted) Alignment.TopCenter else Alignment.Center,
             ) {
                 if (state.cameraPermissionGranted) {
-                    val maxFrameWidth = minOf(maxWidth * 0.84f, 300.dp)
-                    Column(
-                        modifier = Modifier.fillMaxSize(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
+                    Box(
+                        modifier = Modifier
+                            .padding(top = 8.dp)
+                            .background(
+                                color = LightYakColors.textPrimary.copy(alpha = 0.52f),
+                                shape = RoundedCornerShape(999.dp),
+                            )
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = "약 이름이 적힌 약봉투 앞면을 네모 안에 맞춰주세요",
-                            color = Color.White.copy(alpha = 0.95f),
-                            fontSize = 14.sp,
+                            text = "약 이름이 크게 보이도록 가까이 찍어주세요",
+                            color = Color.White.copy(alpha = 0.96f),
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
                             textAlign = TextAlign.Center,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(bottom = 16.dp),
-                        )
-                        PharmacyEnvelopeGuideFrame(
-                            modifier = Modifier
-                                .weight(1f, fill = false)
-                                .widthIn(max = maxFrameWidth)
-                                .aspectRatio(3f / 4f),
                         )
                     }
                 } else {
@@ -524,102 +582,6 @@ fun CameraScreen(
                     }
                 },
         )
-    }
-}
-
-@Composable
-private fun PharmacyEnvelopeGuideFrame(modifier: Modifier = Modifier) {
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(Color.White.copy(alpha = 0.05f))
-            .border(3.dp, YakColors.DotGreen, RoundedCornerShape(16.dp)),
-        contentAlignment = Alignment.Center,
-    ) {
-        // Dashed Korean pharmacy paper envelope (약봉투) outline
-        Box(
-            modifier = Modifier
-                .fillMaxSize(0.80f)
-                .drawWithCache {
-                    val dash = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), 0f)
-                    val stroke = Stroke(width = 1.2.dp.toPx(), pathEffect = dash)
-                    val corner = 12.dp.toPx()
-                    val strokeColor = Color.White.copy(alpha = 0.35f)
-                    onDrawBehind {
-                        drawRoundRect(
-                            color = strokeColor,
-                            cornerRadius = CornerRadius(corner, corner),
-                            style = stroke,
-                        )
-                    }
-                }
-                .padding(16.dp),
-        ) {
-            Column(
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.SpaceBetween,
-            ) {
-                // Top flap / hospital header bars
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(0.32f)
-                            .height(10.dp)
-                            .background(Color.White.copy(alpha = 0.20f), RoundedCornerShape(999.dp)),
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(0.56f)
-                            .height(8.dp)
-                            .background(Color.White.copy(alpha = 0.15f), RoundedCornerShape(999.dp)),
-                    )
-                }
-
-                // Center medication table bars
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(12.dp)
-                            .background(Color.White.copy(alpha = 0.15f), RoundedCornerShape(4.dp)),
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(0.83f)
-                            .height(12.dp)
-                            .background(Color.White.copy(alpha = 0.15f), RoundedCornerShape(4.dp)),
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(0.66f)
-                            .height(12.dp)
-                            .background(Color.White.copy(alpha = 0.15f), RoundedCornerShape(4.dp)),
-                    )
-                }
-
-                // Bottom-right pharmacy stamp dashed circle
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .drawWithCache {
-                                val dash = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
-                                val stroke = Stroke(width = 1.2.dp.toPx(), pathEffect = dash)
-                                val circleColor = Color.White.copy(alpha = 0.25f)
-                                onDrawBehind {
-                                    drawCircle(
-                                        color = circleColor,
-                                        style = stroke,
-                                    )
-                                }
-                            },
-                    )
-                }
-            }
-        }
     }
 }
 

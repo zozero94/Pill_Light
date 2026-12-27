@@ -51,6 +51,7 @@ import zero.friends.pilllight.core.model.PrescriptionId
 import zero.friends.pilllight.core.model.SystemSettingsDestination
 import zero.friends.pilllight.feature.camera.CameraEffect
 import zero.friends.pilllight.feature.camera.CameraIntent
+import zero.friends.pilllight.feature.camera.CameraScannerMode
 import zero.friends.pilllight.feature.camera.CameraScreen
 import zero.friends.pilllight.feature.camera.CameraViewModel
 import zero.friends.pilllight.feature.durresult.DurResultEffect
@@ -290,6 +291,8 @@ fun PillLightApp(
 
     var mainSubRouteName by rememberSaveable { mutableStateOf(MainSubRoute.HOME.name) }
     var settingsReturnRouteName by rememberSaveable { mutableStateOf(MainSubRoute.HOME.name) }
+    var cameraReturnRouteName by rememberSaveable { mutableStateOf(MainSubRoute.HOME.name) }
+    var nativeScannerLaunchedForSession by rememberSaveable { mutableIntStateOf(-1) }
     var selectedBagDetailTargetKey by rememberSaveable { mutableStateOf("") }
     var bagDetailReturnRouteName by rememberSaveable { mutableStateOf(MainSubRoute.MY_BAGS.name) }
     var calendarInitialEpochDay by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -311,6 +314,10 @@ fun PillLightApp(
         else -> MainSubRoute.MY_BAGS
     }
     val safeSettingsReturnRoute = when (settingsReturnRouteName) {
+        MainSubRoute.MY_BAGS.name -> MainSubRoute.MY_BAGS
+        else -> MainSubRoute.HOME
+    }
+    val safeCameraReturnRoute = when (cameraReturnRouteName) {
         MainSubRoute.MY_BAGS.name -> MainSubRoute.MY_BAGS
         else -> MainSubRoute.HOME
     }
@@ -422,6 +429,7 @@ fun PillLightApp(
     val latestCalendarSessionSeq by rememberUpdatedState(calendarSessionSeq)
     val latestBagDetailReturnRoute by rememberUpdatedState(safeBagDetailReturnRoute)
     val latestSettingsReturnRoute by rememberUpdatedState(safeSettingsReturnRoute)
+    val latestCameraReturnRoute by rememberUpdatedState(safeCameraReturnRoute)
     val latestQuickSearchSessionId by rememberUpdatedState(
         when (val m = quickSearchModal) {
             QuickSearchModalState.Hidden -> null
@@ -525,6 +533,7 @@ fun PillLightApp(
                             when (eff) {
                                 HomeEffect.NavigateToCamera -> {
                                     AnalyticsRegistry.current().logEvent("home_open_camera")
+                                    cameraReturnRouteName = MainSubRoute.HOME.name
                                     scanSessionId += 1
                                     mainSubRouteName = MainSubRoute.CAMERA.name
                                 }
@@ -661,6 +670,7 @@ fun PillLightApp(
 
                                 MyBagsEffect.NavigateToCamera -> {
                                     AnalyticsRegistry.current().logEvent("my_bags_open_camera")
+                                    cameraReturnRouteName = MainSubRoute.MY_BAGS.name
                                     scanSessionId += 1
                                     mainSubRouteName = MainSubRoute.CAMERA.name
                                 }
@@ -792,11 +802,38 @@ fun PillLightApp(
                         }
                     }
                     CompositionLocalProvider(LocalViewModelStoreOwner provides cameraScopedOwner) {
+                    val cameraProvider = CameraPreviewRegistry.current()
+                    val initialScannerMode = if (cameraProvider.supportsNativeDocumentScanner) {
+                        CameraScannerMode.NativeDocumentScanner
+                    } else {
+                        CameraScannerMode.InAppFallback
+                    }
                     val cameraVm: CameraViewModel = viewModel(key = cameraStoreKey) {
-                        appComponent.cameraViewModelFactory()
+                        appComponent.cameraViewModelFactory(initialScannerMode)
                     }
                     val cameraState by cameraVm.state.collectAsState()
-                    val cameraProvider = CameraPreviewRegistry.current()
+                    val launchDocumentScanner = cameraProvider.rememberDocumentScannerLauncher(
+                        onLaunched = {
+                            nativeScannerLaunchedForSession = sessionAtEntry
+                            AnalyticsRegistry.current().logEvent("document_scanner_launched")
+                        },
+                        onScanned = { bytes ->
+                            AnalyticsRegistry.current().logEvent("document_scanner_captured")
+                            cameraVm.onIntent(CameraIntent.OnDocumentScanned(bytes))
+                        },
+                        onCancelled = {
+                            AnalyticsRegistry.current().logEvent("document_scanner_cancelled")
+                            cameraVm.onIntent(CameraIntent.Close)
+                        },
+                        onUnavailable = {
+                            AnalyticsRegistry.current().logEvent("document_scanner_fallback_in_app")
+                            cameraVm.onIntent(CameraIntent.FallbackToInAppCamera)
+                        },
+                        onError = { msg ->
+                            AnalyticsRegistry.current().recordNonFatal("document_scanner", msg)
+                            cameraVm.onIntent(CameraIntent.OnCaptureError(msg))
+                        },
+                    )
                     val launchGallery = cameraProvider.rememberGalleryLauncher(
                         onPicked = { bytes ->
                             AnalyticsRegistry.current().logEvent("camera_gallery_picked")
@@ -807,6 +844,14 @@ fun PillLightApp(
                             cameraVm.onIntent(CameraIntent.OnCaptureError(msg))
                         },
                     )
+
+                    LaunchedEffect(sessionAtEntry, cameraState.scannerMode) {
+                        if (cameraState.scannerMode is CameraScannerMode.NativeDocumentScanner &&
+                            nativeScannerLaunchedForSession != sessionAtEntry
+                        ) {
+                            launchDocumentScanner()
+                        }
+                    }
 
                     backHandler(route == currentRoute) {
                         cameraVm.onIntent(CameraIntent.Close)
@@ -827,7 +872,7 @@ fun PillLightApp(
                             when (eff) {
                                 CameraEffect.NavigateBack -> {
                                     AnalyticsRegistry.current().logEvent("camera_closed")
-                                    mainSubRouteName = MainSubRoute.HOME.name
+                                    mainSubRouteName = latestCameraReturnRoute.name
                                 }
 
                                 is CameraEffect.NavigateToDurResult -> {

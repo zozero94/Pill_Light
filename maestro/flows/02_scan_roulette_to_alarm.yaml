@@ -8,14 +8,21 @@ appId: ${APP_ID}
     timeout: 20000
 - tapOn:
     id: "home_scan_btn"
-- extendedWaitUntil:
-    visible:
-      id: "camera_shutter_btn"
-    timeout: 10000
-- assertVisible:
-    id: "camera_gallery_btn"
-- tapOn:
-    id: "camera_close_btn"
+- runFlow:
+    when:
+      visible:
+        id: "camera_shutter_btn"
+    commands:
+      - assertVisible:
+          id: "camera_gallery_btn"
+      - tapOn:
+          id: "camera_close_btn"
+- runFlow:
+    when:
+      notVisible:
+        id: "home_scan_btn"
+    commands:
+      - back
 - extendedWaitUntil:
     visible:
       id: "home_scan_btn"

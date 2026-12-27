@@ -10,6 +10,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 
 interface CameraPreviewProvider {
+    val supportsNativeDocumentScanner: Boolean
+        get() = false
+
+    @Composable
+    fun rememberDocumentScannerLauncher(
+        onLaunched: () -> Unit = {},
+        onScanned: (ByteArray) -> Unit,
+        onCancelled: () -> Unit,
+        onUnavailable: () -> Unit,
+        onError: (String) -> Unit,
+    ): () -> Unit = {
+        onUnavailable()
+    }
+
     @Composable
     fun CameraPreview(
         flashEnabled: Boolean,

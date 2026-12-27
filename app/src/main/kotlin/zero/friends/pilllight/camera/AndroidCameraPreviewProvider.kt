@@ -1,6 +1,8 @@
 package zero.friends.pilllight.camera
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
@@ -12,8 +14,12 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Size
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import androidx.annotation.RequiresApi
 import androidx.camera.compose.CameraXViewfinder
 import androidx.camera.core.Camera
@@ -66,6 +72,137 @@ private class AndroidCameraInternalRefs(
 )
 
 class AndroidCameraPreviewProvider : CameraPreviewProvider {
+
+    override val supportsNativeDocumentScanner: Boolean = true
+
+    @Composable
+    override fun rememberDocumentScannerLauncher(
+        onLaunched: () -> Unit,
+        onScanned: (ByteArray) -> Unit,
+        onCancelled: () -> Unit,
+        onUnavailable: () -> Unit,
+        onError: (String) -> Unit,
+    ): () -> Unit {
+        val context = LocalContext.current
+        val appContext = remember(context) { context.applicationContext }
+        val scope = rememberCoroutineScope()
+        val currentContext by rememberUpdatedState(context)
+        val currentOnLaunched by rememberUpdatedState(onLaunched)
+        val currentOnScanned by rememberUpdatedState(onScanned)
+        val currentOnCancelled by rememberUpdatedState(onCancelled)
+        val currentOnUnavailable by rememberUpdatedState(onUnavailable)
+        val currentOnError by rememberUpdatedState(onError)
+        val isLaunchingOrProcessing = remember { AtomicBoolean(false) }
+        val isDisposed = remember { AtomicBoolean(false) }
+
+        DisposableEffect(Unit) {
+            isDisposed.set(false)
+            onDispose {
+                isDisposed.set(true)
+            }
+        }
+
+        val launcher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.StartIntentSenderForResult(),
+        ) { result ->
+            if (result.resultCode != Activity.RESULT_OK) {
+                isLaunchingOrProcessing.set(false)
+                if (!isDisposed.get()) {
+                    currentOnCancelled()
+                }
+                return@rememberLauncherForActivityResult
+            }
+
+            val pageUri = runCatching {
+                GmsDocumentScanningResult.fromActivityResultIntent(result.data)
+                    ?.pages
+                    ?.firstOrNull()
+                    ?.imageUri
+            }.onFailure {
+                Timber.w("Failed to parse ML Kit Document Scanner result: %s", it::class.simpleName)
+            }.getOrNull()
+
+            if (pageUri == null) {
+                isLaunchingOrProcessing.set(false)
+                if (!isDisposed.get()) {
+                    currentOnError("스캔한 사진을 불러오지 못했어요. 직접 촬영하거나 앨범에서 선택해 주세요.")
+                }
+                return@rememberLauncherForActivityResult
+            }
+
+            scope.launch {
+                val bytes = try {
+                    withContext(Dispatchers.IO) {
+                        try {
+                            decodeUriAndStripExif(appContext, pageUri, MAX_IMAGE_DIMENSION_PX)
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (t: Throwable) {
+                            Timber.e("Failed to decode scanned document image: %s", t::class.simpleName)
+                            null
+                        }
+                    }
+                } finally {
+                    isLaunchingOrProcessing.set(false)
+                }
+
+                if (isDisposed.get()) return@launch
+                if (bytes == null || bytes.isEmpty()) {
+                    currentOnError("스캔한 사진을 불러오지 못했어요. 직접 촬영하거나 앨범에서 선택해 주세요.")
+                } else {
+                    currentOnScanned(bytes)
+                }
+            }
+        }
+
+        return remember(launcher) {
+            {
+                val activity = currentContext.findActivity()
+                if (activity == null || activity.isFinishing || activity.isDestroyed) {
+                    currentOnUnavailable()
+                } else if (isLaunchingOrProcessing.compareAndSet(false, true)) {
+                    val options = GmsDocumentScannerOptions.Builder()
+                        .setGalleryImportAllowed(true)
+                        .setPageLimit(1)
+                        .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
+                        .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
+                        .build()
+
+                    GmsDocumentScanning.getClient(options)
+                        .getStartScanIntent(activity)
+                        .addOnSuccessListener { intentSender ->
+                            if (isDisposed.get()) {
+                                isLaunchingOrProcessing.set(false)
+                                return@addOnSuccessListener
+                            }
+                            runCatching {
+                                launcher.launch(IntentSenderRequest.Builder(intentSender).build())
+                                currentOnLaunched()
+                            }.onFailure { error ->
+                                isLaunchingOrProcessing.set(false)
+                                Timber.w(
+                                    "Failed to launch ML Kit Document Scanner intent, falling back to CameraX: %s",
+                                    error::class.simpleName,
+                                )
+                                if (!isDisposed.get()) {
+                                    currentOnUnavailable()
+                                }
+                            }
+                        }
+                        .addOnFailureListener { error ->
+                            isLaunchingOrProcessing.set(false)
+                            if (!isDisposed.get()) {
+                                Timber.w(
+                                    "ML Kit Document Scanner unavailable, falling back to CameraX: %s",
+                                    error::class.simpleName,
+                                )
+                                currentOnUnavailable()
+                            }
+                        }
+                }
+            }
+        }
+    }
 
     @Composable
     override fun CameraPreview(
@@ -293,6 +430,12 @@ class AndroidCameraPreviewProvider : CameraPreviewProvider {
             }
         }
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 
 private fun sanitizeAndDownsampleJpeg(
