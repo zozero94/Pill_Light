@@ -9,6 +9,9 @@ import zero.friends.pilllight.core.model.PrescriptionId
 import zero.friends.pilllight.core.mvi.UiEffect
 import zero.friends.pilllight.core.mvi.UiIntent
 import zero.friends.pilllight.core.mvi.UiState
+import zero.friends.pilllight.domain.usecase.DEFAULT_COLLAPSED_DRUG_LIMIT
+import zero.friends.pilllight.domain.usecase.hiddenCollapsedItemCount
+import zero.friends.pilllight.domain.usecase.visibleCollapsedItems
 
 sealed interface BagFilterTab {
     data object AllActive : BagFilterTab
@@ -53,19 +56,15 @@ data class MyBagCardUi(
         }
 }
 
-internal const val MY_BAGS_COLLAPSED_DRUG_LIMIT = 3
+internal const val MY_BAGS_COLLAPSED_DRUG_LIMIT = DEFAULT_COLLAPSED_DRUG_LIMIT
 
 internal fun hiddenItemCountForMyBagCard(totalCount: Int): Int =
-    (totalCount - MY_BAGS_COLLAPSED_DRUG_LIMIT).coerceAtLeast(0)
+    hiddenCollapsedItemCount(totalCount, MY_BAGS_COLLAPSED_DRUG_LIMIT)
 
 internal fun <T> visibleItemsForMyBagCard(
     items: List<T>,
     expanded: Boolean,
-): List<T> = if (expanded || items.size <= MY_BAGS_COLLAPSED_DRUG_LIMIT) {
-    items
-} else {
-    items.subList(0, MY_BAGS_COLLAPSED_DRUG_LIMIT)
-}
+): List<T> = visibleCollapsedItems(items, expanded, MY_BAGS_COLLAPSED_DRUG_LIMIT)
 
 sealed interface MyBagsSheetState {
     data object Hidden : MyBagsSheetState

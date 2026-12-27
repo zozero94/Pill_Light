@@ -460,4 +460,60 @@ class MyBagsViewModelTest {
         assertEquals(null, vm.state.value.activeCards.first { it.cardGroupId == CardGroupId("rx-prn") }.doseProgressText)
         assertEquals("총 9포 복용 완료", vm.state.value.completedCards.single().doseProgressText)
     }
+
+    @Test
+    fun intraBagDurAlertsAppearAsCardCautionBadgesAndSupplementUsesDoseCountUnit() = runTest(dispatcher) {
+        val ibuprofen = DrugSummary(ItemSeq("1"), "이부프로펜정", IngredientCode("INGR_IBUP"), "이부프로펜", "소염진통", "진통")
+        val aspirin = DrugSummary(ItemSeq("2"), "아스피린정", IngredientCode("INGR_ASPI"), "아스피린", "항혈전", "혈전예방")
+        val tylenol = DrugSummary(ItemSeq("3"), "타이레놀정", IngredientCode("INGR_ACET"), "아세트아미노펜", "해열진통", "해열")
+        val codewon = DrugSummary(ItemSeq("4"), "코대원정", IngredientCode("INGR_ACET"), "아세트아미노펜", "감기", "기침")
+        val vitamin = DrugSummary(ItemSeq("5"), "비타민C", IngredientCode("INGR_VITC"), "아스코르빈산", "영양제", "항산화")
+        val catalog = FakeDrugCatalogRepository(
+            drugs = listOf(ibuprofen, aspirin, tylenol, codewon, vitamin),
+            contraindications = setOf(IngredientCode("INGR_IBUP") to IngredientCode("INGR_ASPI")),
+        )
+        val medRepo = FakeMedicationRepository(
+            initial = listOf(
+                ActiveMedication(MedicationId("d1"), ibuprofen, DosageSchedule.Scheduled(1, 3, 3, EpochMinute(8 * 60L)), prescriptionId = PrescriptionId("rx-d"), cardGroupId = CardGroupId("g-danger")),
+                ActiveMedication(MedicationId("d2"), aspirin, DosageSchedule.Scheduled(1, 3, 3, EpochMinute(8 * 60L)), prescriptionId = PrescriptionId("rx-d"), cardGroupId = CardGroupId("g-danger")),
+                ActiveMedication(MedicationId("w1"), tylenol, DosageSchedule.Scheduled(1, 3, 3, EpochMinute(8 * 60L)), prescriptionId = PrescriptionId("rx-w"), cardGroupId = CardGroupId("g-warn")),
+                ActiveMedication(MedicationId("w2"), codewon, DosageSchedule.Scheduled(1, 3, 3, EpochMinute(8 * 60L)), prescriptionId = PrescriptionId("rx-w"), cardGroupId = CardGroupId("g-warn")),
+                ActiveMedication(MedicationId("v1"), vitamin, DosageSchedule.Scheduled(1, 10, 30, EpochMinute(8 * 60L)), prescriptionId = PrescriptionId("rx-v"), cardGroupId = CardGroupId("g-vit")),
+            ),
+        )
+        val vm = MyBagsViewModel(medRepo, EvaluateDurSignalUseCase(catalog), FakeClockProvider(), durDispatcher = dispatcher)
+        advanceUntilIdle()
+
+        val cards = vm.state.value.activeCards.associateBy { it.cardGroupId }
+        assertEquals("약봉투 내 병용금기 주의", cards[CardGroupId("g-danger")]?.cautionBadgeText)
+        assertEquals("약봉투 내 성분 중복 주의", cards[CardGroupId("g-warn")]?.cautionBadgeText)
+        assertEquals("10/30회 남음", cards[CardGroupId("g-vit")]?.doseProgressText)
+    }
+
+    @Test
+    fun mergedCardExposesSubGroupsForExpandToggleAndCapsAtThree() = runTest(dispatcher) {
+        val meds = (1..4).map { idx ->
+            ActiveMedication(
+                id = MedicationId("m-$idx"),
+                prescriptionId = PrescriptionId("rx-$idx"),
+                drug = DrugSummary(ItemSeq("$idx"), "약$idx", IngredientCode("C$idx"), "성분$idx", "분류$idx", "효능$idx"),
+                schedule = DosageSchedule.Scheduled(1, 5, 5, EpochMinute(8 * 60L)),
+                cardGroupId = CardGroupId("g-merged-4"),
+            )
+        }
+        val vm = MyBagsViewModel(
+            FakeMedicationRepository(initial = meds),
+            EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            FakeClockProvider(),
+            durDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+
+        val card = vm.state.value.activeCards.single()
+        assertTrue(card.isMerged)
+        assertEquals(4, card.subGroups.size)
+        assertEquals(1, hiddenItemCountForMyBagCard(card.subGroups.size))
+        assertEquals(3, visibleItemsForMyBagCard(card.subGroups, expanded = false).size)
+        assertEquals(4, visibleItemsForMyBagCard(card.subGroups, expanded = true).size)
+    }
 }

@@ -2,6 +2,7 @@ package zero.friends.pilllight.feature.mybags
 
 import androidx.lifecycle.viewModelScope
 import kotlin.time.Duration.Companion.days
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
@@ -22,6 +23,7 @@ import zero.friends.pilllight.domain.repository.AlarmScheduler
 import zero.friends.pilllight.domain.repository.MedicationRepository
 import zero.friends.pilllight.domain.usecase.DoseScheduleCalculator
 import zero.friends.pilllight.domain.usecase.EvaluateDurSignalUseCase
+import zero.friends.pilllight.domain.usecase.resolveDefaultBagTitle
 
 class MyBagsViewModel(
     private val medicationRepository: MedicationRepository,
@@ -33,6 +35,7 @@ class MyBagsViewModel(
 
     private var blockedMergePairs: Set<Pair<CardGroupId, CardGroupId>> = emptySet()
     private var pendingCreatedFolderId: FolderId? = null
+    private var isMutating: Boolean = false
 
     init {
         viewModelScope.launch {
@@ -134,7 +137,7 @@ class MyBagsViewModel(
                 val trimmed = sheet.renameInput.trim()
                 if (trimmed.isEmpty()) return
                 val folder = sheet.folder
-                viewModelScope.launch {
+                launchMutation {
                     medicationRepository.renameFolder(folder.id, trimmed)
                     updateState {
                         val updatedFilter = when (val f = selectedFilter) {
@@ -151,14 +154,15 @@ class MyBagsViewModel(
             }
 
             is MyBagsIntent.DeleteFolder -> {
-                if (pendingCreatedFolderId == intent.folderId) {
-                    pendingCreatedFolderId = null
-                }
-                viewModelScope.launch {
-                    medicationRepository.deleteFolder(intent.folderId)
+                val targetFolderId = intent.folderId
+                launchMutation {
+                    if (pendingCreatedFolderId == targetFolderId) {
+                        pendingCreatedFolderId = null
+                    }
+                    medicationRepository.deleteFolder(targetFolderId)
                     updateState {
                         val resetFilter = if (selectedFilter is BagFilterTab.Folder &&
-                            selectedFilter.folderId == intent.folderId
+                            selectedFilter.folderId == targetFolderId
                         ) {
                             BagFilterTab.AllActive
                         } else {
@@ -221,7 +225,7 @@ class MyBagsViewModel(
             }
 
             is MyBagsIntent.UnmergeCardGroup -> {
-                viewModelScope.launch {
+                launchMutation {
                     medicationRepository.unmergeCardGroup(intent.cardGroupId)
                     updateState {
                         copy(
@@ -233,7 +237,7 @@ class MyBagsViewModel(
             }
 
             is MyBagsIntent.AssignCardToFolder -> {
-                viewModelScope.launch {
+                launchMutation {
                     medicationRepository.assignCardGroupFolder(intent.cardGroupId, intent.folderId)
                     val targetName = currentState.folders.firstOrNull { it.id == intent.folderId }?.name
                     val msg = if (targetName != null) "'$targetName' 폴더로 옮겼어요" else "폴더에서 빼서 '전체'로 옮겼어요"
@@ -247,7 +251,7 @@ class MyBagsViewModel(
             }
 
             is MyBagsIntent.CompleteCardGroup -> {
-                viewModelScope.launch {
+                launchMutation {
                     val nowMin = clockProvider.nowEpochMinutes()
                     medicationRepository.completeCardGroup(
                         cardGroupId = intent.cardGroupId,
@@ -264,7 +268,7 @@ class MyBagsViewModel(
             }
 
             is MyBagsIntent.TakePrnDose -> {
-                viewModelScope.launch {
+                launchMutation {
                     medicationRepository.recordPrnDoseTaken(
                         prescriptionId = intent.prescriptionId,
                         takenAt = clockProvider.nowEpochMinutes(),
@@ -285,12 +289,26 @@ class MyBagsViewModel(
         }
     }
 
+    private fun launchMutation(block: suspend () -> Unit) {
+        if (isMutating) return
+        isMutating = true
+        viewModelScope.launch {
+            try {
+                block()
+            } catch (ce: CancellationException) {
+                throw ce
+            } finally {
+                isMutating = false
+            }
+        }
+    }
+
     private fun submitCreateFolder() {
         val sheet = currentState.sheetState as? MyBagsSheetState.CreateFolder ?: return
         val trimmed = sheet.name.trim()
         if (trimmed.isEmpty()) return
         val selectedIds = sheet.selectedCardGroupIds.toList()
-        viewModelScope.launch {
+        launchMutation {
             val created = medicationRepository.createFolder(
                 name = trimmed,
                 assignCardGroupIds = selectedIds,
@@ -438,10 +456,40 @@ class MyBagsViewModel(
             )
         }
 
-        // Pre-compute pairwise cross-card DUR safety & per-card caution badges off the main thread
+        // Pre-compute intra-bag and pairwise cross-card DUR safety & per-card caution badges off the main thread
         val (blocked, cautionByCardId) = withContext(durDispatcher) {
             val blockedPairs = mutableSetOf<Pair<CardGroupId, CardGroupId>>()
-            val cautions = mutableMapOf<CardGroupId, String>()
+            val cautions = mutableMapOf<CardGroupId, Pair<DurSignal, String>>()
+
+            fun recordCaution(cardGroupId: CardGroupId, severity: DurSignal, message: String) {
+                val existing = cautions[cardGroupId]
+                val severityRank = { s: DurSignal ->
+                    when (s) {
+                        DurSignal.DANGER -> 0
+                        DurSignal.WARN -> 1
+                        DurSignal.SAFE -> 2
+                    }
+                }
+                if (existing == null || severityRank(severity) < severityRank(existing.first)) {
+                    cautions[cardGroupId] = severity to message
+                }
+            }
+
+            // Evaluate within each card (e.g., drugs added via BagDetail or merged groups)
+            for (card in rawActiveCards) {
+                if (card.allDrugs.size < 2) continue
+                val intraDur = evaluateDurSignalUseCase(card.allDrugs, emptyList())
+                val intraDanger = intraDur.alerts.firstOrNull { it.severity == DurSignal.DANGER }
+                if (intraDanger != null) {
+                    recordCaution(card.cardGroupId, DurSignal.DANGER, "약봉투 내 병용금기 주의")
+                } else {
+                    val intraWarn = intraDur.alerts.firstOrNull { it.severity == DurSignal.WARN }
+                    if (intraWarn != null) {
+                        recordCaution(card.cardGroupId, DurSignal.WARN, "약봉투 내 성분 중복 주의")
+                    }
+                }
+            }
+
             for (i in rawActiveCards.indices) {
                 for (j in i + 1 until rawActiveCards.size) {
                     val a = rawActiveCards[i]
@@ -455,26 +503,18 @@ class MyBagsViewModel(
                             ?: dangerAlert.conflictingDrugName
                         val aLabel = a.allDrugs.firstOrNull()?.efficacyGroup?.takeIf { it.isNotBlank() }
                             ?: dangerAlert.newDrugName
-                        if (a.cardGroupId !in cautions) {
-                            cautions[a.cardGroupId] = "${bLabel}와 함께 복용 주의"
-                        }
-                        if (b.cardGroupId !in cautions) {
-                            cautions[b.cardGroupId] = "${aLabel}와 함께 복용 주의"
-                        }
+                        recordCaution(a.cardGroupId, DurSignal.DANGER, "${bLabel}와 함께 복용 주의")
+                        recordCaution(b.cardGroupId, DurSignal.DANGER, "${aLabel}와 함께 복용 주의")
                     } else {
                         val warnAlert = crossAlerts.firstOrNull { it.severity == DurSignal.WARN }
                         if (warnAlert != null) {
-                            if (a.cardGroupId !in cautions) {
-                                cautions[a.cardGroupId] = "${warnAlert.conflictingDrugName}와 성분 중복 주의"
-                            }
-                            if (b.cardGroupId !in cautions) {
-                                cautions[b.cardGroupId] = "${warnAlert.newDrugName}와 성분 중복 주의"
-                            }
+                            recordCaution(a.cardGroupId, DurSignal.WARN, "${warnAlert.conflictingDrugName}와 성분 중복 주의")
+                            recordCaution(b.cardGroupId, DurSignal.WARN, "${warnAlert.newDrugName}와 성분 중복 주의")
                         }
                     }
                 }
             }
-            blockedPairs to cautions
+            blockedPairs to cautions.mapValues { it.value.second }
         }
         blockedMergePairs = blocked
 
@@ -646,18 +686,8 @@ class MyBagsViewModel(
         )
     }
 
-    private fun resolveBagTitle(rxMeds: List<ActiveMedication>): String {
-        val explicit = rxMeds.firstOrNull { it.bagTitle.isNotBlank() }?.bagTitle
-        if (explicit != null) return explicit
-        val first = rxMeds.first()
-        return when {
-            !first.isScheduled -> "${first.drug.efficacyGroup.ifBlank { "상비" }} 상비약"
-            first.drug.efficacyGroup == "영양제" -> "매일 영양제"
-            rxMeds.size == 1 -> first.drug.name
-            first.drug.efficacyGroup.isNotBlank() -> "${first.drug.efficacyGroup} 처방약"
-            else -> "${first.drug.name} 외 ${rxMeds.size - 1}종"
-        }
-    }
+    private fun resolveBagTitle(rxMeds: List<ActiveMedication>): String =
+        resolveDefaultBagTitle(rxMeds)
 
     private fun formatDailyScheduleChip(
         dailyCount: Int,

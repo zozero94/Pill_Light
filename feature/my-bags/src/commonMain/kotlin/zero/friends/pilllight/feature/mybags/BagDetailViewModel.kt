@@ -21,6 +21,7 @@ import zero.friends.pilllight.domain.repository.AlarmScheduler
 import zero.friends.pilllight.domain.repository.MedicationRepository
 import zero.friends.pilllight.domain.usecase.DoseScheduleCalculator
 import zero.friends.pilllight.domain.usecase.EvaluateDurSignalUseCase
+import zero.friends.pilllight.domain.usecase.resolveDefaultBagTitle
 
 class BagDetailViewModel(
     private val target: BagDetailTarget,
@@ -410,16 +411,8 @@ class BagDetailViewModel(
         }
     }
 
-    private fun resolveSingleBagTitle(rxMeds: List<ActiveMedication>): String {
-        val explicit = rxMeds.firstOrNull { it.bagTitle.isNotBlank() }?.bagTitle?.trim()
-        if (!explicit.isNullOrEmpty()) return explicit
-        val first = rxMeds.first()
-        return if (rxMeds.size == 1) {
-            first.drug.name
-        } else {
-            "${first.drug.efficacyGroup.ifBlank { "처방" }} 약봉투"
-        }
-    }
+    private fun resolveSingleBagTitle(rxMeds: List<ActiveMedication>): String =
+        resolveDefaultBagTitle(rxMeds)
 
     private companion object {
         const val MAX_TITLE_LENGTH = 30

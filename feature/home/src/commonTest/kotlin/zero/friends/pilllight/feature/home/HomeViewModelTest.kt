@@ -715,4 +715,44 @@ class HomeViewModelTest {
         assertEquals("아침 묶음약", cards[slotDup]?.bagTitle)
         assertEquals("감기약 외 2개 약봉투", cards[slotThree]?.bagTitle)
     }
+
+    @Test
+    fun fallsBackCleanlyWhenDrugNameAndBagTitleAreBlank() = runTest(dispatcher) {
+        val medRepo = FakeMedicationRepository()
+        val slot = EpochMinute(9 * 60L)
+        medRepo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("rx-blank"),
+                    prescriptionId = PrescriptionId("rx-blank"),
+                    drug = DrugSummary(ItemSeq("1"), "   "),
+                    schedule = DosageSchedule.Scheduled(1, 1, 1, slot),
+                ),
+            ),
+            alarmEpochMinutes = listOf(slot),
+        )
+        medRepo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("rx-named"),
+                    prescriptionId = PrescriptionId("rx-named"),
+                    drug = DrugSummary(ItemSeq("2"), "감기약"),
+                    schedule = DosageSchedule.Scheduled(1, 1, 1, slot),
+                    bagTitle = "감기약",
+                ),
+            ),
+            alarmEpochMinutes = listOf(slot),
+        )
+
+        val vm = HomeViewModel(
+            medicationRepository = medRepo,
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(epochMinutes = slot, hour = 9, minute = 0),
+        )
+        advanceUntilIdle()
+
+        val title = vm.state.value.doseCards.single().bagTitle
+        assertTrue(!title.startsWith(" + "), "Unexpected leading separator: $title")
+        assertEquals("처방 약봉투 + 감기약", title)
+    }
 }

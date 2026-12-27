@@ -29,7 +29,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -51,6 +55,7 @@ import zero.friends.pilllight.core.designsystem.YakCloseIconButton
 import zero.friends.pilllight.core.designsystem.YakColors
 import zero.friends.pilllight.core.designsystem.YakTestTags
 import zero.friends.pilllight.core.model.ActiveMedication
+import zero.friends.pilllight.core.model.AddDrugToBagOutcome
 import zero.friends.pilllight.core.model.CardGroupId
 import zero.friends.pilllight.core.model.DosageSchedule
 import zero.friends.pilllight.core.model.DrugSummary
@@ -68,6 +73,7 @@ import zero.friends.pilllight.domain.repository.AlarmScheduler
 import zero.friends.pilllight.domain.repository.DrugCatalogRepository
 import zero.friends.pilllight.domain.repository.MedicationRepository
 import zero.friends.pilllight.domain.usecase.SearchDrugsByChoseongUseCase
+import zero.friends.pilllight.domain.usecase.isDuplicateDrugInBag
 
 sealed interface SearchPurpose {
     data class AddMedication(
@@ -96,8 +102,6 @@ data class MedicineSearchUiState(
 ) : UiState {
     val isReplaceMode: Boolean
         get() = purpose is SearchPurpose.ReplaceScannedDrug
-    val isAddToBagMode: Boolean
-        get() = purpose is SearchPurpose.AddToBag
 }
 
 sealed interface MedicineSearchIntent : UiIntent {
@@ -158,7 +162,7 @@ class MedicineSearchViewModel(
             }
 
             is MedicineSearchIntent.QueryChanged -> {
-                val query = intent.query
+                val query = intent.query.replace('\n', ' ').replace('\r', ' ').take(MAX_QUERY_LENGTH)
                 val trimmed = query.trim()
                 searchJob?.cancel()
                 if (trimmed.length < 2) {
@@ -183,7 +187,24 @@ class MedicineSearchViewModel(
                 val originalDrug = intent.drug
                 updateState { copy(addingItemSeq = originalDrug.itemSeq, duplicateNotice = null) }
                 addJob = viewModelScope.launch {
+                    var shouldKeepLocked = false
                     try {
+                        if (purpose is SearchPurpose.AddToBag) {
+                            val groupMeds = medicationRepository.getActiveMedications()
+                                .filter { !it.isCompleted && it.effectiveCardGroupId == purpose.cardGroupId }
+                            if (currentState.sessionId != capturedSessionId) return@launch
+                            if (groupMeds.isEmpty()) {
+                                updateState { copy(duplicateNotice = "약봉투를 찾을 수 없어요") }
+                                return@launch
+                            }
+                            if (isDuplicateDrugInBag(groupMeds.map { it.drug }, originalDrug)) {
+                                updateState {
+                                    copy(duplicateNotice = "'${originalDrug.name}'은(는) 이미 이 약봉투에 들어 있어요")
+                                }
+                                return@launch
+                            }
+                        }
+
                         val resolvedDrug = try {
                             drugCatalogRepository?.enrichDrugForRegistration(originalDrug) ?: originalDrug
                         } catch (ce: CancellationException) {
@@ -194,6 +215,7 @@ class MedicineSearchViewModel(
                         if (currentState.sessionId != capturedSessionId) return@launch
                         when (purpose) {
                             is SearchPurpose.ReplaceScannedDrug -> {
+                                shouldKeepLocked = true
                                 sendEffect(
                                     MedicineSearchEffect.DrugSelectedForReplace(
                                         sessionId = capturedSessionId,
@@ -205,18 +227,36 @@ class MedicineSearchViewModel(
                             }
 
                             is SearchPurpose.AddToBag -> {
-                                val added = medicationRepository.addDrugToCardGroup(
-                                    cardGroupId = purpose.cardGroupId,
-                                    drug = resolvedDrug,
-                                )
-                                if (currentState.sessionId == capturedSessionId) {
-                                    if (added) {
-                                        sendEffect(MedicineSearchEffect.DrugAdded(capturedSessionId, resolvedDrug.name))
-                                    } else {
-                                        updateState {
-                                            copy(
-                                                duplicateNotice = "'${resolvedDrug.name}'은(는) 이미 이 약봉투에 들어 있어요",
+                                when (
+                                    medicationRepository.addDrugToCardGroup(
+                                        cardGroupId = purpose.cardGroupId,
+                                        drug = resolvedDrug,
+                                    )
+                                ) {
+                                    AddDrugToBagOutcome.Added -> {
+                                        if (currentState.sessionId == capturedSessionId) {
+                                            shouldKeepLocked = true
+                                            sendEffect(
+                                                MedicineSearchEffect.DrugAdded(capturedSessionId, resolvedDrug.name),
                                             )
+                                        }
+                                    }
+
+                                    AddDrugToBagOutcome.AlreadyExists -> {
+                                        if (currentState.sessionId == capturedSessionId) {
+                                            updateState {
+                                                copy(
+                                                    duplicateNotice = "'${resolvedDrug.name}'은(는) 이미 이 약봉투에 들어 있어요",
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    AddDrugToBagOutcome.BagNotFound -> {
+                                        if (currentState.sessionId == capturedSessionId) {
+                                            updateState {
+                                                copy(duplicateNotice = "약봉투를 찾을 수 없어요")
+                                            }
                                         }
                                     }
                                 }
@@ -274,12 +314,13 @@ class MedicineSearchViewModel(
                                     )
                                 }
                                 if (currentState.sessionId == capturedSessionId) {
+                                    shouldKeepLocked = true
                                     sendEffect(MedicineSearchEffect.DrugAdded(capturedSessionId, resolvedDrug.name))
                                 }
                             }
                         }
                     } finally {
-                        if (currentState.sessionId == capturedSessionId) {
+                        if (!shouldKeepLocked && currentState.sessionId == capturedSessionId) {
                             updateState { copy(addingItemSeq = null) }
                         }
                     }
@@ -298,6 +339,7 @@ class MedicineSearchViewModel(
 
     private companion object {
         val SEARCH_DEBOUNCE: Duration = 400.milliseconds
+        const val MAX_QUERY_LENGTH = 40
 
         @Volatile
         var processAddSeq: Long = 0L
@@ -333,7 +375,9 @@ fun MedicineSearchScreen(
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold,
                 color = YakColors.TextPrimary,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .semantics { heading() },
             )
             YakCloseIconButton(
                 onClick = { onIntent(MedicineSearchIntent.Close) },
@@ -372,6 +416,8 @@ fun MedicineSearchScreen(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
                     .background(YakColors.WarnYellowTint)
+                    .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }
+                    .testTag(YakTestTags.SEARCH_DUPLICATE_NOTICE)
                     .padding(horizontal = 14.dp, vertical = 10.dp),
             ) {
                 Text(
@@ -395,10 +441,13 @@ fun MedicineSearchScreen(
         val displayResults = state.results
         val trimmedQuery = state.query.trim()
         val emptyMessage: Pair<String, String>? = when {
-            trimmedQuery.isEmpty() && state.isReplaceMode ->
-                "바꿀 약 이름을 입력해 보세요" to "약봉투에 적힌 제품명 2글자 이상을 입력해 주세요"
-            trimmedQuery.isEmpty() ->
-                "약 이름이나 성분을 입력해 보세요" to "식약처 의약품·영양제를 2글자 이상으로 찾을 수 있어요"
+            trimmedQuery.isEmpty() -> when (state.purpose) {
+                is SearchPurpose.ReplaceScannedDrug ->
+                    "바꿀 약 이름을 입력해 보세요" to "약봉투에 적힌 제품명 2글자 이상을 입력해 주세요"
+                is SearchPurpose.AddToBag,
+                is SearchPurpose.AddMedication,
+                -> "약 이름이나 성분을 입력해 보세요" to "식약처 의약품·영양제를 2글자 이상으로 찾을 수 있어요"
+            }
             trimmedQuery.length == 1 ->
                 "한 글자만 더 입력해 주세요" to "2글자 이상 입력하면 식약처 사전에서 바로 찾아요"
             !state.isSearching && displayResults.isEmpty() ->

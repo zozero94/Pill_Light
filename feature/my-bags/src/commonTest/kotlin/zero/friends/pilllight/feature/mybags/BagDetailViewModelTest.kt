@@ -11,6 +11,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import zero.friends.pilllight.core.model.ActiveMedication
+import zero.friends.pilllight.core.model.AddDrugToBagOutcome
 import zero.friends.pilllight.core.model.BagDetailTarget
 import zero.friends.pilllight.core.model.CardGroupId
 import zero.friends.pilllight.core.model.CustomScheduleSpec
@@ -295,7 +296,7 @@ class BagDetailViewModelTest {
         assertEquals(BagDetailEffect.OpenAddDrugSearch(CardGroupId("g-solo")), vm.effect.first())
 
         // Adding contraindicated drug into the ONLY active bag must trigger intra-prescription DUR alert
-        assertTrue(medRepo.addDrugToCardGroup(CardGroupId("g-solo"), aspirin))
+        assertEquals(AddDrugToBagOutcome.Added, medRepo.addDrugToCardGroup(CardGroupId("g-solo"), aspirin))
         advanceUntilIdle()
         assertEquals(2, vm.state.value.medications.size)
         assertEquals(1, vm.state.value.durAlerts.size)
@@ -319,5 +320,37 @@ class BagDetailViewModelTest {
         completedVm.onIntent(BagDetailIntent.OpenAddDrugSearch)
         advanceUntilIdle()
         assertTrue(completedEffects.none { it is BagDetailEffect.OpenAddDrugSearch })
+    }
+
+    @Test
+    fun detectsIntraBagDuplicateIngredientWarning() = runTest(dispatcher) {
+        val tylenol = DrugSummary(ItemSeq("1"), "타이레놀정 500mg", IngredientCode("INGR_ACET"), "아세트아미노펜", "해열진통", "해열")
+        val codewon = DrugSummary(ItemSeq("2"), "코대원정", IngredientCode("INGR_ACET"), "아세트아미노펜", "감기", "기침")
+        val medRepo = FakeMedicationRepository(
+            initial = listOf(
+                ActiveMedication(
+                    id = MedicationId("m1"),
+                    prescriptionId = PrescriptionId("rx-1"),
+                    drug = tylenol,
+                    schedule = DosageSchedule.Scheduled(3, 9, 9, EpochMinute(1000L)),
+                    cardGroupId = CardGroupId("g-dup"),
+                ),
+            ),
+        )
+        val vm = BagDetailViewModel(
+            cardGroupId = CardGroupId("g-dup"),
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            clockProvider = FakeClockProvider(),
+            durDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+        assertTrue(vm.state.value.durAlerts.isEmpty())
+
+        assertEquals(AddDrugToBagOutcome.Added, medRepo.addDrugToCardGroup(CardGroupId("g-dup"), codewon))
+        advanceUntilIdle()
+        assertEquals(1, vm.state.value.durAlerts.size)
+        assertEquals(zero.friends.pilllight.core.model.DurSignal.WARN, vm.state.value.durAlerts.single().severity)
+        assertTrue(vm.state.value.durAlerts.single().isIntraPrescription)
     }
 }

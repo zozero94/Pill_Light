@@ -1,6 +1,7 @@
 package zero.friends.pilllight.shared
 
 import androidx.compose.runtime.saveable.SaverScope
+import zero.friends.pilllight.core.model.CardGroupId
 import zero.friends.pilllight.core.model.FolderId
 import zero.friends.pilllight.core.model.ItemSeq
 import kotlin.test.Test
@@ -16,6 +17,7 @@ class QuickSearchModalStateSaverTest {
             QuickSearchModalState.Hidden,
             QuickSearchModalState.AddMedication(sessionId = 1, targetFolderId = null),
             QuickSearchModalState.AddMedication(sessionId = 2, targetFolderId = FolderId("folder-vit")),
+            QuickSearchModalState.AddToBag(sessionId = 4, cardGroupId = CardGroupId("grp-cold")),
             QuickSearchModalState.ReplaceDurDrug(sessionId = 3, targetItemSeq = ItemSeq("ocr_keltu")),
         )
 
@@ -43,6 +45,18 @@ class QuickSearchModalStateSaverTest {
         assertEquals(
             QuickSearchModalState.AddMedication(sessionId = 0, targetFolderId = null),
             QuickSearchModalStateSaver.restore(listOf("add", "not-int", "")),
+        )
+        assertEquals(
+            QuickSearchModalState.Hidden,
+            QuickSearchModalStateSaver.restore(listOf("add_to_bag", 4, "")),
+        )
+        assertEquals(
+            QuickSearchModalState.Hidden,
+            QuickSearchModalStateSaver.restore(listOf("add_to_bag", 4, null)),
+        )
+        assertEquals(
+            QuickSearchModalState.Hidden,
+            QuickSearchModalStateSaver.restore(listOf("add_to_bag")),
         )
     }
 }

@@ -48,6 +48,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -82,14 +83,21 @@ fun BagDetailScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(YakColors.CanvasBg)
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
+            .background(YakColors.CanvasBg),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 .statusBarsPadding()
-                .navigationBarsPadding(),
+                .navigationBarsPadding()
+                .then(
+                    if (state.sheetState !is BagDetailSheetState.Hidden) {
+                        Modifier.clearAndSetSemantics { hideFromAccessibility() }
+                    } else {
+                        Modifier
+                    },
+                ),
         ) {
             // 1. Top Bar
             Row(
@@ -163,7 +171,11 @@ fun BagDetailScreen(
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(999.dp))
-                            .clickable(enabled = !state.isMutating, role = Role.Button) {
+                            .clickable(
+                                enabled = !state.isMutating,
+                                role = Role.Button,
+                                onClickLabel = "폴더 옮기기",
+                            ) {
                                 onIntent(BagDetailIntent.OpenFolderSheet)
                             }
                             .testTag(YakTestTags.BAG_DETAIL_FOLDER_BTN),
@@ -171,12 +183,12 @@ fun BagDetailScreen(
                     ) {
                         Row(
                             modifier = Modifier
-                                .height(34.dp)
-                                .widthIn(min = 78.dp)
+                                .heightIn(min = 34.dp)
+                                .widthIn(min = 78.dp, max = 148.dp)
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(YakColors.SoftSurfaceChip)
                                 .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(999.dp))
-                                .padding(horizontal = 16.dp),
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
                             horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -186,6 +198,8 @@ fun BagDetailScreen(
                                 fontWeight = FontWeight.Bold,
                                 color = YakColors.TextSecondary,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
                             )
                             YakChevronDownIcon(
                                 tint = YakColors.TextSecondary,
@@ -215,7 +229,8 @@ fun BagDetailScreen(
                             .clip(RoundedCornerShape(12.dp))
                             .background(YakColors.SafeGreenTint)
                             .clickable(role = Role.Button) { onIntent(BagDetailIntent.DismissFeedbackBanner) }
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                            .testTag(YakTestTags.BAG_DETAIL_FEEDBACK_BANNER),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -233,6 +248,7 @@ fun BagDetailScreen(
                 // 2. Live DUR Alert Banner (strictly #1F2937 ink on #FEF9C3 yellow!)
                 if (state.durAlerts.isNotEmpty()) {
                     val hasDanger = state.durAlerts.any { it.severity == DurSignal.DANGER }
+                    val isIntraOnly = state.durAlerts.all { it.isIntraPrescription }
                     val bg = if (hasDanger) YakColors.DangerRedTint else YakColors.WarnYellowTint
                     val ink = if (hasDanger) YakColors.OnDangerRedTint else YakColors.OnWarnYellowTint
                     val firstAlert = state.durAlerts.first()
@@ -245,10 +261,11 @@ fun BagDetailScreen(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Text(
-                            text = if (hasDanger) {
-                                "⚠ 복용 중인 약과 함께 드시면 안 돼요"
-                            } else {
-                                "⚠ 복용 중인 약과 확인이 필요해요"
+                            text = when {
+                                hasDanger && isIntraOnly -> "⚠ 이 약봉투 안에 함께 드시면 안 되는 약이 있어요"
+                                hasDanger -> "⚠ 복용 중인 약과 함께 드시면 안 돼요"
+                                isIntraOnly -> "⚠ 이 약봉투 안에 성분이 겹치는 약이 있어요"
+                                else -> "⚠ 복용 중인 약과 확인이 필요해요"
                             },
                             fontSize = 14.sp,
                             fontWeight = FontWeight.ExtraBold,
@@ -448,6 +465,7 @@ fun BagDetailScreen(
                                 .clickable(enabled = !state.isMutating, role = Role.Button) {
                                     onIntent(BagDetailIntent.OpenAddDrugSearch)
                                 }
+                                .padding(horizontal = 16.dp, vertical = 12.dp)
                                 .testTag(YakTestTags.BAG_DETAIL_ADD_DRUG_BTN),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -670,7 +688,10 @@ private fun RenameBagTitleSheetContent(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text("약봉투 이름 수정", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = YakColors.TextPrimary)
-        YakCloseIconButton(onClick = onDismiss)
+        YakCloseIconButton(
+            onClick = onDismiss,
+            modifier = Modifier.testTag(YakTestTags.BAG_DETAIL_RENAME_CLOSE_BTN),
+        )
     }
     Box(
         modifier = Modifier
@@ -724,24 +745,42 @@ private fun SelectBagFolderSheetContent(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text("폴더 옮기기", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = YakColors.TextPrimary)
-        YakCloseIconButton(onClick = onDismiss)
+        YakCloseIconButton(
+            onClick = onDismiss,
+            modifier = Modifier.testTag(YakTestTags.BAG_DETAIL_FOLDER_CLOSE_BTN),
+        )
     }
     FlowRow(
         modifier = Modifier.selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        FilterChipSimple("폴더 없음 (전체)", selectedFolderId == null) { onSelect(null) }
+        FilterChipSimple(
+            label = "폴더 없음 (전체)",
+            selected = selectedFolderId == null,
+            modifier = Modifier.testTag(YakTestTags.BAG_DETAIL_FOLDER_NONE_CHIP),
+            onClick = { onSelect(null) },
+        )
         folders.forEach { folder ->
-            FilterChipSimple(folder.name, selectedFolderId == folder.id) { onSelect(folder.id) }
+            FilterChipSimple(
+                label = folder.name,
+                selected = selectedFolderId == folder.id,
+                modifier = Modifier.testTag("${YakTestTags.BAG_DETAIL_FOLDER_CHIP_PREFIX}${folder.id}"),
+                onClick = { onSelect(folder.id) },
+            )
         }
     }
 }
 
 @Composable
-private fun FilterChipSimple(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun FilterChipSimple(
+    label: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
     Box(
-        modifier = Modifier
+        modifier = modifier
             .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(if (selected) YakColors.SafeGreen else YakColors.CanvasBg)

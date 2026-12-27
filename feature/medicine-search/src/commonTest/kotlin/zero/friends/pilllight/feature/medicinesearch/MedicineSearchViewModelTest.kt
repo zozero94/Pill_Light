@@ -221,6 +221,9 @@ class MedicineSearchViewModelTest {
         assertEquals(IngredientCode("D000123"), saved.drug.ingredientCode)
         assertEquals("해열진통제", saved.drug.efficacyGroup)
         assertEquals("https://example.com/tylenol.png", saved.drug.pillImageUrl)
+        // Lock stays held after DrugAdded until modal dismiss/reset to block double-taps
+        assertEquals(stub.itemSeq, vm.state.value.addingItemSeq)
+        vm.onIntent(MedicineSearchIntent.Close)
         assertEquals(null, vm.state.value.addingItemSeq)
     }
 
@@ -350,7 +353,7 @@ class MedicineSearchViewModelTest {
             initialSessionId = 7,
         )
         advanceUntilIdle()
-        assertTrue(vm.state.value.isAddToBagMode)
+        assertTrue(vm.state.value.purpose is SearchPurpose.AddToBag)
 
         // Adding duplicate drug shows inline notice without emitting DrugAdded
         vm.onIntent(MedicineSearchIntent.AddDrug(baseDrug))
@@ -358,11 +361,95 @@ class MedicineSearchViewModelTest {
         assertEquals(1, medRepo.getActiveMedications().size)
         assertTrue(vm.state.value.duplicateNotice?.contains("감기약") == true)
 
+        // Changing query clears duplicateNotice
+        vm.onIntent(MedicineSearchIntent.QueryChanged("위장"))
+        assertEquals(null, vm.state.value.duplicateNotice)
+
         // Adding new drug appends to the same group and emits DrugAdded
         vm.onIntent(MedicineSearchIntent.AddDrug(addedDrug))
         advanceUntilIdle()
         assertEquals(2, medRepo.getActiveMedications().size)
         assertEquals(null, vm.state.value.duplicateNotice)
         assertEquals(MedicineSearchEffect.DrugAdded(sessionId = 7, drugName = "위장약"), vm.effect.first())
+    }
+
+    @Test
+    fun addToBagSkipsEnrichOnDuplicateReportsBagNotFoundAndHandlesEnrichFailure() = runTest(dispatcher) {
+        val baseDrug = DrugSummary(ItemSeq("1"), "감기약", IngredientCode("C1"), "성분1", "감기", "완화")
+        val addedDrug = DrugSummary(ItemSeq("2"), "위장약", IngredientCode("C2"), "레바미피드", "위장보호", "위 보호")
+        var enrichCalls = 0
+        var shouldFailEnrich = false
+        val countingCatalog = object : zero.friends.pilllight.domain.repository.DrugCatalogRepository {
+            override suspend fun getAllDrugs() = listOf(baseDrug, addedDrug)
+            override suspend fun getContraindicationPairs() = emptySet<Pair<IngredientCode, IngredientCode>>()
+            override suspend fun enrichDrugForRegistration(drug: DrugSummary): DrugSummary {
+                enrichCalls += 1
+                if (shouldFailEnrich) throw IllegalStateException("network down")
+                return drug.copy(oneLineEfficacy = "강화된 효능")
+            }
+        }
+        val medRepo = FakeMedicationRepository(
+            initial = listOf(
+                ActiveMedication(
+                    id = MedicationId("rx-1"),
+                    prescriptionId = PrescriptionId("rx-1"),
+                    drug = baseDrug,
+                    schedule = DosageSchedule.Scheduled(3, 6, 9, EpochMinute(1000L)),
+                    cardGroupId = CardGroupId("grp-1"),
+                ),
+            ),
+        )
+        val vm = MedicineSearchViewModel(
+            searchDrugsUseCase = SearchDrugsByChoseongUseCase(countingCatalog),
+            medicationRepository = medRepo,
+            clockProvider = FakeClockProvider(),
+            drugCatalogRepository = countingCatalog,
+            purpose = SearchPurpose.AddToBag(cardGroupId = CardGroupId("grp-1")),
+            initialSessionId = 9,
+        )
+        advanceUntilIdle()
+
+        // Duplicate must NOT call remote enrich
+        vm.onIntent(MedicineSearchIntent.AddDrug(baseDrug))
+        advanceUntilIdle()
+        assertEquals(0, enrichCalls)
+        assertTrue(vm.state.value.duplicateNotice?.contains("이미 이 약봉투") == true)
+
+        // Enrich failure falls back to original drug and still succeeds
+        shouldFailEnrich = true
+        vm.onIntent(MedicineSearchIntent.AddDrug(addedDrug))
+        advanceUntilIdle()
+        assertEquals(1, enrichCalls)
+        assertEquals(2, medRepo.getActiveMedications().size)
+        // Lock stays held after DrugAdded until modal dismiss/close
+        assertEquals(addedDrug.itemSeq, vm.state.value.addingItemSeq)
+
+        // Missing/completed bag shows BagNotFound notice (not duplicate) and skips enrich
+        val missingVm = MedicineSearchViewModel(
+            searchDrugsUseCase = SearchDrugsByChoseongUseCase(countingCatalog),
+            medicationRepository = medRepo,
+            clockProvider = FakeClockProvider(),
+            drugCatalogRepository = countingCatalog,
+            purpose = SearchPurpose.AddToBag(cardGroupId = CardGroupId("missing-grp")),
+            initialSessionId = 10,
+        )
+        advanceUntilIdle()
+        missingVm.onIntent(MedicineSearchIntent.AddDrug(addedDrug))
+        advanceUntilIdle()
+        assertEquals(1, enrichCalls)
+        assertEquals("약봉투를 찾을 수 없어요", missingVm.state.value.duplicateNotice)
+    }
+
+    @Test
+    fun queryChangedNormalizesNewlinesAndCapsLength() = runTest(dispatcher) {
+        val vm = MedicineSearchViewModel(
+            searchDrugsUseCase = SearchDrugsByChoseongUseCase(FakeDrugCatalogRepository()),
+            medicationRepository = FakeMedicationRepository(),
+            clockProvider = FakeClockProvider(),
+        )
+        val longInput = "가\n나\r다" + "라".repeat(60)
+        vm.onIntent(MedicineSearchIntent.QueryChanged(longInput))
+        assertEquals(40, vm.state.value.query.length)
+        assertTrue('\n' !in vm.state.value.query && '\r' !in vm.state.value.query)
     }
 }

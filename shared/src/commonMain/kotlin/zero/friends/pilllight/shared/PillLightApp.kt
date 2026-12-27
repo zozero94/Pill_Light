@@ -2,13 +2,15 @@ package zero.friends.pilllight.shared
 
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -336,6 +338,14 @@ fun PillLightApp(
     val latestCurrentRoute by rememberUpdatedState(currentRoute)
     val latestBagTargetKey by rememberUpdatedState(selectedBagDetailTargetKey)
     val latestScanSessionId by rememberUpdatedState(scanSessionId)
+    val latestQuickSearchSessionId by rememberUpdatedState(
+        when (val m = quickSearchModal) {
+            QuickSearchModalState.Hidden -> null
+            is QuickSearchModalState.AddMedication -> m.sessionId
+            is QuickSearchModalState.AddToBag -> m.sessionId
+            is QuickSearchModalState.ReplaceDurDrug -> m.sessionId
+        },
+    )
 
     LaunchedEffect(currentRoute, quickSearchModal) {
         if (currentRoute != AppRootRoute.DUR_RESULT && quickSearchModal is QuickSearchModalState.ReplaceDurDrug) {
@@ -365,7 +375,15 @@ fun PillLightApp(
     }
 
     YakTheme(darkTheme = isDarkTheme) {
-        Crossfade(targetState = currentRoute, label = "root_route_crossfade") { route ->
+        Crossfade(
+            targetState = currentRoute,
+            label = "root_route_crossfade",
+            modifier = if (isQuickSearchOpen) {
+                Modifier.clearAndSetSemantics { hideFromAccessibility() }
+            } else {
+                Modifier
+            },
+        ) { route ->
             when (route) {
                 AppRootRoute.SPLASH -> {
                     YakSplashScreen(
@@ -894,11 +912,20 @@ fun PillLightApp(
                         targetItemSeq = modal.targetItemSeq,
                     )
                 }
-                val searchVm: MedicineSearchViewModel = viewModel(key = "quick_search_modal") {
-                    appComponent.medicineSearchViewModelFactory(sessionId, purpose)
+                val searchStoreKey = "quick_search:$sessionId"
+                val searchScopedOwner = remember(routeStores, searchStoreKey) {
+                    routeStores.ownerFor(searchStoreKey)
                 }
-                LaunchedEffect(searchVm, sessionId) {
-                    searchVm.onIntent(MedicineSearchIntent.ResetSession(sessionId = sessionId, purpose = purpose))
+                DisposableEffect(routeStores, searchStoreKey, sessionId) {
+                    onDispose {
+                        if (latestQuickSearchSessionId != sessionId) {
+                            routeStores.clearKey(searchStoreKey)
+                        }
+                    }
+                }
+                CompositionLocalProvider(LocalViewModelStoreOwner provides searchScopedOwner) {
+                val searchVm: MedicineSearchViewModel = viewModel(key = searchStoreKey) {
+                    appComponent.medicineSearchViewModelFactory(sessionId, purpose)
                 }
                 val searchState by searchVm.state.collectAsState()
                 backHandler(true) {
@@ -936,11 +963,7 @@ fun PillLightApp(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(YakColors.CardWhite)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = {},
-                        )
+                        .pointerInput(Unit) { detectTapGestures {} }
                         .statusBarsPadding()
                         .navigationBarsPadding(),
                 ) {
@@ -950,6 +973,7 @@ fun PillLightApp(
                             onIntent = searchVm::onIntent,
                         )
                     }
+                }
                 }
             }
         }

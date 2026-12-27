@@ -95,7 +95,11 @@ import zero.friends.pilllight.core.mvi.UiState
 import zero.friends.pilllight.domain.repository.AlarmScheduler
 import zero.friends.pilllight.domain.repository.DrugCatalogRepository
 import zero.friends.pilllight.domain.repository.MedicationRepository
+import zero.friends.pilllight.domain.usecase.DEFAULT_COLLAPSED_DRUG_LIMIT
 import zero.friends.pilllight.domain.usecase.DoseScheduleCalculator
+import zero.friends.pilllight.domain.usecase.hiddenCollapsedItemCount
+import zero.friends.pilllight.domain.usecase.resolveDefaultBagTitle
+import zero.friends.pilllight.domain.usecase.visibleCollapsedItems
 
 const val TIMELINE_PAGE_SIZE = 20
 const val TIMELINE_PREFETCH_THRESHOLD = 3
@@ -568,6 +572,7 @@ class HomeViewModel(
                         ?.takeIf { it.isNotEmpty() }
                         ?.let(::resolveHomeBagTitle)
                 }
+                .filter { it.isNotBlank() }
                 .distinct()
             val formattedBagTitle = when {
                 bagTitles.isEmpty() -> ""
@@ -592,17 +597,8 @@ class HomeViewModel(
     }
 }
 
-internal fun resolveHomeBagTitle(rxMeds: List<ActiveMedication>): String {
-    val explicit = rxMeds.firstOrNull { it.bagTitle.isNotBlank() }?.bagTitle?.trim()
-    if (!explicit.isNullOrEmpty()) return explicit
-    val first = rxMeds.first()
-    return when {
-        first.drug.efficacyGroup == "영양제" -> "매일 영양제"
-        rxMeds.size == 1 -> first.drug.name
-        first.drug.efficacyGroup.isNotBlank() -> "${first.drug.efficacyGroup} 약봉투"
-        else -> "${first.drug.name} 외 ${rxMeds.size - 1}종"
-    }
-}
+internal fun resolveHomeBagTitle(rxMeds: List<ActiveMedication>): String =
+    resolveDefaultBagTitle(rxMeds)
 
 internal fun resolveMedicationDetailTarget(med: ActiveMedication): BagDetailTarget =
     if (med.isCompleted) {
@@ -688,19 +684,15 @@ private val BACKFILL_FORM_SUFFIX_REGEX = Regex("(이알서방정|서방정|장�
 private val BACKFILL_NON_ALNUM_REGEX = Regex("[^가-힣a-zA-Z0-9]")
 
 private val WEEK_DAYS = listOf("월", "화", "수", "목", "금", "토", "일")
-internal const val HOME_COLLAPSED_DRUG_LIMIT = 3
+internal const val HOME_COLLAPSED_DRUG_LIMIT = DEFAULT_COLLAPSED_DRUG_LIMIT
 
 internal fun hiddenDrugCountForHomeCard(totalCount: Int): Int =
-    (totalCount - HOME_COLLAPSED_DRUG_LIMIT).coerceAtLeast(0)
+    hiddenCollapsedItemCount(totalCount, HOME_COLLAPSED_DRUG_LIMIT)
 
 internal fun visibleDrugsForHomeCard(
     drugs: List<HomeDrugItem>,
     expanded: Boolean,
-): List<HomeDrugItem> = if (expanded || drugs.size <= HOME_COLLAPSED_DRUG_LIMIT) {
-    drugs
-} else {
-    drugs.subList(0, HOME_COLLAPSED_DRUG_LIMIT)
-}
+): List<HomeDrugItem> = visibleCollapsedItems(drugs, expanded, HOME_COLLAPSED_DRUG_LIMIT)
 
 @Composable
 fun HomeScreen(
@@ -995,7 +987,9 @@ private fun DoseSchedulePagerCard(
                             .weight(1f, fill = false)
                             .clip(RoundedCornerShape(999.dp))
                             .background(if (isPast) YakColors.PastIconBoxBg else YakColors.SafeGreenTint)
-                            .semantics(mergeDescendants = true) {}
+                            .semantics(mergeDescendants = true) {
+                                contentDescription = "약봉투: ${card.bagTitle}"
+                            }
                             .testTag("${YakTestTags.HOME_DOSE_BAG_TITLE_PREFIX}${card.id}")
                             .padding(horizontal = 10.dp, vertical = 4.dp),
                     ) {
@@ -1013,7 +1007,7 @@ private fun DoseSchedulePagerCard(
                             text = "상세 ›",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = YakColors.TextMuted,
+                            color = if (isPast) YakColors.TextSecondary else YakColors.TextMuted,
                             modifier = Modifier
                                 .padding(start = 8.dp)
                                 .clearAndSetSemantics {},
