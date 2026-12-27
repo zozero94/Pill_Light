@@ -852,4 +852,62 @@ class HomeViewModelTest {
         vm.onIntent(HomeIntent.OpenMonthlyCalendar)
         assertEquals(HomeEffect.NavigateToMonthlyCalendar(initialEpochDay = todayDay + 10L), vm.effect.first())
     }
+
+    @Test
+    fun swipeCalendarWeekPrefetchesAdjacentWeeksIsIdempotentAndDoesNotShowEmptyNotice() = runTest(dispatcher) {
+        val medRepo = FakeMedicationRepository()
+        val todayDay = zero.friends.pilllight.core.model.EpochDay(
+            zero.friends.pilllight.core.model.civilDateToEpochDay(2026, 12, 27),
+        ) // Sunday
+        val todayStart = EpochMinute(todayDay.value * 1440L)
+        assertEquals(todayDay, weekPageIndexToSundayEpochDay(epochDayToWeekPageIndex(todayDay)))
+
+        medRepo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("rx-week-swipe"),
+                    prescriptionId = PrescriptionId("rx-week-swipe"),
+                    drug = DrugSummary(ItemSeq("1"), "감기약"),
+                    schedule = DosageSchedule.Scheduled(1, 1, 1, todayStart + 8 * 60L),
+                ),
+            ),
+            alarmEpochMinutes = listOf(todayStart + 8 * 60L),
+        )
+
+        val vm = HomeViewModel(
+            medicationRepository = medRepo,
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(epochMinutes = todayStart + 7 * 60L, hour = 7, minute = 0),
+            calendarDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+
+        // Adjacent 3 weeks are prefetched (prev, current, next)
+        val currentPage = epochDayToWeekPageIndex(todayDay)
+        assertTrue((currentPage - 1) in vm.state.value.weeklyDaysByPage)
+        assertTrue(currentPage in vm.state.value.weeklyDaysByPage)
+        assertTrue((currentPage + 1) in vm.state.value.weeklyDaysByPage)
+
+        // Swiping to the week containing the already-selected day is a no-op (keeps Tuesday)
+        val tuesday = todayDay + 2L
+        vm.onIntent(HomeIntent.SelectCalendarDay(tuesday))
+        advanceUntilIdle()
+        vm.onIntent(HomeIntent.SwipeCalendarWeek(todayDay))
+        advanceUntilIdle()
+        assertEquals(tuesday, vm.state.value.selectedEpochDay)
+
+        // Swiping to next week updates weeklyDays without showing empty-day notice
+        val nextSunday = todayDay + 7L
+        vm.onIntent(HomeIntent.SwipeCalendarWeek(nextSunday))
+        advanceUntilIdle()
+        assertEquals(7, vm.state.value.weeklyDays.size)
+        assertEquals(nextSunday, vm.state.value.weeklyDays.first().epochDay)
+        assertEquals(null, vm.state.value.calendarNotice)
+        assertEquals("2027년 1월", vm.state.value.calendarMonthLabel)
+
+        // Swiping back to today's week selects todayDay
+        vm.onIntent(HomeIntent.SwipeCalendarWeek(todayDay))
+        advanceUntilIdle()
+        assertEquals(todayDay, vm.state.value.selectedEpochDay)
+    }
 }

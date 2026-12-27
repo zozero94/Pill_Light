@@ -171,4 +171,51 @@ class MonthlyCalendarViewModelTest {
         assertEquals("2026년 12월", vm.state.value.monthLabel)
         assertEquals(todayDay, vm.state.value.selectedEpochDay)
     }
+
+    @Test
+    fun selectMonthIsIdempotentPrefetchesAdjacentMonthsAndRespectsYearBounds() = runTest(dispatcher) {
+        assertEquals(2026 to 12, pageIndexToYearMonth(yearMonthToPageIndex(2026, 12)))
+        assertEquals(CALENDAR_MIN_YEAR to 1, pageIndexToYearMonth(yearMonthToPageIndex(CALENDAR_MIN_YEAR, 1)))
+        assertEquals(CALENDAR_MAX_YEAR to 12, pageIndexToYearMonth(yearMonthToPageIndex(CALENDAR_MAX_YEAR, 12)))
+
+        val vm = MonthlyCalendarViewModel(
+            launch = MonthlyCalendarLaunch(initialEpochDay = todayDay),
+            medicationRepository = seedStandardMonthRepo(),
+            clockProvider = FakeClockProvider(epochMinutes = todayStart + 12.hours, hour = 12, minute = 0),
+            calendarDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+
+        // Adjacent 3 months (2026-11, 2026-12, 2027-01) are prefetched together
+        val byPage = vm.state.value.monthDaysByPage
+        assertTrue(yearMonthToPageIndex(2026, 11) in byPage)
+        assertTrue(yearMonthToPageIndex(2026, 12) in byPage)
+        assertTrue(yearMonthToPageIndex(2027, 1) in byPage)
+
+        // Calling SelectMonth for the already-displayed month must keep selectedEpochDay untouched
+        val midMonthDay = EpochDay(civilDateToEpochDay(2026, 12, 15))
+        vm.onIntent(MonthlyCalendarIntent.SelectDay(midMonthDay))
+        advanceUntilIdle()
+        vm.onIntent(MonthlyCalendarIntent.SelectMonth(2026, 12))
+        advanceUntilIdle()
+        assertEquals(midMonthDay, vm.state.value.selectedEpochDay)
+
+        // Moving to another month via swipe updates label, selects day 1, and shifts prefetched window
+        vm.onIntent(MonthlyCalendarIntent.SelectMonth(2027, 1))
+        advanceUntilIdle()
+        assertEquals("2027년 1월", vm.state.value.monthLabel)
+        assertEquals(EpochDay(civilDateToEpochDay(2027, 1, 1)), vm.state.value.selectedEpochDay)
+        assertTrue(yearMonthToPageIndex(2027, 2) in vm.state.value.monthDaysByPage)
+
+        // Swiping back to the month containing today selects todayDay
+        vm.onIntent(MonthlyCalendarIntent.SelectMonth(2026, 12))
+        advanceUntilIdle()
+        assertEquals("2026년 12월", vm.state.value.monthLabel)
+        assertEquals(todayDay, vm.state.value.selectedEpochDay)
+
+        // Out-of-bounds year is ignored
+        vm.onIntent(MonthlyCalendarIntent.SelectMonth(CALENDAR_MAX_YEAR + 1, 1))
+        advanceUntilIdle()
+        assertEquals("2026년 12월", vm.state.value.monthLabel)
+    }
 }

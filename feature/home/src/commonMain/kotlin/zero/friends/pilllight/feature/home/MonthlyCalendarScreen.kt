@@ -1,5 +1,6 @@
 package zero.friends.pilllight.feature.home
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,13 +25,21 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,13 +56,16 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.flow.distinctUntilChanged
 import zero.friends.pilllight.core.designsystem.YakColors
 import zero.friends.pilllight.core.designsystem.YakTestTags
 import zero.friends.pilllight.core.model.CalendarDayStatus
 import zero.friends.pilllight.core.model.CalendarDaySummary
 import zero.friends.pilllight.core.model.EpochDay
 import zero.friends.pilllight.core.model.KOREAN_WEEKDAYS
+import zero.friends.pilllight.core.model.civilDateToEpochDay
 import zero.friends.pilllight.core.model.dayOfWeekSunday0
+import zero.friends.pilllight.core.model.daysInCivilMonth
 import zero.friends.pilllight.core.model.epochDayToCivilDate
 
 /**
@@ -167,11 +179,16 @@ fun MonthlyCalendarScreen(
                 onNextMonth = { onIntent(MonthlyCalendarIntent.NextMonth) },
             )
 
-            // 3. Monthly Grid Card
+            // 3. Monthly Grid Card (swipe left/right to move months)
             MonthlyGridCard(
+                displayedYear = state.displayedYear,
+                displayedMonth = state.displayedMonth,
+                todayEpochDay = state.todayEpochDay,
                 monthDays = state.monthDays,
+                monthDaysByPage = state.monthDaysByPage,
                 selectedEpochDay = selectedDay,
                 onSelectDay = { epochDay -> onIntent(MonthlyCalendarIntent.SelectDay(epochDay)) },
+                onSelectMonth = { year, month -> onIntent(MonthlyCalendarIntent.SelectMonth(year, month)) },
             )
 
             // 4. Selected Date Dose History Section
@@ -419,14 +436,54 @@ private fun SummaryMetricColumn(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MonthlyGridCard(
+    displayedYear: Int,
+    displayedMonth: Int,
+    todayEpochDay: EpochDay?,
     monthDays: List<CalendarDaySummary>,
+    monthDaysByPage: Map<Int, List<CalendarDaySummary>>,
     selectedEpochDay: EpochDay?,
     onSelectDay: (EpochDay) -> Unit,
+    onSelectMonth: (year: Int, month: Int) -> Unit,
 ) {
-    val weeks = remember(monthDays) {
-        val leadingBlanks = monthDays.firstOrNull()?.weekdaySunday0 ?: 0
-        val cells: List<CalendarDaySummary?> = List(leadingBlanks) { null } + monthDays
-        cells.chunked(7)
+    val targetPage = remember(displayedYear, displayedMonth) {
+        yearMonthToPageIndex(displayedYear, displayedMonth)
+    }
+    val pagerState = rememberPagerState(
+        initialPage = targetPage,
+        pageCount = { CALENDAR_TOTAL_MONTH_PAGES },
+    )
+    var programmaticTargetPage by remember { mutableStateOf<Int?>(null) }
+    val currentTargetPage by rememberUpdatedState(targetPage)
+    val currentOnSelectMonth by rememberUpdatedState(onSelectMonth)
+
+    LaunchedEffect(targetPage) {
+        if (pagerState.currentPage != targetPage) {
+            programmaticTargetPage = targetPage
+            try {
+                if (kotlin.math.abs(pagerState.currentPage - targetPage) <= 2) {
+                    pagerState.animateScrollToPage(targetPage)
+                } else {
+                    pagerState.scrollToPage(targetPage)
+                }
+            } finally {
+                if (programmaticTargetPage == targetPage) {
+                    programmaticTargetPage = null
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.settledPage }
+            .distinctUntilChanged()
+            .collect { settled ->
+                val pendingTarget = programmaticTargetPage
+                if (pendingTarget != null && settled != pendingTarget) return@collect
+                if (settled != currentTargetPage) {
+                    val (year, month) = pageIndexToYearMonth(settled)
+                    currentOnSelectMonth(year, month)
+                }
+            }
     }
 
     Column(
@@ -451,23 +508,51 @@ private fun MonthlyGridCard(
             }
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            weeks.forEach { week ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    for (col in 0 until 7) {
-                        val day = week.getOrNull(col)
-                        if (day == null) {
-                            Spacer(modifier = Modifier.weight(1f).height(56.dp))
-                        } else {
-                            MonthlyDayCell(
-                                day = day,
-                                isSelected = day.epochDay == selectedEpochDay,
-                                onClick = { onSelectDay(day.epochDay) },
-                                modifier = Modifier.weight(1f),
-                            )
+        HorizontalPager(
+            state = pagerState,
+            pageSpacing = 12.dp,
+            verticalAlignment = Alignment.Top,
+            key = { it },
+            modifier = Modifier
+                .fillMaxWidth()
+                .animateContentSize(),
+        ) { page ->
+            val pageDays = monthDaysByPage[page]
+                ?: if (page == targetPage && monthDays.isNotEmpty()) {
+                    monthDays
+                } else {
+                    remember(page, todayEpochDay) {
+                        val (year, month) = pageIndexToYearMonth(page)
+                        buildSkeletonMonthDays(year = year, month = month, todayEpochDay = todayEpochDay)
+                    }
+                }
+            val weeks = remember(pageDays) {
+                val leadingBlanks = pageDays.firstOrNull()?.weekdaySunday0 ?: 0
+                val cells: List<CalendarDaySummary?> = List(leadingBlanks) { null } + pageDays
+                cells.chunked(7)
+            }
+
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                weeks.forEach { week ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        for (col in 0 until 7) {
+                            val day = week.getOrNull(col)
+                            if (day == null) {
+                                Spacer(modifier = Modifier.weight(1f).height(56.dp))
+                            } else {
+                                MonthlyDayCell(
+                                    day = day,
+                                    isSelected = day.epochDay == selectedEpochDay,
+                                    onClick = { onSelectDay(day.epochDay) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
                         }
                     }
                 }
@@ -577,6 +662,28 @@ private fun MonthlyDayCell(
                 .size(6.dp)
                 .clip(CircleShape)
                 .background(dotColor),
+        )
+    }
+}
+
+private fun buildSkeletonMonthDays(
+    year: Int,
+    month: Int,
+    todayEpochDay: EpochDay?,
+): List<CalendarDaySummary> {
+    val safeMonth = month.coerceIn(1, 12)
+    val start = EpochDay(civilDateToEpochDay(year, safeMonth, 1))
+    val count = daysInCivilMonth(year, safeMonth)
+    return (0 until count).map { offset ->
+        val day = start + offset.toLong()
+        CalendarDaySummary(
+            epochDay = day,
+            date = epochDayToCivilDate(day.value),
+            weekdaySunday0 = dayOfWeekSunday0(day.value),
+            status = CalendarDayStatus.NoSchedule,
+            takenCount = 0,
+            totalCount = 0,
+            isToday = day == todayEpochDay,
         )
     }
 }
