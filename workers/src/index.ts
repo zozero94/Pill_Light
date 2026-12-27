@@ -27,6 +27,7 @@ import {
   parsePrimaryMaterialName,
   pickBestMasterTypoMatchWithMeta,
   prefixRangeBounds,
+  resolveRepresentativeBagDosage,
   sanitizeEfficacyGroup,
   stripDosageSuffix,
   stripLeadingDrugClass,
@@ -78,6 +79,12 @@ interface ContraindicationPairDto {
   codeA: string;
   codeB: string;
   reason: string;
+}
+
+interface ScannedDrugDosageDto {
+  itemSeq: string;
+  dailyCount?: number;
+  totalDays?: number;
 }
 
 interface BagParseRequest {
@@ -513,6 +520,7 @@ type BagParsePipelineOutcome =
         dailyCount: number;
         totalDays: number;
         mealRelation: string;
+        drugDosages: ScannedDrugDosageDto[];
         contraindicationPairs: ContraindicationPairDto[];
         diagnostics: ParseDiagnosticsDto;
       };
@@ -796,8 +804,32 @@ async function executeBagParsePipeline(params: {
     }
   }
 
-  const dailyCount = clampInt(extracted.result.daily_count, 1, 6, 3);
-  const totalDays = clampInt(extracted.result.total_days, 1, 365, 3);
+  const fallbackDailyCount = clampInt(extracted.result.daily_count, 1, 6, 3);
+  const fallbackTotalDays = clampInt(extracted.result.total_days, 1, 365, 3);
+  const drugDosages: ScannedDrugDosageDto[] = [];
+  const dosageEntriesForRep: Array<{ dailyCount?: number; totalDays?: number; isNonPill: boolean }> = [];
+  const seenDosageSeq = new Set<string>();
+  for (let idx = 0; idx < enrichedResults.length; idx += 1) {
+    const rawName = uniqueNames[idx];
+    const drug = drugs[idx];
+    const dosage = rawName ? verification.acceptedDosageByName[rawName] : undefined;
+    if (!drug || !dosage || seenDosageSeq.has(drug.itemSeq)) continue;
+    seenDosageSeq.add(drug.itemSeq);
+    const dto: ScannedDrugDosageDto = { itemSeq: drug.itemSeq };
+    if (dosage.dailyCount !== undefined) dto.dailyCount = dosage.dailyCount;
+    if (dosage.totalDays !== undefined) dto.totalDays = dosage.totalDays;
+    drugDosages.push(dto);
+    dosageEntriesForRep.push({
+      dailyCount: dosage.dailyCount,
+      totalDays: dosage.totalDays,
+      isNonPill: enrichedResults[idx]?.isNonPill ?? false,
+    });
+  }
+  const { dailyCount, totalDays } = resolveRepresentativeBagDosage(
+    dosageEntriesForRep,
+    fallbackDailyCount,
+    fallbackTotalDays,
+  );
   const mealRelation = (extracted.result.meal_relation || "식후 30분").trim().slice(0, 30);
 
   const latencyMs = Date.now() - startedAt;
@@ -837,6 +869,7 @@ async function executeBagParsePipeline(params: {
       dailyCount,
       totalDays,
       mealRelation,
+      drugDosages,
       contraindicationPairs: Array.from(pairMap.values()),
       diagnostics,
     },
@@ -1381,7 +1414,7 @@ async function extractPrescriptionWithGemini(
   const prompt =
     "1) 이 사진이 실제로 글자가 읽히는 한국 약국 약봉투·처방전 사진인지 is_pharmacy_bag(boolean)로 판별하세요. 빈 이미지·흐린 사진·약봉투가 아닌 사진이면 반드시 false로 하고 drugs를 빈 배열로 반환하세요.\n" +
     "2) 사진에서 실제로 눈에 보이는 인쇄 글자만 추측 없이 visible_text에 그대로 전사하세요.\n" +
-    "3) 조제된 의약품 목록을 drugs 배열에 추출하세요. 각 항목은 printed_name(용량 mg 포함, 수량 '1정/1캡슐' 제외), evidence_line(해당 약 이름이 적힌 visible_text의 원본 한 줄 그대로), bag_guidance(해당 약 옆이나 아래에 인쇄된 효능·복약안내 문구 그대로, 없으면 빈 문자열 \"\"), source_section(PRESCRIBED_LIST | CAUTION_NOTE | INGREDIENT_DESC | OTHER), is_uncertain(흐리거나 추측이 섞였으면 true)을 채우세요.\n" +
+    "3) 조제된 의약품 목록을 drugs 배열에 추출하세요. 각 항목은 printed_name(용량 mg 포함, 수량 '1정/1캡슐' 제외), evidence_line(해당 약 이름이 적힌 visible_text의 원본 한 줄 그대로), bag_guidance(해당 약 옆이나 아래에 인쇄된 효능·복약안내 문구 그대로, 없으면 빈 문자열 \"\"), daily_count(해당 약 행에 적힌 1일 복용 횟수 1~6, 안 보이면 0), total_days(해당 약 행에 적힌 총 투약 일수 1~365, '4주분'이면 28 환산, 안 보이면 0), source_section(PRESCRIBED_LIST | CAUTION_NOTE | INGREDIENT_DESC | OTHER), is_uncertain(흐리거나 추측이 섞였으면 true)을 채우세요.\n" +
     "4) 1일 복용 횟수(daily_count, 1~6, 안 보이면 3), 총 투약 일수(total_days, 1~365, '4주분'이면 28처럼 일수로 환산, 안 보이면 3), 복용 시점(meal_relation, 안 보이면 '식후 30분')을 추출하세요.";
 
   const responseFormat = {
@@ -1400,13 +1433,23 @@ async function extractPrescriptionWithGemini(
               printed_name: { type: "string" },
               evidence_line: { type: "string" },
               bag_guidance: { type: "string" },
+              daily_count: { type: "integer" },
+              total_days: { type: "integer" },
               source_section: {
                 type: "string",
                 enum: ["PRESCRIBED_LIST", "CAUTION_NOTE", "INGREDIENT_DESC", "OTHER"],
               },
               is_uncertain: { type: "boolean" },
             },
-            required: ["printed_name", "evidence_line", "bag_guidance", "source_section", "is_uncertain"],
+            required: [
+              "printed_name",
+              "evidence_line",
+              "bag_guidance",
+              "daily_count",
+              "total_days",
+              "source_section",
+              "is_uncertain",
+            ],
           },
         },
         daily_count: { type: "integer" },

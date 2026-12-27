@@ -17,6 +17,7 @@ import {
   pickBestMasterTypoMatch,
   pickBestMasterTypoMatchWithMeta,
   prefixRangeBounds,
+  resolveRepresentativeBagDosage,
   sanitizeDrugName,
   sanitizeEfficacyGroup,
   stripDosageSuffix,
@@ -519,4 +520,104 @@ test("exact-choseong vowel OCR recovery matches 마운자르프로필드펜주5�
   const zeroTypo = pickBestMasterTypoMatchWithMeta("마운자로프리필드펜주5밀", [staleTarget]);
   assert.equal(zeroTypo?.candidate.itemSeq, "202301984");
   assert.equal(zeroTypo?.rawJamoDist, 0);
+});
+
+test("verifyExtractedDrugs extracts per-drug daily_count/total_days and picks representative schedule", () => {
+  const res = verifyExtractedDrugs({
+    is_pharmacy_bag: true,
+    visible_text: [
+      "푸루나졸캡슐50밀리그램 3 1 12",
+      "플라빅스정75밀리그램 1 1 90",
+      "펠루비서방정 1 2 20",
+      "뉴히알유니점안액0.15% 1 2 30",
+    ].join("\n"),
+    drugs: [
+      {
+        printed_name: "푸루나졸캡슐50밀리그램",
+        evidence_line: "푸루나졸캡슐50밀리그램 3 1 12",
+        daily_count: 1,
+        total_days: 12,
+        source_section: "PRESCRIBED_LIST",
+        is_uncertain: false,
+      },
+      {
+        printed_name: "플라빅스정75밀리그램",
+        evidence_line: "플라빅스정75밀리그램 1 1 90",
+        daily_count: 1,
+        total_days: 90,
+        source_section: "PRESCRIBED_LIST",
+        is_uncertain: false,
+      },
+      {
+        printed_name: "펠루비서방정",
+        evidence_line: "펠루비서방정 1 2 20",
+        daily_count: 2,
+        total_days: 20,
+        source_section: "PRESCRIBED_LIST",
+        is_uncertain: false,
+      },
+      {
+        printed_name: "뉴히알유니점안액0.15%",
+        evidence_line: "뉴히알유니점안액0.15% 1 2 30",
+        daily_count: 2,
+        total_days: 30,
+        source_section: "PRESCRIBED_LIST",
+        is_uncertain: false,
+      },
+    ],
+    daily_count: 2,
+    total_days: 30,
+    meal_relation: "식후 30분",
+  });
+
+  assert.equal(res.acceptedNames.length, 4);
+  assert.deepEqual(res.acceptedDosageByName["푸루나졸캡슐50밀리그램"], { dailyCount: 1, totalDays: 12 });
+  assert.deepEqual(res.acceptedDosageByName["플라빅스정75밀리그램"], { dailyCount: 1, totalDays: 90 });
+  assert.deepEqual(res.acceptedDosageByName["펠루비서방정"], { dailyCount: 2, totalDays: 20 });
+  assert.deepEqual(res.acceptedDosageByName["뉴히알유니점안액0.15%"], { dailyCount: 2, totalDays: 30 });
+
+  // Oral drugs beat non-pill eye drops on ties; fallback match wins among oral ties
+  const rep = resolveRepresentativeBagDosage(
+    [
+      { dailyCount: 1, totalDays: 12, isNonPill: false },
+      { dailyCount: 1, totalDays: 90, isNonPill: false },
+      { dailyCount: 2, totalDays: 20, isNonPill: false },
+      { dailyCount: 2, totalDays: 30, isNonPill: true },
+    ],
+    2,
+    30,
+  );
+  assert.deepEqual(rep, { dailyCount: 1, totalDays: 90 });
+
+  // Most frequent pair wins regardless of length
+  const modeRep = resolveRepresentativeBagDosage(
+    [
+      { dailyCount: 3, totalDays: 3, isNonPill: false },
+      { dailyCount: 3, totalDays: 3, isNonPill: false },
+      { dailyCount: 1, totalDays: 30, isNonPill: false },
+    ],
+    1,
+    30,
+  );
+  assert.deepEqual(modeRep, { dailyCount: 3, totalDays: 3 });
+
+  // Out-of-range/zero values are ignored cleanly
+  const outOfRange = verifyExtractedDrugs({
+    is_pharmacy_bag: true,
+    visible_text: "타이레놀정500밀리그램 1정 3회 3일",
+    drugs: [
+      {
+        printed_name: "타이레놀정500밀리그램",
+        evidence_line: "타이레놀정500밀리그램 1정 3회 3일",
+        daily_count: 0,
+        total_days: 999,
+        source_section: "PRESCRIBED_LIST",
+        is_uncertain: false,
+      },
+    ],
+    daily_count: 3,
+    total_days: 3,
+    meal_relation: "식후 30분",
+  });
+  assert.equal(outOfRange.acceptedDosageByName["타이레놀정500밀리그램"], undefined);
 });
