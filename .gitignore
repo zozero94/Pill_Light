@@ -17,3 +17,6 @@ workers/.wrangler/
 iosApp/build/
 rive/
 *.swp
+*.jks
+*.keystore
+!app/debug.keystore

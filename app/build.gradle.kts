@@ -26,9 +26,19 @@ android {
         manifestPlaceholders["ADMOB_APP_ID"] = admobAppId
     }
 
+    signingConfigs {
+        named("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
     buildTypes {
         debug {
             isDebuggable = true
+            signingConfig = signingConfigs.getByName("debug")
             // Google official Native Advanced test ad unit ID (safe for local device testing)
             buildConfigField("String", "HOME_NATIVE_AD_UNIT_ID", "\"ca-app-pub-3940256099942544/2247696110\"")
         }
