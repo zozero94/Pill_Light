@@ -10,9 +10,9 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.Space
 import android.widget.TextView
 import com.google.android.libraries.ads.mobile.sdk.common.AdChoicesView
 import com.google.android.libraries.ads.mobile.sdk.nativead.NativeAd
@@ -20,8 +20,9 @@ import com.google.android.libraries.ads.mobile.sdk.nativead.NativeAdView
 import zero.friends.pilllight.R
 
 /**
- * Custom programmatic NativeAdView styled with PillLight's green/white design system.
- * Keeps all native assets as direct Android Views for Active View & AdMob policy compliance.
+ * Custom programmatic NativeAdView visually distinct from medication cards.
+ * Keeps all native assets as direct Android Views for Active View & AdMob policy compliance,
+ * with clear "광고" attribution and generous separation between AdChoicesView and the CTA button.
  */
 internal object PillLightNativeAdViewFactory {
     private class ViewHolder(
@@ -37,14 +38,16 @@ internal object PillLightNativeAdViewFactory {
     fun create(context: Context): NativeAdView {
         val isDark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
-        val cardBgColor = if (isDark) Color.parseColor("#18202B") else Color.WHITE
-        val borderColor = if (isDark) Color.parseColor("#283342") else Color.parseColor("#E2E8E4")
-        val iconBgColor = if (isDark) Color.parseColor("#133122") else Color.parseColor("#D5FCE0")
-        val accentTextColor = if (isDark) Color.parseColor("#22C55E") else Color.parseColor("#006B2C")
-        val badgeBgColor = if (isDark) Color.parseColor("#133122") else Color.parseColor("#DCFCE7")
-        val ctaBorderColor = if (isDark) Color.parseColor("#1F4D35") else Color.parseColor("#A7F3D0")
+        val cardBgColor = if (isDark) Color.parseColor("#141A22") else Color.parseColor("#F4F6F8")
+        val borderColor = if (isDark) Color.parseColor("#2A3544") else Color.parseColor("#D8DFE6")
+        val iconBgColor = if (isDark) Color.parseColor("#202A37") else Color.parseColor("#E5E7EB")
+        val badgeBgColor = if (isDark) Color.parseColor("#283342") else Color.parseColor("#E5E7EB")
+        val badgeTextColor = if (isDark) Color.parseColor("#E2E8F0") else Color.parseColor("#374151")
+        val ctaBgColor = if (isDark) Color.parseColor("#133122") else Color.parseColor("#E6F4EC")
+        val ctaBorderColor = if (isDark) Color.parseColor("#1F4D35") else Color.parseColor("#86EFAC")
+        val ctaTextColor = if (isDark) Color.parseColor("#4ADE80") else Color.parseColor("#006B2C")
         val headlineColor = if (isDark) Color.parseColor("#F3F6FA") else Color.parseColor("#141B2B")
-        val subtitleColor = if (isDark) Color.parseColor("#A7B4C4") else Color.parseColor("#3E4A3D")
+        val subtitleColor = if (isDark) Color.parseColor("#A7B4C4") else Color.parseColor("#4B5563")
 
         val nativeAdView = NativeAdView(context).apply {
             layoutParams = ViewGroup.LayoutParams(
@@ -54,9 +57,61 @@ internal object PillLightNativeAdViewFactory {
             background = GradientDrawable().apply {
                 setColor(cardBgColor)
                 setStroke(context.dp(1), borderColor)
-                cornerRadius = context.dpFloat(16f)
+                cornerRadius = context.dpFloat(12f)
             }
             clipToPadding = false
+        }
+
+        val rootColumn = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+            setPadding(context.dp(12), context.dp(8), context.dp(12), context.dp(10))
+        }
+
+        val adBadgeView = TextView(context).apply {
+            text = "광고"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(badgeTextColor)
+            background = GradientDrawable().apply {
+                setColor(badgeBgColor)
+                cornerRadius = context.dpFloat(4f)
+            }
+            gravity = Gravity.CENTER
+            minWidth = context.dp(28)
+            minHeight = context.dp(18)
+            setPadding(context.dp(6), context.dp(2), context.dp(6), context.dp(2))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+        }
+
+        val adChoicesView = AdChoicesView(context).apply {
+            val minSize = context.dp(18)
+            minimumWidth = minSize
+            minimumHeight = minSize
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+        }
+
+        val headerRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                bottomMargin = context.dp(12)
+            }
+            addView(adBadgeView)
+            addView(Space(context), LinearLayout.LayoutParams(0, 1, 1f))
+            addView(adChoicesView)
         }
 
         val iconView = ImageView(context).apply {
@@ -71,27 +126,6 @@ internal object PillLightNativeAdViewFactory {
             contentDescription = null
         }
 
-        val adBadgeView = TextView(context).apply {
-            text = "AD"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(accentTextColor)
-            background = GradientDrawable().apply {
-                setColor(badgeBgColor)
-                cornerRadius = context.dpFloat(4f)
-            }
-            gravity = Gravity.CENTER
-            minWidth = context.dp(18)
-            minHeight = context.dp(16)
-            setPadding(context.dp(5), context.dp(1), context.dp(5), context.dp(1))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply {
-                marginEnd = context.dp(6)
-            }
-        }
-
         val headlineView = TextView(context).apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             setTypeface(typeface, Typeface.BOLD)
@@ -99,21 +133,9 @@ internal object PillLightNativeAdViewFactory {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             layoutParams = LinearLayout.LayoutParams(
-                0,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                1f,
-            )
-        }
-
-        val topRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             )
-            addView(adBadgeView)
-            addView(headlineView)
         }
 
         val subtitleView = TextView(context).apply {
@@ -139,68 +161,46 @@ internal object PillLightNativeAdViewFactory {
                 marginStart = context.dp(10)
                 marginEnd = context.dp(10)
             }
-            addView(topRow)
+            addView(headlineView)
             addView(subtitleView)
         }
 
-        val adChoicesView = AdChoicesView(context).apply {
-            val minSize = context.dp(16)
-            minimumWidth = minSize
-            minimumHeight = minSize
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply {
-                bottomMargin = context.dp(8)
-            }
-        }
-
         val ctaView = TextView(context).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(accentTextColor)
+            setTextColor(ctaTextColor)
             background = GradientDrawable().apply {
-                setColor(badgeBgColor)
+                setColor(ctaBgColor)
                 setStroke(context.dp(1), ctaBorderColor)
                 cornerRadius = context.dpFloat(999f)
             }
             gravity = Gravity.CENTER
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            minHeight = context.dp(34)
+            minHeight = context.dp(44)
             maxWidth = context.dp(116)
-            setPadding(context.dp(12), context.dp(6), context.dp(12), context.dp(6))
+            setPadding(context.dp(14), context.dp(10), context.dp(14), context.dp(10))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             )
-        }
-
-        val rightActionColumn = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.END
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            )
-            addView(adChoicesView)
-            addView(ctaView)
         }
 
         val contentRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            layoutParams = FrameLayout.LayoutParams(
+            layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             )
-            setPadding(context.dp(12), context.dp(8), context.dp(12), context.dp(10))
             addView(iconView)
             addView(textColumn)
-            addView(rightActionColumn)
+            addView(ctaView)
         }
 
-        nativeAdView.addView(contentRow)
+        rootColumn.addView(headerRow)
+        rootColumn.addView(contentRow)
+        nativeAdView.addView(rootColumn)
 
         nativeAdView.setTag(
             R.id.pill_light_native_ad_view_holder,

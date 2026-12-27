@@ -946,7 +946,7 @@ fun HomeScreen(
     state: HomeUiState,
     onIntent: (HomeIntent) -> Unit,
     modifier: Modifier = Modifier,
-    bannerSlot: @Composable (Modifier) -> Unit = {},
+    bannerSlot: (@Composable (Modifier) -> Unit)? = null,
 ) {
     val scrollState = rememberScrollState()
 
@@ -1058,15 +1058,17 @@ fun HomeScreen(
             }
         }
 
-        // Custom Native Advanced Ad Slot (Home only — collapses cleanly when unloaded; omitted on Camera & DUR Result)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(YakColors.CanvasBg)
-                .padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 12.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            bannerSlot(Modifier.fillMaxWidth())
+        // Custom Native Advanced Ad Slot (Home/MyBags/MonthlyCalendar only — omitted on Camera, DUR Result & Bag Detail)
+        if (bannerSlot != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(YakColors.CanvasBg)
+                    .padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 12.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                bannerSlot(Modifier.fillMaxWidth())
+            }
         }
 
         // BottomNavBar (3 tabs: 홈·알리미 / 약봉투 찍기 / 내 약봉투)

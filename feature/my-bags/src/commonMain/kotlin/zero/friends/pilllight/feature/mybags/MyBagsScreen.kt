@@ -58,7 +58,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -389,6 +388,7 @@ fun MyBagsScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .zIndex(if (draggingState != null) 1f else 0f)
                             .onGloballyPositioned { coords ->
                                 cardsColumnTopInScrollPx = coords.positionInParent().y
                             },
@@ -534,17 +534,16 @@ fun MyBagsScreen(
                             ReorderInsertionDivider()
                         }
                     }
-                }
 
-                if (bannerSlot != null) {
-                    bannerSlot(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(top = 4.dp),
-                    )
+                    if (bannerSlot != null) {
+                        bannerSlot(
+                            Modifier
+                                .fillMaxWidth()
+                                .zIndex(0f)
+                                .padding(top = 4.dp),
+                        )
+                    }
                 }
-
-                Spacer(Modifier.height(16.dp))
                 }
                 }
             }
@@ -1145,12 +1144,15 @@ private fun MyBagCardItem(
             } else {
                 // Secondary status row
                 if (!card.alarmEnabled && !card.isCompleted) {
-                    Text(
-                        text = "알람 꺼짐",
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = YakColors.TextSecondary,
-                    )
+                    // 상단 배지가 이미 '알람 없음 · 필요시 복용'을 표시하므로 주의 배지가 있을 때만 보조 문구 표시
+                    if (card.cautionBadgeText != null) {
+                        Text(
+                            text = "알람 꺼짐 · 필요시 복용",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = YakColors.TextSecondary,
+                        )
+                    }
                 } else {
                     val progressLine = buildList {
                         card.doseProgressText?.takeIf { it.isNotBlank() }?.let(::add)

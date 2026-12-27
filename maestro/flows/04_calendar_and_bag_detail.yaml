@@ -4,6 +4,18 @@ appId: ${APP_ID}
     clearState: true
 - extendedWaitUntil:
     visible:
+      id: "permission_skip_btn"
+    timeout: 8000
+    optional: true
+- runFlow:
+    when:
+      visible:
+        id: "permission_skip_btn"
+    commands:
+      - tapOn:
+          id: "permission_skip_btn"
+- extendedWaitUntil:
+    visible:
       id: "home_open_monthly_calendar_btn"
     timeout: 20000
 - tapOn:
@@ -17,6 +29,21 @@ appId: ${APP_ID}
 - tapOn:
     id: "calendar_back_btn"
 - tapOn:
+    id: "home_add_supplement_btn"
+- tapOn:
+    id: "search_input"
+- inputText: "ㅌㅇㄹㄴ"
+- extendedWaitUntil:
+    visible:
+      id: "search_result_add_202100001"
+    timeout: 5000
+- tapOn:
+    id: "search_result_add_202100001"
+- extendedWaitUntil:
+    visible:
+      id: "nav_tab_my_bags"
+    timeout: 6000
+- tapOn:
     id: "nav_tab_my_bags"
 - assertVisible:
     id: "my_bags_filter_all"
@@ -29,3 +56,33 @@ appId: ${APP_ID}
     id: "folder_name_clear_btn"
 - tapOn:
     id: "folder_sheet_close_btn"
+- extendedWaitUntil:
+    visible: ".*타이레놀정.*"
+    timeout: 5000
+- tapOn: ".*타이레놀정.*"
+- extendedWaitUntil:
+    visible:
+      id: "bag_detail_complete_btn"
+    timeout: 5000
+- tapOn:
+    id: "bag_detail_complete_btn"
+- extendedWaitUntil:
+    visible:
+      id: "my_bags_filter_completed"
+    timeout: 5000
+- tapOn:
+    id: "my_bags_filter_completed"
+- extendedWaitUntil:
+    visible: ".*타이레놀정.*"
+    timeout: 5000
+- tapOn: ".*타이레놀정.*"
+- extendedWaitUntil:
+    visible:
+      id: "bag_detail_restore_btn"
+    timeout: 5000
+- tapOn:
+    id: "bag_detail_restore_btn"
+- extendedWaitUntil:
+    visible:
+      id: "my_bags_filter_all"
+    timeout: 5000

@@ -14,17 +14,10 @@ enum class NativeAdPlacement {
 
 interface BannerAdSlotProvider {
     @Composable
-    fun HomeBannerSlot(modifier: Modifier)
-
-    @Composable
-    fun NativeBannerSlot(placement: NativeAdPlacement, modifier: Modifier) =
-        HomeBannerSlot(modifier)
+    fun NativeBannerSlot(placement: NativeAdPlacement, modifier: Modifier)
 }
 
 object NoOpBannerAdSlotProvider : BannerAdSlotProvider {
-    @Composable
-    override fun HomeBannerSlot(modifier: Modifier) = Unit
-
     @Composable
     override fun NativeBannerSlot(placement: NativeAdPlacement, modifier: Modifier) = Unit
 }

@@ -15,7 +15,6 @@ import zero.friends.pilllight.core.model.CardGroupId
 import zero.friends.pilllight.core.model.DurSignal
 import zero.friends.pilllight.core.model.EpochMinute
 import zero.friends.pilllight.core.model.FolderId
-import zero.friends.pilllight.core.model.PrescriptionId
 import zero.friends.pilllight.core.model.clockTime
 import zero.friends.pilllight.core.mvi.ClockProvider
 import zero.friends.pilllight.core.mvi.MviViewModel
@@ -639,15 +638,12 @@ class MyBagsViewModel(
         }
 
         val lastTakenEpoch = group.mapNotNull { it.lastTakenAt ?: it.completedAt }.maxOrNull()
-        val lastTakenLabel = when {
-            lastTakenEpoch == null && !anyAlarmEnabled -> "아직 복용 기록 없음"
-            lastTakenEpoch != null -> {
-                val formatted = DoseScheduleCalculator.formatTakenTimeLabel(lastTakenEpoch, nowMin, localHm)
-                    .removeSuffix(" 복용 완료")
-                if (isCompleted) "완료: $formatted" else "마지막 복용: $formatted"
-            }
-
-            else -> null
+        val lastTakenLabel = if (isCompleted && lastTakenEpoch != null) {
+            val formatted = DoseScheduleCalculator.formatTakenTimeLabel(lastTakenEpoch, nowMin, localHm)
+                .removeSuffix(" 복용 완료")
+            "완료: $formatted"
+        } else {
+            null
         }
 
         return MyBagCardUi(
