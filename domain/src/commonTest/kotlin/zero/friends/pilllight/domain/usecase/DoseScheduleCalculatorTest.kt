@@ -290,5 +290,50 @@ class DoseScheduleCalculatorTest {
         val fiveTimesPlan = DoseScheduleCalculator.buildCustomAlarmPlan(fiveTimesSpec, now, 7 to 0)
         assertEquals(5, fiveTimesPlan.dailyCount)
         assertEquals(25, fiveTimesPlan.totalDoses)
+
+        // 4) Upper boundary: 6x/day * 365 days = 2,190 doses with startDayOffset = 60
+        val maxBoundarySpec = zero.friends.pilllight.core.model.CustomScheduleSpec(
+            startDayOffset = 60,
+            dailyTimesMinuteOfDay = DoseScheduleCalculator.defaultTimesForDailyCount(6),
+            totalDays = 365,
+            recurrence = zero.friends.pilllight.core.model.DoseRecurrence.Daily,
+        )
+        val maxBoundaryPlan = DoseScheduleCalculator.buildCustomAlarmPlan(maxBoundarySpec, now, 7 to 0)
+        assertEquals(6, maxBoundaryPlan.dailyCount)
+        assertEquals(2_190, maxBoundaryPlan.totalDoses)
+        assertEquals(2_190, maxBoundaryPlan.alarmEpochMinutes.size)
+        assertEquals(EpochMinute(60 * 1440L + 7 * 60L), maxBoundaryPlan.alarmEpochMinutes.first())
+    }
+
+    @Test
+    fun inferSpecFromPendingAlarmsPrefersRecurringMealSlotsOverOneOffImmediateDose() {
+        val now = EpochMinute(9 * 60L + 17L)
+        // Day 0 has immediate dose at 09:17 + lunch 12:30 + dinner 18:30; Days 1..2 have 08:00, 12:30, 18:30
+        val pending = listOf(
+            EpochMinute(9 * 60L + 17L),
+            EpochMinute(12 * 60L + 30L),
+            EpochMinute(18 * 60L + 30L),
+            EpochMinute(1440L + 8 * 60L),
+            EpochMinute(1440L + 12 * 60L + 30L),
+            EpochMinute(1440L + 18 * 60L + 30L),
+            EpochMinute(2880L + 8 * 60L),
+            EpochMinute(2880L + 12 * 60L + 30L),
+            EpochMinute(2880L + 18 * 60L + 30L),
+        )
+        val inferred = DoseScheduleCalculator.inferSpecFromPendingAlarms(
+            pendingAlarms = pending,
+            fallbackDailyCount = 3,
+            fallbackTotalDoses = 9,
+            now = now,
+            localHourMinute = 9 to 17,
+        )
+        assertEquals(listOf(8 * 60, 12 * 60 + 30, 18 * 60 + 30), inferred.dailyTimesMinuteOfDay)
+        assertEquals(3, inferred.totalDays)
+        assertEquals(zero.friends.pilllight.core.model.DoseRecurrence.Daily, inferred.recurrence)
+
+        // Minimum interval guard tiers for 4x and 5..6x daily schedules
+        assertEquals(210L, DoseScheduleCalculator.minIntervalFor(4).inWholeMinutes)
+        assertEquals(150L, DoseScheduleCalculator.minIntervalFor(5).inWholeMinutes)
+        assertEquals(150L, DoseScheduleCalculator.minIntervalFor(6).inWholeMinutes)
     }
 }

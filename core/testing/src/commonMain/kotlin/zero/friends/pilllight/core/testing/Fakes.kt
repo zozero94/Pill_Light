@@ -1,5 +1,6 @@
 package zero.friends.pilllight.core.testing
 
+import kotlin.math.abs
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
@@ -9,9 +10,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import zero.friends.pilllight.core.model.ActiveMedication
+import zero.friends.pilllight.core.model.BagDetailTarget
 import zero.friends.pilllight.core.model.BagFolder
 import zero.friends.pilllight.core.model.BagScanStage
 import zero.friends.pilllight.core.model.CardGroupId
+import zero.friends.pilllight.core.model.CustomScheduleSpec
 import zero.friends.pilllight.core.model.DosageSchedule
 import zero.friends.pilllight.core.model.DoseAlarmPlan
 import zero.friends.pilllight.core.model.DoseScheduleRecord
@@ -88,6 +91,7 @@ class FakeMedicationRepository(
     private val timelineVersionFlow = MutableStateFlow(0L)
     private val streakFlow = MutableStateFlow(streak)
     private var folderSeq = 0
+    private var customRevSeq = 0L
 
     override fun observeActiveMedications(): Flow<List<ActiveMedication>> = flow.asStateFlow()
     override fun observeTimelineChanges(): Flow<Long> = timelineVersionFlow.asStateFlow()
@@ -206,17 +210,24 @@ class FakeMedicationRepository(
         if (sourceMeds.isEmpty() || targetMeds.isEmpty()) return
         if (sourceMeds.any { it.isScheduled } != targetMeds.any { it.isScheduled }) return
 
-        val mergedGroupId = targetMeds.first().effectiveCardGroupId
+        val targetRxIds = targetMeds.map { it.effectivePrescriptionId }.toSet()
+        val sourceRxIds = sourceMeds.map { it.effectivePrescriptionId }.toSet()
+        if ((targetRxIds + sourceRxIds).size > 8) return
+
+        val mergedGroupId = if (targetMeds.first().cardGroupId.isNotBlank()) {
+            targetMeds.first().cardGroupId
+        } else {
+            CardGroupId("grp-${targetMeds.first().effectivePrescriptionId.value}")
+        }
         val targetFolderId = targetMeds.first().folderId
         val targetSortOrder = targetMeds.minOf { it.sortOrder }
         val sourceStandalone = sourceMeds.map { it.effectivePrescriptionId }.distinct().size == 1
         val targetStandalone = targetMeds.map { it.effectivePrescriptionId }.distinct().size == 1
 
-        val targetRxIds = targetMeds.map { it.effectivePrescriptionId }.toSet()
-        val sourceRxIds = sourceMeds.map { it.effectivePrescriptionId }.toSet()
         val minutesPerDay = 1.days.inWholeMinutes
         val morningBucketEnd = 11.hours.inWholeMinutes
         val lunchBucketEnd = 16.hours.inWholeMinutes
+        val maxAlignDiff = 90.minutes.inWholeMinutes
         fun dayMealKey(epochMin: EpochMinute): Pair<Long, Int> {
             val localEpoch = (epochMin + localUtcOffset).value
             val localDay = localEpoch.floorDiv(minutesPerDay)
@@ -240,13 +251,24 @@ class FakeMedicationRepository(
 
         val alignedNextByRx = HashMap<PrescriptionId, EpochMinute>()
         schedulesFlow.update { rows ->
-            rows.map { row ->
+            val usedBucketsByRx = HashMap<PrescriptionId, MutableSet<Pair<Long, Int>>>()
+            rows.sortedWith(compareBy({ it.scheduledAt }, { it.doseNumber }, { it.id.value })).map { row ->
                 if (row.prescriptionId in sourceRxIds && row.status == DoseScheduleStatus.PENDING) {
-                    val targetSlot = targetSlotByDayMeal[dayMealKey(row.scheduledAt)]
-                    val finalSlot = targetSlot ?: row.scheduledAt
+                    val key = dayMealKey(row.scheduledAt)
+                    val targetSlot = targetSlotByDayMeal[key]
+                    val usedSet = usedBucketsByRx.getOrPut(row.prescriptionId) { HashSet() }
+                    val canAlign = targetSlot != null &&
+                        key !in usedSet &&
+                        abs(targetSlot.value - row.scheduledAt.value) <= maxAlignDiff
+                    val finalSlot = if (canAlign) {
+                        usedSet += key
+                        targetSlot
+                    } else {
+                        row.scheduledAt
+                    }
                     val prev = alignedNextByRx[row.prescriptionId]
                     if (prev == null || finalSlot < prev) alignedNextByRx[row.prescriptionId] = finalSlot
-                    if (targetSlot != null) row.copy(scheduledAt = targetSlot) else row
+                    if (finalSlot != row.scheduledAt) row.copy(scheduledAt = finalSlot) else row
                 } else {
                     row
                 }
@@ -339,11 +361,18 @@ class FakeMedicationRepository(
     }
 
     override suspend fun renameCardGroup(cardGroupId: CardGroupId, newTitle: String) {
+        val activeTarget = BagDetailTarget.ActiveGroup(cardGroupId)
+        val hasActive = flow.value.any { activeTarget.matches(it) }
+        val target = if (hasActive) activeTarget else BagDetailTarget.CompletedBag(PrescriptionId(cardGroupId.value))
+        renameBagTarget(target, newTitle)
+    }
+
+    override suspend fun renameBagTarget(target: BagDetailTarget, newTitle: String) {
         val trimmed = newTitle.trim().take(30)
         if (trimmed.isEmpty()) return
         flow.update { list ->
             list.map { med ->
-                if (med.effectiveCardGroupId == cardGroupId) med.copy(bagTitle = trimmed) else med
+                if (target.matches(med)) med.copy(bagTitle = trimmed) else med
             }
         }
     }
@@ -355,24 +384,27 @@ class FakeMedicationRepository(
         dailyCount: Int,
         totalDoses: Int,
         mealRelation: String,
+        scheduleSpec: CustomScheduleSpec?,
     ) {
         val targetMeds = flow.value.filter { !it.isCompleted && it.effectiveCardGroupId == cardGroupId }
         if (targetMeds.isEmpty()) return
         val rxIds = targetMeds.map { it.effectivePrescriptionId }.toSet()
+        val safeDaily = dailyCount.coerceIn(1, CustomScheduleSpec.MAX_DAILY_COUNT)
+        val safeAlarms = alarmEpochMinutes.distinct().sorted()
+        val safeTotal = totalDoses.coerceAtLeast(safeAlarms.size).coerceAtLeast(1)
+        val rev = ++customRevSeq
         schedulesFlow.update { existing ->
             val kept = existing.filterNot { it.prescriptionId in rxIds && it.status == DoseScheduleStatus.PENDING }
             if (!alarmEnabled) {
                 kept
             } else {
-                val safeDaily = dailyCount.coerceIn(1, 3)
-                val safeAlarms = alarmEpochMinutes.sorted()
-                val safeTotal = totalDoses.coerceAtLeast(safeAlarms.size).coerceAtLeast(1)
                 val added = rxIds.flatMap { rxId ->
                     safeAlarms.mapIndexed { idx, min ->
+                        val doseNum = idx + 1
                         DoseScheduleRecord(
-                            id = ScheduleId("$rxId-custom-${min.value}-${idx + 1}"),
+                            id = ScheduleId("$rxId-custom-r$rev-${min.value}-$doseNum"),
                             prescriptionId = rxId,
-                            doseNumber = idx + 1,
+                            doseNumber = doseNum,
                             totalDoses = safeTotal,
                             dailyCount = safeDaily,
                             mealRelation = mealRelation.ifBlank { "식후 30분" },
@@ -391,11 +423,9 @@ class FakeMedicationRepository(
                         med.copy(
                             schedule = DosageSchedule.AsNeeded,
                             mealRelation = mealRelation.ifBlank { "필요시 복용" },
+                            customScheduleSpec = scheduleSpec ?: med.customScheduleSpec,
                         )
                     } else {
-                        val safeDaily = dailyCount.coerceIn(1, 3)
-                        val safeAlarms = alarmEpochMinutes.sorted()
-                        val safeTotal = totalDoses.coerceAtLeast(safeAlarms.size).coerceAtLeast(1)
                         med.copy(
                             schedule = DosageSchedule.Scheduled(
                                 dailyCount = safeDaily,
@@ -404,6 +434,7 @@ class FakeMedicationRepository(
                                 nextAlarmAt = safeAlarms.firstOrNull() ?: EpochMinute(0L),
                             ),
                             mealRelation = mealRelation.ifBlank { "식후 30분" },
+                            customScheduleSpec = scheduleSpec ?: med.customScheduleSpec,
                         )
                     }
                 } else {
@@ -415,7 +446,14 @@ class FakeMedicationRepository(
     }
 
     override suspend fun deleteCardGroupPermanently(cardGroupId: CardGroupId) {
-        val targetMeds = flow.value.filter { it.effectiveCardGroupId == cardGroupId }
+        val activeTarget = BagDetailTarget.ActiveGroup(cardGroupId)
+        val hasActive = flow.value.any { activeTarget.matches(it) }
+        val target = if (hasActive) activeTarget else BagDetailTarget.CompletedBag(PrescriptionId(cardGroupId.value))
+        deleteBagTargetPermanently(target)
+    }
+
+    override suspend fun deleteBagTargetPermanently(target: BagDetailTarget) {
+        val targetMeds = flow.value.filter { target.matches(it) }
         if (targetMeds.isEmpty()) return
         val rxIds = targetMeds.map { it.effectivePrescriptionId }.toSet()
         val medIds = targetMeds.map { it.id }.toSet()
@@ -489,6 +527,7 @@ class FakeMedicationRepository(
         return schedulesFlow.value
             .filter { it.prescriptionId in idSet && it.status == DoseScheduleStatus.PENDING }
             .map { it.scheduledAt }
+            .distinct()
             .sorted()
     }
 
@@ -733,7 +772,10 @@ class FakeMedicationRepository(
         for ((rxId, group) in grouped) {
             val sample = group.first()
             val scheduled = sample.scheduledOrNull ?: continue
-            val safeTotal = scheduled.totalDoses.coerceIn(1, 180)
+            val safeTotal = scheduled.totalDoses.coerceIn(
+                1,
+                CustomScheduleSpec.MAX_DAILY_COUNT * CustomScheduleSpec.MAX_TOTAL_DAYS,
+            )
             val safeRemaining = scheduled.remainingDoses.coerceIn(0, safeTotal)
             val completedCount = safeTotal - safeRemaining
             val interval: Duration = when {

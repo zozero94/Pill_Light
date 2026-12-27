@@ -93,6 +93,19 @@ interface MedicationDao {
 
     @Query(
         "SELECT DISTINCT scheduledEpochMinute FROM dose_schedule " +
+            "WHERE prescriptionId IN (:prescriptionIds) AND status = 'PENDING' " +
+            "ORDER BY scheduledEpochMinute ASC",
+    )
+    suspend fun getDistinctPendingSlotMinutesForPrescriptions(prescriptionIds: List<String>): List<Long>
+
+    @Query(
+        "SELECT * FROM dose_schedule WHERE prescriptionId IN (:prescriptionIds) AND status = 'TAKEN' " +
+            "ORDER BY scheduledEpochMinute ASC, doseNumber ASC, id ASC",
+    )
+    suspend fun getTakenSchedulesForPrescriptions(prescriptionIds: List<String>): List<DoseScheduleEntity>
+
+    @Query(
+        "SELECT DISTINCT scheduledEpochMinute FROM dose_schedule " +
             "WHERE status = 'PENDING' AND scheduledEpochMinute >= :fromMinute " +
             "ORDER BY scheduledEpochMinute ASC LIMIT :limit",
     )
@@ -162,7 +175,7 @@ interface MedicationDao {
             var nextAlarmMinute = scheduledEpochMinute
             var prevTime = takenAtEpochMinute
 
-            remainingPending.forEachIndexed { idx, row ->
+            for ((idx, row) in remainingPending.withIndex()) {
                 val adjusted = DoseScheduleCalculator.shiftNextAlarmIfTooClose(
                     takenAt = EpochMinute(prevTime),
                     scheduledNext = EpochMinute(row.scheduledEpochMinute),
@@ -171,11 +184,12 @@ interface MedicationDao {
                 if (idx == 0) {
                     nextAlarmMinute = adjusted
                 }
-                if (adjusted > row.scheduledEpochMinute) {
-                    shiftedScheduleUpdates += row.copy(scheduledEpochMinute = adjusted)
-                    if (idx == 0) {
-                        shiftedAlarms[PrescriptionId(rxId)] = EpochMinute(adjusted)
-                    }
+                if (adjusted <= row.scheduledEpochMinute) {
+                    break
+                }
+                shiftedScheduleUpdates += row.copy(scheduledEpochMinute = adjusted)
+                if (idx == 0) {
+                    shiftedAlarms[PrescriptionId(rxId)] = EpochMinute(adjusted)
                 }
                 prevTime = adjusted
             }
@@ -278,6 +292,7 @@ interface MedicationDao {
     suspend fun updateCardGroupAlarmScheduleAtomic(
         prescriptionIds: List<String>,
         newPendingSchedules: List<DoseScheduleEntity>,
+        updatedTakenSchedules: List<DoseScheduleEntity> = emptyList(),
         medications: List<ActiveMedicationEntity>,
     ) {
         if (prescriptionIds.isNotEmpty()) {
@@ -285,8 +300,13 @@ interface MedicationDao {
                 deletePendingSchedulesForPrescriptions(chunk)
             }
         }
+        if (updatedTakenSchedules.isNotEmpty()) {
+            updateSchedules(updatedTakenSchedules)
+        }
         if (newPendingSchedules.isNotEmpty()) {
-            upsertSchedules(newPendingSchedules)
+            newPendingSchedules.chunked(500).forEach { chunk ->
+                upsertSchedules(chunk)
+            }
         }
         if (medications.isNotEmpty()) {
             updateMedications(medications)

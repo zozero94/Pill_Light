@@ -17,6 +17,7 @@ class EvaluateDurSignalUseCaseTest {
         override suspend fun getAllDrugs() = emptyList<DrugSummary>()
         override suspend fun getContraindicationPairs() = setOf(
             IngredientCode("INGR_IBUP") to IngredientCode("INGR_ASPI"),
+            IngredientCode("") to IngredientCode(""),
         )
     }
     private val useCase = EvaluateDurSignalUseCase(catalog)
@@ -139,5 +140,21 @@ class EvaluateDurSignalUseCaseTest {
         val result = useCase(newDrugs = listOf(lactofit), existingDrugs = listOf(omega3))
         assertEquals(DurSignal.SAFE, result.overallSignal)
         assertTrue(result.alerts.isEmpty())
+    }
+
+    @Test
+    fun blankIngredientCodeDoesNotFalsePositiveAndStillDetectsTokenOverlap() = runTest {
+        val drugA = DrugSummary(ItemSeq("ocr_a"), "미확인약A", IngredientCode(""), "성분가", "", "처방약")
+        val drugB = DrugSummary(ItemSeq("ocr_b"), "미확인약B", IngredientCode(""), "성분나", "", "처방약")
+        val safeResult = useCase(newDrugs = listOf(drugA), existingDrugs = listOf(drugB))
+        assertEquals(DurSignal.SAFE, safeResult.overallSignal)
+        assertTrue(safeResult.alerts.isEmpty())
+
+        val overlapA = DrugSummary(ItemSeq("ocr_c"), "해열약C", IngredientCode(""), "아세트아미노펜", "", "처방약")
+        val overlapB = DrugSummary(ItemSeq("ocr_d"), "감기약D", IngredientCode(""), "아세트아미노펜", "", "처방약")
+        val warnResult = useCase(newDrugs = listOf(overlapA), existingDrugs = listOf(overlapB))
+        assertEquals(DurSignal.WARN, warnResult.overallSignal)
+        assertEquals(DurAlertType.INGREDIENT_DUPLICATE, warnResult.alerts.single().type)
+        assertTrue(warnResult.alerts.single().reason.contains("아세트아미노펜"))
     }
 }

@@ -19,7 +19,8 @@ class EvaluateDurSignalUseCase(
         val alerts = mutableListOf<DurAlert>()
 
         fun isContraindicated(codeA: IngredientCode, codeB: IngredientCode): Boolean =
-            (codeA to codeB) in contraindications || (codeB to codeA) in contraindications
+            codeA.isNotBlank() && codeB.isNotBlank() &&
+                ((codeA to codeB) in contraindications || (codeB to codeA) in contraindications)
 
         // Compare each new drug against existing active medications/supplements
         for (newDrug in newDrugs) {
@@ -118,7 +119,7 @@ class EvaluateDurSignalUseCase(
     }
 
     private fun hasOverlappingIngredient(a: DrugSummary, b: DrugSummary): Boolean {
-        if (a.ingredientCode == b.ingredientCode) return true
+        if (a.ingredientCode.isNotBlank() && a.ingredientCode == b.ingredientCode) return true
         // Health functional foods store manufacturer name in ingredientName; skip token comparison
         if (a.isHealthFunctionalFood || b.isHealthFunctionalFood) return false
         val tokensA = extractIngredientTokens(a)
@@ -128,7 +129,9 @@ class EvaluateDurSignalUseCase(
     }
 
     private fun findOverlappingIngredientName(a: DrugSummary, b: DrugSummary): String? {
-        if (a.ingredientCode == b.ingredientCode) return a.ingredientName
+        if (a.ingredientCode.isNotBlank() && a.ingredientCode == b.ingredientCode) {
+            return a.ingredientName.ifBlank { b.ingredientName }
+        }
         if (a.isHealthFunctionalFood || b.isHealthFunctionalFood) return null
         val tokensB = extractIngredientTokens(b)
         return a.ingredientName

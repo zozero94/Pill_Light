@@ -3,9 +3,11 @@ package zero.friends.pilllight.domain.repository
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import zero.friends.pilllight.core.model.ActiveMedication
+import zero.friends.pilllight.core.model.BagDetailTarget
 import zero.friends.pilllight.core.model.BagFolder
 import zero.friends.pilllight.core.model.BagScanStage
 import zero.friends.pilllight.core.model.CardGroupId
+import zero.friends.pilllight.core.model.CustomScheduleSpec
 import zero.friends.pilllight.core.model.DosageSchedule
 import zero.friends.pilllight.core.model.DoseAlarmPlan
 import zero.friends.pilllight.core.model.DoseTimelineWindow
@@ -66,6 +68,12 @@ interface MedicationRepository {
     suspend fun reorderCardGroups(orderedCardGroupIds: List<CardGroupId>) = Unit
     suspend fun completeCardGroup(cardGroupId: CardGroupId, completedAt: EpochMinute) = Unit
     suspend fun renameCardGroup(cardGroupId: CardGroupId, newTitle: String) = Unit
+    suspend fun renameBagTarget(target: BagDetailTarget, newTitle: String) {
+        when (target) {
+            is BagDetailTarget.ActiveGroup -> renameCardGroup(target.cardGroupId, newTitle)
+            is BagDetailTarget.CompletedBag -> renameCardGroup(CardGroupId(target.prescriptionId.value), newTitle)
+        }
+    }
     suspend fun updateCardGroupAlarmSchedule(
         cardGroupId: CardGroupId,
         alarmEnabled: Boolean,
@@ -73,8 +81,15 @@ interface MedicationRepository {
         dailyCount: Int,
         totalDoses: Int,
         mealRelation: String,
+        scheduleSpec: CustomScheduleSpec? = null,
     ) = Unit
     suspend fun deleteCardGroupPermanently(cardGroupId: CardGroupId) = Unit
+    suspend fun deleteBagTargetPermanently(target: BagDetailTarget) {
+        when (target) {
+            is BagDetailTarget.ActiveGroup -> deleteCardGroupPermanently(target.cardGroupId)
+            is BagDetailTarget.CompletedBag -> deleteCardGroupPermanently(CardGroupId(target.prescriptionId.value))
+        }
+    }
     suspend fun getPendingAlarmMinutesForPrescriptions(
         prescriptionIds: List<PrescriptionId>,
     ): List<EpochMinute> = emptyList()

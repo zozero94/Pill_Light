@@ -3,8 +3,11 @@ package zero.friends.pilllight.data.source.entity
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import zero.friends.pilllight.core.model.ActiveMedication
 import zero.friends.pilllight.core.model.CardGroupId
+import zero.friends.pilllight.core.model.CustomScheduleSpec
 import zero.friends.pilllight.core.model.DosageSchedule
 import zero.friends.pilllight.core.model.DrugSummary
 import zero.friends.pilllight.core.model.EpochMinute
@@ -13,6 +16,17 @@ import zero.friends.pilllight.core.model.IngredientCode
 import zero.friends.pilllight.core.model.ItemSeq
 import zero.friends.pilllight.core.model.MedicationId
 import zero.friends.pilllight.core.model.PrescriptionId
+
+private val scheduleSpecJsonCodec = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+}
+
+internal fun encodeScheduleSpecJson(spec: CustomScheduleSpec?): String =
+    if (spec == null) "" else runCatching { scheduleSpecJsonCodec.encodeToString(spec) }.getOrDefault("")
+
+internal fun decodeScheduleSpecJson(raw: String): CustomScheduleSpec? =
+    if (raw.isBlank()) null else runCatching { scheduleSpecJsonCodec.decodeFromString<CustomScheduleSpec>(raw) }.getOrNull()
 
 @Entity(
     tableName = "active_medication",
@@ -52,6 +66,7 @@ data class ActiveMedicationEntity(
     val alarmEnabled: Boolean = true,
     val lastTakenAtEpochMinute: Long? = null,
     val completedAtEpochMinute: Long? = null,
+    val scheduleSpecJson: String = "",
 ) {
     fun toDomain(): ActiveMedication = ActiveMedication(
         id = MedicationId(id),
@@ -88,6 +103,7 @@ data class ActiveMedicationEntity(
         sortOrder = sortOrder,
         lastTakenAt = lastTakenAtEpochMinute?.let(::EpochMinute),
         completedAt = completedAtEpochMinute?.let(::EpochMinute),
+        customScheduleSpec = decodeScheduleSpecJson(scheduleSpecJson),
     )
 }
 
@@ -114,8 +130,8 @@ fun ActiveMedication.toEntity(): ActiveMedicationEntity {
         catalogRevision = drug.catalogRevision,
         drugClass = drug.drugClass,
         remainingDoses = scheduled?.remainingDoses ?: 0,
-        totalDoses = scheduled?.totalDoses ?: 0,
-        dailyCount = scheduled?.dailyCount ?: 0,
+        totalDoses = scheduled?.totalDoses ?: customScheduleSpec?.totalDoses ?: 0,
+        dailyCount = scheduled?.dailyCount ?: customScheduleSpec?.dailyCount ?: 0,
         nextAlarmEpochMinute = scheduled?.nextAlarmAt?.value ?: UNSCHEDULED_SORT_KEY,
         syncedAtEpochMinute = syncedAt.value,
         prescriptionId = effectivePrescriptionId.value,
@@ -128,5 +144,6 @@ fun ActiveMedication.toEntity(): ActiveMedicationEntity {
         alarmEnabled = scheduled != null,
         lastTakenAtEpochMinute = lastTakenAt?.value,
         completedAtEpochMinute = completedAt?.value,
+        scheduleSpecJson = encodeScheduleSpecJson(customScheduleSpec),
     )
 }

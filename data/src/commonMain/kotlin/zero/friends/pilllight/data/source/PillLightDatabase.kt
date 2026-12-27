@@ -4,7 +4,10 @@ import androidx.room.ConstructedBy
 import androidx.room.Database
 import androidx.room.RoomDatabase
 import androidx.room.RoomDatabaseConstructor
+import androidx.room.migration.Migration
+import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import androidx.sqlite.execSQL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import zero.friends.pilllight.data.source.dao.MedicationDao
@@ -20,12 +23,20 @@ import zero.friends.pilllight.data.source.entity.DoseScheduleEntity
         AppMetaEntity::class,
         BagFolderEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = true,
 )
 @ConstructedBy(PillLightDatabaseConstructor::class)
 abstract class PillLightDatabase : RoomDatabase() {
     abstract fun medicationDao(): MedicationDao
+}
+
+val MIGRATION_3_4 = object : Migration(3, 4) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL(
+            "ALTER TABLE active_medication ADD COLUMN scheduleSpecJson TEXT NOT NULL DEFAULT ''",
+        )
+    }
 }
 
 @Suppress("NO_ACTUAL_FOR_EXPECT")
@@ -38,7 +49,7 @@ expect fun getDatabaseBuilder(): RoomDatabase.Builder<PillLightDatabase>
 fun getRoomDatabase(
     builder: RoomDatabase.Builder<PillLightDatabase>,
 ): PillLightDatabase = builder
-    // Pre-release: allow clean schema resets without throwaway migrations until v1 ships
+    .addMigrations(MIGRATION_3_4)
     .fallbackToDestructiveMigration(dropAllTables = true)
     .setDriver(BundledSQLiteDriver())
     .setQueryCoroutineContext(Dispatchers.IO)

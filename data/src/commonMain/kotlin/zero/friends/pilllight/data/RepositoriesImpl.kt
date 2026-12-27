@@ -1,6 +1,7 @@
 package zero.friends.pilllight.data
 
 import kotlin.concurrent.Volatile
+import kotlin.math.abs
 import kotlin.random.Random
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.days
@@ -11,9 +12,11 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withTimeoutOrNull
 import zero.friends.pilllight.core.model.ActiveMedication
+import zero.friends.pilllight.core.model.BagDetailTarget
 import zero.friends.pilllight.core.model.BagFolder
 import zero.friends.pilllight.core.model.BagScanStage
 import zero.friends.pilllight.core.model.CardGroupId
+import zero.friends.pilllight.core.model.CustomScheduleSpec
 import zero.friends.pilllight.core.model.DosageSchedule
 import zero.friends.pilllight.core.model.DoseAlarmPlan
 import zero.friends.pilllight.core.model.DoseScheduleRecord
@@ -38,6 +41,7 @@ import zero.friends.pilllight.data.source.dao.MedicationDao
 import zero.friends.pilllight.data.source.entity.ActiveMedicationEntity
 import zero.friends.pilllight.data.source.entity.DoseScheduleEntity
 import zero.friends.pilllight.data.source.entity.UNSCHEDULED_SORT_KEY
+import zero.friends.pilllight.data.source.entity.encodeScheduleSpecJson
 import zero.friends.pilllight.data.source.entity.toEntity
 import zero.friends.pilllight.domain.repository.AlarmScheduler
 import zero.friends.pilllight.domain.repository.BagScannerRepository
@@ -254,7 +258,15 @@ class RoomMedicationRepository(
         val targetHasAlarm = targetMeds.any { it.alarmEnabled }
         if (sourceHasAlarm != targetHasAlarm) return
 
-        val mergedGroupId = targetMeds.first().toDomain().effectiveCardGroupId.value
+        val targetRxIds = targetMeds.map { it.prescriptionId.ifBlank { it.id } }.distinct()
+        val sourceRxIds = sourceMeds.map { it.prescriptionId.ifBlank { it.id } }.distinct()
+        if ((targetRxIds + sourceRxIds).distinct().size > MAX_MERGED_PRESCRIPTIONS_PER_CARD) return
+
+        val existingGroupId = targetMeds.first().cardGroupId
+        val mergedGroupId = existingGroupId.ifBlank {
+            val anchorRx = targetMeds.first().prescriptionId.ifBlank { targetMeds.first().id }
+            "grp-$anchorRx"
+        }
         val targetFolderId = targetMeds.first().folderId
         val targetSortOrder = targetMeds.minOf { it.sortOrder }
 
@@ -279,9 +291,7 @@ class RoomMedicationRepository(
             )
         }
 
-        // Align overlapping local meal-window pending schedules of source to target so merged alarms fire together
-        val targetRxIds = targetMeds.map { it.prescriptionId.ifBlank { it.id } }.distinct()
-        val sourceRxIds = sourceMeds.map { it.prescriptionId.ifBlank { it.id } }.distinct()
+        // Align overlapping local meal-window pending schedules (1:1 within 90m) so 4~6x/day extra slots never collapse
         val targetPending = if (targetRxIds.isNotEmpty()) {
             targetRxIds.chunked(SQLITE_IN_CHUNK_SIZE).flatMap { dao.getPendingSchedulesForPrescriptions(it) }
         } else {
@@ -306,13 +316,22 @@ class RoomMedicationRepository(
         val alignedNextByRx = HashMap<String, Long>()
         for (rxId in sourceRxIds) {
             val pending = sourcePendingByRx[rxId].orEmpty()
+            val usedBuckets = HashSet<Pair<Long, Int>>()
             var earliest: Long? = null
             for (row in pending) {
                 val key = localDayMealKey(row.scheduledEpochMinute, localUtcOffset.value)
                 val targetSlot = targetSlotByDayMeal[key]
-                val finalSlot = targetSlot ?: row.scheduledEpochMinute
-                if (targetSlot != null && targetSlot != row.scheduledEpochMinute) {
-                    scheduleUpdates += row.copy(scheduledEpochMinute = targetSlot)
+                val canAlign = targetSlot != null &&
+                    key !in usedBuckets &&
+                    abs(targetSlot - row.scheduledEpochMinute) <= MAX_MERGE_SLOT_ALIGN_DIFF_MINUTES
+                val finalSlot = if (canAlign) {
+                    usedBuckets += key
+                    if (targetSlot != row.scheduledEpochMinute) {
+                        scheduleUpdates += row.copy(scheduledEpochMinute = targetSlot)
+                    }
+                    targetSlot
+                } else {
+                    row.scheduledEpochMinute
                 }
                 if (earliest == null || finalSlot < earliest) {
                     earliest = finalSlot
@@ -385,11 +404,18 @@ class RoomMedicationRepository(
     }
 
     override suspend fun renameCardGroup(cardGroupId: CardGroupId, newTitle: String) {
-        val trimmed = newTitle.trim().take(30)
+        val activeTarget = BagDetailTarget.ActiveGroup(cardGroupId)
+        val hasActive = dao.getAll().any { activeTarget.matches(it.toDomain()) }
+        val target = if (hasActive) activeTarget else BagDetailTarget.CompletedBag(PrescriptionId(cardGroupId.value))
+        renameBagTarget(target, newTitle)
+    }
+
+    override suspend fun renameBagTarget(target: BagDetailTarget, newTitle: String) {
+        val trimmed = newTitle.trim().take(MAX_BAG_TITLE_LENGTH)
         if (trimmed.isEmpty()) return
         val groupMeds = dao.getAll()
             .map { it to it.toDomain() }
-            .filter { it.second.effectiveCardGroupId == cardGroupId }
+            .filter { target.matches(it.second) }
             .map { it.first }
         if (groupMeds.isEmpty()) return
         dao.updateMedications(groupMeds.map { it.copy(bagTitle = trimmed) })
@@ -402,6 +428,7 @@ class RoomMedicationRepository(
         dailyCount: Int,
         totalDoses: Int,
         mealRelation: String,
+        scheduleSpec: CustomScheduleSpec?,
     ) {
         val groupMeds = dao.getAll()
             .map { it to it.toDomain() }
@@ -409,6 +436,7 @@ class RoomMedicationRepository(
             .map { it.first }
         if (groupMeds.isEmpty()) return
         val rxIds = groupMeds.map { it.prescriptionId.ifBlank { it.id } }.distinct()
+        val encodedSpec = scheduleSpec?.let(::encodeScheduleSpecJson)
         if (!alarmEnabled) {
             dao.updateCardGroupAlarmScheduleAtomic(
                 prescriptionIds = rxIds,
@@ -419,23 +447,26 @@ class RoomMedicationRepository(
                         remainingDoses = 0,
                         nextAlarmEpochMinute = UNSCHEDULED_SORT_KEY,
                         mealRelation = mealRelation.ifBlank { "필요시 복용" },
+                        scheduleSpecJson = encodedSpec ?: med.scheduleSpecJson,
                     )
                 },
             )
             return
         }
-        val safeDaily = dailyCount.coerceIn(1, 3)
-        val safeAlarms = alarmEpochMinutes.sorted()
+        val safeDaily = dailyCount.coerceIn(1, CustomScheduleSpec.MAX_DAILY_COUNT)
+        val safeAlarms = alarmEpochMinutes.distinct().sorted()
         val safeTotal = totalDoses.coerceAtLeast(safeAlarms.size).coerceAtLeast(1)
         val nextAlarm = safeAlarms.firstOrNull()?.value ?: UNSCHEDULED_SORT_KEY
         val resolvedMeal = mealRelation.ifBlank { "식후 30분" }
+        val revision = ++customScheduleRevisionSeq
         val newSchedules = mutableListOf<DoseScheduleEntity>()
         for (rxId in rxIds) {
             safeAlarms.forEachIndexed { idx, epochMin ->
+                val doseNumber = idx + 1
                 newSchedules += DoseScheduleEntity(
-                    id = "$rxId-custom-${epochMin.value}-${idx + 1}",
+                    id = "$rxId-custom-r$revision-${epochMin.value}-$doseNumber",
                     prescriptionId = rxId,
-                    doseNumber = idx + 1,
+                    doseNumber = doseNumber,
                     totalDoses = safeTotal,
                     dailyCount = safeDaily,
                     mealRelation = resolvedMeal,
@@ -456,15 +487,23 @@ class RoomMedicationRepository(
                     totalDoses = safeTotal,
                     nextAlarmEpochMinute = nextAlarm,
                     mealRelation = resolvedMeal,
+                    scheduleSpecJson = encodedSpec ?: med.scheduleSpecJson,
                 )
             },
         )
     }
 
     override suspend fun deleteCardGroupPermanently(cardGroupId: CardGroupId) {
+        val activeTarget = BagDetailTarget.ActiveGroup(cardGroupId)
+        val hasActive = dao.getAll().any { activeTarget.matches(it.toDomain()) }
+        val target = if (hasActive) activeTarget else BagDetailTarget.CompletedBag(PrescriptionId(cardGroupId.value))
+        deleteBagTargetPermanently(target)
+    }
+
+    override suspend fun deleteBagTargetPermanently(target: BagDetailTarget) {
         val groupMeds = dao.getAll()
             .map { it to it.toDomain() }
-            .filter { it.second.effectiveCardGroupId == cardGroupId }
+            .filter { target.matches(it.second) }
             .map { it.first }
         if (groupMeds.isEmpty()) return
         val rxIds = groupMeds.map { it.prescriptionId.ifBlank { it.id } }.distinct()
@@ -482,10 +521,11 @@ class RoomMedicationRepository(
         return prescriptionIds
             .map { it.value }
             .distinct()
-            .chunked(400)
-            .flatMap { chunk -> dao.getPendingSchedulesForPrescriptions(chunk) }
-            .map { EpochMinute(it.scheduledEpochMinute) }
+            .chunked(SQLITE_IN_CHUNK_SIZE)
+            .flatMap { chunk -> dao.getDistinctPendingSlotMinutesForPrescriptions(chunk) }
+            .distinct()
             .sorted()
+            .map(::EpochMinute)
     }
 
     override suspend fun getUpcomingPendingAlarmMinutes(
@@ -739,12 +779,18 @@ class RoomMedicationRepository(
 
     private companion object {
         const val MAX_FOLDER_NAME_LENGTH = 8
+        const val MAX_BAG_TITLE_LENGTH = 30
+        const val MAX_MERGED_PRESCRIPTIONS_PER_CARD = 8
         val MINUTES_PER_DAY: Long = 1.days.inWholeMinutes
         val MORNING_BUCKET_END_MINUTES: Long = 11.hours.inWholeMinutes
         val LUNCH_BUCKET_END_MINUTES: Long = 16.hours.inWholeMinutes
+        val MAX_MERGE_SLOT_ALIGN_DIFF_MINUTES: Long = 90.minutes.inWholeMinutes
         const val MAX_TIMELINE_PAGE_SIZE = 100
-        const val MAX_SYNTHESIZED_DOSES = 180
+        const val MAX_SYNTHESIZED_DOSES = CustomScheduleSpec.MAX_DAILY_COUNT * CustomScheduleSpec.MAX_TOTAL_DAYS
         const val SQLITE_IN_CHUNK_SIZE = 400
+
+        @Volatile
+        var customScheduleRevisionSeq: Long = 0L
     }
 }
 

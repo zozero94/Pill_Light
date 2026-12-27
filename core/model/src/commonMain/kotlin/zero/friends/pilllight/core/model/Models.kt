@@ -4,6 +4,7 @@ import kotlin.jvm.JvmInline
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -160,14 +161,14 @@ data class DrugSummary(
 
     private companion object {
         val DOSAGE_SUFFIX_REGEX = Regex(
-            "(?:(?<![A-Za-z0-9])\\d+(?:\\.\\d+)?(?:\\s*/\\s*\\d+(?:\\.\\d+)?)*\\s*(?:mg|mcg|g|ml|iu|밀리그램|밀리그람|밀리그|밀리|그램|그람|밀리리터|정|캡슐|포|회)(?:\\s*/\\s*\\d*(?:\\.\\d+)?\\s*(?:mg|mcg|g|ml|iu|밀리그램|밀리그람|밀리그|밀리|그램|그람|밀리리터|정|캡슐|포)?)?|\\d+(?:\\.\\d+)?(?:\\s*/\\s*\\d+(?:\\.\\d+)?)+)",
+            "(?:(?<![A-Za-z0-9])\\d+(?:\\.\\d+)?(?:\\s*/\\s*\\d+(?:\\.\\d+)?)*\\s*(?:mg|mcg|g|ml|iu|%|밀리리터|밀리그램|밀리그람|밀리그|밀리리|밀리|밀(?=\\s*$)|그램|그람|정|캡슐|포|회)(?:\\s*/\\s*\\d*(?:\\.\\d+)?\\s*(?:mg|mcg|g|ml|iu|%|밀리리터|밀리그램|밀리그람|밀리그|밀리리|밀리|밀(?=\\s*$)|그램|그람|정|캡슐|포)?)?|\\d+(?:\\.\\d+)?(?:\\s*/\\s*\\d+(?:\\.\\d+)?)+)",
             RegexOption.IGNORE_CASE,
         )
         val TRAILING_BARE_FORM_DOSAGE_REGEX = Regex(
-            "(정|캡슐|캅셀|시럽|현탁액|내복액|과립|세립|연고|크림|액|겔)\\s*\\d+(?:\\.\\d+)?(?:\\s*/\\s*\\d*(?:\\.\\d+)?)*\\s*$",
+            "(정|트로키제|트로키|캡슐|캅셀|시럽|현탁액|내복액|점비액|점안액|점안제|점이액|비강분무액|비강분무제|분무액|흡입액|가글액|외용액|주사액|주사제|주사|주|엘릭서|과립|세립|산제|카타플라스마|플라스타|프라스타|연고|크림|패취|패치|좌제|좌약|가글|액|겔)\\s*\\d+(?:\\.\\d+)?(?:\\s*/\\s*\\d*(?:\\.\\d+)?)*\\s*$",
         )
         val NON_PILL_FORM_REGEX = Regex(
-            "(건조시럽|시럽|현탁액|과립|연고|크림|점안액|점이액|비강분무액|패치|주사액?|로션|외용액|산제|액$|산$|겔$)",
+            "(건조시럽|시럽|현탁액|과립|세립|연고|크림|점안액|점안제|점이액|점비액|비강분무액|비강분무제|분무액|흡입액|가글액|엘릭서|카타플라스마|플라스타|프라스타|패취|패치|주사액|주사제|주사|주|로션|외용액|산제|좌제|좌약|가글|액|산|겔)$",
         )
     }
 }
@@ -231,17 +232,42 @@ data class FirstDoseRecommendation(
 )
 
 @Serializable
+sealed interface BagDetailTarget {
+    val storageKey: String
+
+    @Serializable
+    @SerialName("active_group")
+    data class ActiveGroup(val cardGroupId: CardGroupId) : BagDetailTarget {
+        override val storageKey: String get() = "active:${cardGroupId.value}"
+    }
+
+    @Serializable
+    @SerialName("completed_bag")
+    data class CompletedBag(val prescriptionId: PrescriptionId) : BagDetailTarget {
+        override val storageKey: String get() = "completed:${prescriptionId.value}"
+    }
+
+    fun matches(med: ActiveMedication): Boolean = when (this) {
+        is ActiveGroup -> !med.isCompleted && med.effectiveCardGroupId == cardGroupId
+        is CompletedBag -> med.isCompleted && med.effectivePrescriptionId == prescriptionId
+    }
+}
+
+@Serializable
 sealed interface DoseRecurrence {
     @Serializable
+    @SerialName("daily")
     data object Daily : DoseRecurrence
 
     /** Sunday = 0 .. Saturday = 6 */
     @Serializable
-    data class Weekly(val weekdays: Set<Int>) : DoseRecurrence
+    @SerialName("weekly")
+    data class Weekly(val weekdays: Set<Int> = emptySet()) : DoseRecurrence
 
     /** Every [intervalDays] days starting from start date (2..30). */
     @Serializable
-    data class IntervalDays(val intervalDays: Int) : DoseRecurrence
+    @SerialName("interval_days")
+    data class IntervalDays(val intervalDays: Int = 2) : DoseRecurrence
 }
 
 @Serializable
@@ -255,25 +281,15 @@ data class CustomScheduleSpec(
     val totalDays: Int = 3,
     val recurrence: DoseRecurrence = DoseRecurrence.Daily,
 ) {
-    val dailyCount: Int get() = dailyTimesMinuteOfDay.size.coerceIn(1, MAX_DAILY_COUNT)
+    val dailyCount: Int
+        get() = dailyTimesMinuteOfDay
+            .distinct()
+            .size
+            .coerceIn(1, MAX_DAILY_COUNT)
+
+    /** Use [evaluateWindowPreview] when [todayEpochDay] is available for exact weekday matching. */
     val totalDoses: Int
-        get() {
-            val safeDays = totalDays.coerceIn(1, MAX_TOTAL_DAYS)
-            val activeDays = when (val r = recurrence) {
-                DoseRecurrence.Daily -> safeDays
-                is DoseRecurrence.IntervalDays -> {
-                    val step = r.intervalDays.coerceIn(MIN_INTERVAL_DAYS, MAX_INTERVAL_DAYS)
-                    ((safeDays - 1) / step) + 1
-                }
-                is DoseRecurrence.Weekly -> {
-                    val daysPerWeek = r.weekdays.count { it in 0..6 }.coerceIn(1, 7)
-                    val fullWeeks = safeDays / 7
-                    val rem = safeDays % 7
-                    (fullWeeks * daysPerWeek + minOf(rem, daysPerWeek)).coerceAtLeast(1)
-                }
-            }
-            return (dailyCount * activeDays).coerceAtLeast(1)
-        }
+        get() = evaluateWindowPreview(todayEpochDay = 0L).totalDoses
 
     companion object {
         const val MAX_DAILY_COUNT = 6
@@ -317,6 +333,7 @@ data class ActiveMedication(
     val sortOrder: Int = 0,
     val lastTakenAt: EpochMinute? = null,
     val completedAt: EpochMinute? = null,
+    val customScheduleSpec: CustomScheduleSpec? = null,
 ) {
     val effectivePrescriptionId: PrescriptionId
         get() = if (prescriptionId.isNotBlank()) prescriptionId else PrescriptionId(id.value)
