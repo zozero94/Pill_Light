@@ -86,6 +86,17 @@ interface MedicationRepository {
         mealRelation: String,
         scheduleSpec: CustomScheduleSpec? = null,
     ) = Unit
+    suspend fun countTakenSchedules(prescriptionId: PrescriptionId): Int = 0
+    suspend fun restoreCompletedBag(
+        prescriptionId: PrescriptionId,
+        alarmEnabled: Boolean,
+        alarmEpochMinutes: List<EpochMinute>,
+        dailyCount: Int,
+        totalDoses: Int,
+        startingDoseNumber: Int = 1,
+        mealRelation: String,
+        scheduleSpec: CustomScheduleSpec? = null,
+    ) = Unit
     suspend fun deleteCardGroupPermanently(cardGroupId: CardGroupId) = Unit
     suspend fun deleteBagTargetPermanently(target: BagDetailTarget) {
         when (target) {

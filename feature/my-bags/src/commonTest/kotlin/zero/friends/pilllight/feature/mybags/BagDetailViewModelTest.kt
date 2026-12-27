@@ -375,4 +375,86 @@ class BagDetailViewModelTest {
         assertEquals(zero.friends.pilllight.core.model.DurSignal.WARN, vm.state.value.durAlerts.single().severity)
         assertTrue(vm.state.value.durAlerts.single().isIntraPrescription)
     }
+
+    @Test
+    fun restoresPartiallyTakenScheduledCompletedBagAndPrnCompletedBag() = runTest(dispatcher) {
+        val medRepo = FakeMedicationRepository()
+        val alarmScheduler = FakeAlarmScheduler()
+        val slot1 = EpochMinute(8 * 60L)
+        val slot2 = EpochMinute(12 * 60L + 30L)
+        val alarms = (0 until 9).map { idx -> EpochMinute((idx + 1) * 8 * 60L) }
+        val med = ActiveMedication(
+            id = MedicationId("rx-restore-0"),
+            prescriptionId = PrescriptionId("rx-restore"),
+            drug = DrugSummary(ItemSeq("1"), "감기약", IngredientCode("C1"), "성분1", "감기", "완화"),
+            schedule = DosageSchedule.Scheduled(dailyCount = 3, remainingDoses = 9, totalDoses = 9, nextAlarmAt = alarms.first()),
+            cardGroupId = CardGroupId("g-restore"),
+        )
+        medRepo.registerPrescriptionSchedule(listOf(med), alarms)
+        medRepo.takeTimelineSlot(alarms[0], slot1)
+        medRepo.takeTimelineSlot(alarms[1], slot2)
+        assertEquals(2, medRepo.countTakenSchedules(PrescriptionId("rx-restore")))
+
+        medRepo.completeCardGroup(CardGroupId("g-restore"), EpochMinute(24 * 60L))
+        assertTrue(medRepo.getActiveMedications().single().isCompleted)
+
+        val effects = mutableListOf<BagDetailEffect>()
+        val vm = BagDetailViewModel(
+            target = BagDetailTarget.CompletedBag(PrescriptionId("rx-restore")),
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(25 * 60L), hour = 1, minute = 0),
+            alarmScheduler = alarmScheduler,
+            durDispatcher = dispatcher,
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.effect.collect { effects += it }
+        }
+        advanceUntilIdle()
+        assertTrue(vm.state.value.isCompleted)
+
+        vm.onIntent(BagDetailIntent.RestoreCompletedBag)
+        advanceUntilIdle()
+
+        val restored = medRepo.getActiveMedications().single()
+        assertFalse(restored.isCompleted)
+        assertTrue(restored.isScheduled)
+        assertEquals(7, restored.scheduledOrNull?.remainingDoses)
+        assertEquals(9, restored.scheduledOrNull?.totalDoses)
+        assertEquals(1, alarmScheduler.syncedUnifiedSlots.size)
+        assertEquals(7, alarmScheduler.syncedUnifiedSlots.single().size)
+        assertTrue(effects.any { it is BagDetailEffect.ShowToast && it.message == "복용 중 목록으로 되돌렸어요" })
+        assertTrue(effects.any { it is BagDetailEffect.NavigateBack })
+
+        // PRN completed bag restores as AsNeeded without pending alarms
+        val prnRepo = FakeMedicationRepository()
+        val prnScheduler = FakeAlarmScheduler()
+        prnRepo.registerPrnMedication(
+            ActiveMedication(
+                id = MedicationId("rx-prn-0"),
+                prescriptionId = PrescriptionId("rx-prn"),
+                drug = DrugSummary(ItemSeq("2"), "타이레놀정", IngredientCode("C2"), "아세트아미노펜", "해열진통", "완화"),
+                schedule = DosageSchedule.AsNeeded,
+                cardGroupId = CardGroupId("g-prn"),
+                mealRelation = "필요시 복용",
+            ),
+        )
+        prnRepo.completeCardGroup(CardGroupId("g-prn"), EpochMinute(100L))
+        val prnVm = BagDetailViewModel(
+            target = BagDetailTarget.CompletedBag(PrescriptionId("rx-prn")),
+            medicationRepository = prnRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            clockProvider = FakeClockProvider(),
+            alarmScheduler = prnScheduler,
+            durDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+        prnVm.onIntent(BagDetailIntent.RestoreCompletedBag)
+        advanceUntilIdle()
+
+        val restoredPrn = prnRepo.getActiveMedications().single()
+        assertFalse(restoredPrn.isCompleted)
+        assertEquals(DosageSchedule.AsNeeded, restoredPrn.schedule)
+        assertTrue(prnScheduler.syncedUnifiedSlots.single().isEmpty())
+    }
 }

@@ -333,6 +333,7 @@ object YakTestTags {
     const val BAG_DETAIL_ADD_DRUG_BTN = "bag_detail_add_drug_btn"
     const val BAG_DETAIL_UNMERGE_BTN = "bag_detail_unmerge_btn"
     const val BAG_DETAIL_COMPLETE_BTN = "bag_detail_complete_btn"
+    const val BAG_DETAIL_RESTORE_BTN = "bag_detail_restore_btn"
     const val BAG_DETAIL_DELETE_BTN = "bag_detail_delete_btn"
     const val BAG_DETAIL_RENAME_INPUT = "bag_detail_rename_input"
     const val BAG_DETAIL_RENAME_CLEAR_BTN = "bag_detail_rename_clear_btn"

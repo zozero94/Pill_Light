@@ -167,6 +167,76 @@ class BagDetailViewModel(
                 }
             }
 
+            BagDetailIntent.RestoreCompletedBag -> {
+                val completedBag = target as? BagDetailTarget.CompletedBag ?: return
+                if (!currentState.isCompleted) return
+                launchMutation {
+                    val nowMin = clockProvider.nowEpochMinutes()
+                    val wasScheduled = currentState.medications.any { it.isScheduled }
+                    if (!wasScheduled) {
+                        medicationRepository.restoreCompletedBag(
+                            prescriptionId = completedBag.prescriptionId,
+                            alarmEnabled = false,
+                            alarmEpochMinutes = emptyList(),
+                            dailyCount = currentState.dailyCount,
+                            totalDoses = 0,
+                            mealRelation = "필요시 복용",
+                            scheduleSpec = currentState.savedScheduleSpec ?: lastKnownScheduleSpec,
+                        )
+                    } else {
+                        val fallbackDaily = currentState.dailyCount.coerceIn(1, CustomScheduleSpec.MAX_DAILY_COUNT)
+                        val originalTotal = currentState.totalDoses.coerceAtLeast(0)
+                        val fallbackDays = if (originalTotal > 0) {
+                            ((originalTotal + fallbackDaily - 1) / fallbackDaily).coerceIn(1, CustomScheduleSpec.MAX_TOTAL_DAYS)
+                        } else {
+                            3
+                        }
+                        val restoreSpec = (currentState.savedScheduleSpec ?: lastKnownScheduleSpec)
+                            ?.copy(startDayOffset = 0)
+                            ?: CustomScheduleSpec(
+                                startDayOffset = 0,
+                                dailyTimesMinuteOfDay = DoseScheduleCalculator.defaultTimesForDailyCount(fallbackDaily),
+                                totalDays = fallbackDays,
+                            )
+                        val plan = DoseScheduleCalculator.buildCustomAlarmPlan(
+                            spec = restoreSpec,
+                            now = nowMin,
+                            localHourMinute = clockProvider.currentHourMinute(),
+                        )
+                        val takenCount = medicationRepository.countTakenSchedules(completedBag.prescriptionId)
+                        val (restoredAlarms, restoredTotal, startingDoseNumber) =
+                            if (takenCount in 1 until originalTotal) {
+                                val needed = (originalTotal - takenCount).coerceAtLeast(1)
+                                val alarms = plan.alarmEpochMinutes.take(needed)
+                                Triple(
+                                    alarms,
+                                    (takenCount + alarms.size).coerceAtLeast(originalTotal),
+                                    takenCount + 1,
+                                )
+                            } else {
+                                val alarms = plan.alarmEpochMinutes
+                                Triple(alarms, alarms.size.coerceAtLeast(1), 1)
+                            }
+                        val resolvedMeal = currentState.mealRelation
+                            .ifBlank { "식후 30분" }
+                            .let { if (it == "필요시 복용") "식후 30분" else it }
+                        medicationRepository.restoreCompletedBag(
+                            prescriptionId = completedBag.prescriptionId,
+                            alarmEnabled = true,
+                            alarmEpochMinutes = restoredAlarms,
+                            dailyCount = plan.dailyCount,
+                            totalDoses = restoredTotal,
+                            startingDoseNumber = startingDoseNumber,
+                            mealRelation = resolvedMeal,
+                            scheduleSpec = restoreSpec,
+                        )
+                    }
+                    syncUpcomingAlarms(nowMin)
+                    sendEffect(BagDetailEffect.ShowToast("복용 중 목록으로 되돌렸어요"))
+                    sendEffect(BagDetailEffect.NavigateBack)
+                }
+            }
+
             BagDetailIntent.OpenDeleteConfirm -> {
                 if (currentState.isMutating) return
                 updateState { copy(sheetState = BagDetailSheetState.ConfirmDelete) }

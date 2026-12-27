@@ -548,6 +548,90 @@ class RoomMedicationRepository(
         )
     }
 
+    override suspend fun countTakenSchedules(prescriptionId: PrescriptionId): Int =
+        dao.countTakenSchedules(prescriptionId.value)
+
+    override suspend fun restoreCompletedBag(
+        prescriptionId: PrescriptionId,
+        alarmEnabled: Boolean,
+        alarmEpochMinutes: List<EpochMinute>,
+        dailyCount: Int,
+        totalDoses: Int,
+        startingDoseNumber: Int,
+        mealRelation: String,
+        scheduleSpec: CustomScheduleSpec?,
+    ) {
+        val target = BagDetailTarget.CompletedBag(prescriptionId)
+        val groupMeds = dao.getAll()
+            .map { it to it.toDomain() }
+            .filter { target.matches(it.second) }
+            .map { it.first }
+        if (groupMeds.isEmpty()) return
+        val rxIds = groupMeds.map { it.prescriptionId.ifBlank { it.id } }.distinct()
+        val encodedSpec = scheduleSpec?.let(::encodeScheduleSpecJson)
+        val safeAlarms = alarmEpochMinutes.distinct().sorted()
+
+        if (!alarmEnabled || safeAlarms.isEmpty()) {
+            dao.updateCardGroupAlarmScheduleAtomic(
+                prescriptionIds = rxIds,
+                newPendingSchedules = emptyList(),
+                medications = groupMeds.map { med ->
+                    med.copy(
+                        completedAtEpochMinute = null,
+                        cardGroupId = "",
+                        alarmEnabled = false,
+                        remainingDoses = 0,
+                        nextAlarmEpochMinute = UNSCHEDULED_SORT_KEY,
+                        mealRelation = mealRelation.ifBlank { "필요시 복용" },
+                        scheduleSpecJson = encodedSpec ?: med.scheduleSpecJson,
+                    )
+                },
+            )
+            return
+        }
+
+        val safeDaily = dailyCount.coerceIn(1, CustomScheduleSpec.MAX_DAILY_COUNT)
+        val safeStart = startingDoseNumber.coerceAtLeast(1)
+        val safeTotal = totalDoses.coerceAtLeast(safeStart - 1 + safeAlarms.size).coerceAtLeast(1)
+        val nextAlarm = safeAlarms.first().value
+        val resolvedMeal = mealRelation.ifBlank { "식후 30분" }
+        val revision = ++customScheduleRevisionSeq
+        val newSchedules = mutableListOf<DoseScheduleEntity>()
+        for (rxId in rxIds) {
+            safeAlarms.forEachIndexed { idx, epochMin ->
+                val doseNumber = safeStart + idx
+                newSchedules += DoseScheduleEntity(
+                    id = "$rxId-restore-r$revision-${epochMin.value}-$doseNumber",
+                    prescriptionId = rxId,
+                    doseNumber = doseNumber,
+                    totalDoses = safeTotal,
+                    dailyCount = safeDaily,
+                    mealRelation = resolvedMeal,
+                    scheduledEpochMinute = epochMin.value,
+                    status = DoseScheduleStatus.PENDING.name,
+                    takenAtEpochMinute = null,
+                )
+            }
+        }
+        dao.updateCardGroupAlarmScheduleAtomic(
+            prescriptionIds = rxIds,
+            newPendingSchedules = newSchedules,
+            medications = groupMeds.map { med ->
+                med.copy(
+                    completedAtEpochMinute = null,
+                    cardGroupId = "",
+                    alarmEnabled = true,
+                    dailyCount = safeDaily,
+                    remainingDoses = safeAlarms.size,
+                    totalDoses = safeTotal,
+                    nextAlarmEpochMinute = nextAlarm,
+                    mealRelation = resolvedMeal,
+                    scheduleSpecJson = encodedSpec ?: med.scheduleSpecJson,
+                )
+            },
+        )
+    }
+
     override suspend fun deleteCardGroupPermanently(cardGroupId: CardGroupId) {
         val activeTarget = BagDetailTarget.ActiveGroup(cardGroupId)
         val hasActive = dao.getAll().any { activeTarget.matches(it.toDomain()) }

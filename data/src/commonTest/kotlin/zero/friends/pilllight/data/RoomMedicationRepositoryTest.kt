@@ -293,6 +293,13 @@ class RoomMedicationRepositoryTest {
                 )
 
         override suspend fun existsMedicationId(id: String): Boolean = id in items.value
+
+        override suspend fun countTakenSchedules(prescriptionId: String): Int =
+            schedules.value.values.count {
+                it.prescriptionId == prescriptionId && it.status == DoseScheduleStatus.TAKEN.name
+            }
+
+        fun allSchedules(): List<DoseScheduleEntity> = schedules.value.values.toList()
     }
 
     @Test
@@ -996,5 +1003,68 @@ class RoomMedicationRepositoryTest {
             AddDrugToBagOutcome.BagNotFound,
             repo.addDrugToCardGroup(CardGroupId("grp-legacy-done"), DrugSummary(ItemSeq("9"), "추가불가약")),
         )
+    }
+
+    @Test
+    fun restoreCompletedBagClearsCompletedAtAndRebuildsSchedulesFromStartingDoseNumber() = runTest {
+        val dao = FakeMedicationDao()
+        val repo = RoomMedicationRepository(dao)
+        val slot1 = EpochMinute(8 * 60L)
+        val slot2 = EpochMinute(12 * 60L + 30L)
+        val slot3 = EpochMinute(18 * 60L + 30L)
+        repo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("rx-r-0"),
+                    prescriptionId = PrescriptionId("rx-r"),
+                    drug = DrugSummary(ItemSeq("1"), "항생제"),
+                    schedule = DosageSchedule.Scheduled(3, 3, 3, slot1),
+                    cardGroupId = CardGroupId("grp-r"),
+                ),
+            ),
+            alarmEpochMinutes = listOf(slot1, slot2, slot3),
+        )
+        repo.takeTimelineSlot(slot1, slot1 + 5L)
+        assertEquals(1, repo.countTakenSchedules(PrescriptionId("rx-r")))
+
+        repo.completeCardGroup(CardGroupId("grp-r"), EpochMinute(1000L))
+        assertTrue(repo.getActiveMedications().single().isCompleted)
+
+        val newSlot2 = EpochMinute(24 * 60L + 12 * 60L + 30L)
+        val newSlot3 = EpochMinute(24 * 60L + 18 * 60L + 30L)
+        repo.restoreCompletedBag(
+            prescriptionId = PrescriptionId("rx-r"),
+            alarmEnabled = true,
+            alarmEpochMinutes = listOf(newSlot2, newSlot3),
+            dailyCount = 3,
+            totalDoses = 3,
+            startingDoseNumber = 2,
+            mealRelation = "식후 30분",
+        )
+
+        val restored = repo.getActiveMedications().single()
+        assertFalse(restored.isCompleted)
+        assertEquals(2, restored.scheduledOrNull?.remainingDoses)
+        assertEquals(3, restored.scheduledOrNull?.totalDoses)
+        assertEquals(listOf(newSlot2, newSlot3), repo.getPendingAlarmMinutesForPrescriptions(listOf(PrescriptionId("rx-r"))))
+        assertEquals(
+            listOf(2, 3),
+            dao.allSchedules().filter { it.status == "PENDING" }.sortedBy { it.doseNumber }.map { it.doseNumber },
+        )
+
+        // Restoring again with alarmEnabled = false restores as AsNeeded with no pending schedules
+        repo.completeCardGroup(CardGroupId("rx-r"), EpochMinute(2000L))
+        repo.restoreCompletedBag(
+            prescriptionId = PrescriptionId("rx-r"),
+            alarmEnabled = false,
+            alarmEpochMinutes = emptyList(),
+            dailyCount = 3,
+            totalDoses = 0,
+            mealRelation = "필요시 복용",
+        )
+        val restoredPrn = repo.getActiveMedications().single()
+        assertFalse(restoredPrn.isCompleted)
+        assertEquals(DosageSchedule.AsNeeded, restoredPrn.schedule)
+        assertTrue(repo.getPendingAlarmMinutesForPrescriptions(listOf(PrescriptionId("rx-r"))).isEmpty())
     }
 }

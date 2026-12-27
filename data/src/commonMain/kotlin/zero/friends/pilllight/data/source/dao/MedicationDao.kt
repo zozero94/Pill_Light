@@ -426,6 +426,12 @@ interface MedicationDao {
     @Query("SELECT EXISTS(SELECT 1 FROM active_medication WHERE id = :id)")
     suspend fun existsMedicationId(id: String): Boolean
 
+    @Query(
+        "SELECT COUNT(*) FROM dose_schedule " +
+            "WHERE prescriptionId = :prescriptionId AND status = 'TAKEN'",
+    )
+    suspend fun countTakenSchedules(prescriptionId: String): Int
+
     @Transaction
     suspend fun addDrugToCardGroupAtomic(
         cardGroupId: String,

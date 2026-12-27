@@ -489,24 +489,48 @@ fun BagDetailScreen(
                     .padding(horizontal = 20.dp, vertical = 14.dp),
             ) {
                 if (state.isCompleted) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 52.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(YakColors.DangerRedTint)
-                            .clickable(enabled = !state.isMutating, role = Role.Button) {
-                                onIntent(BagDetailIntent.OpenDeleteConfirm)
-                            }
-                            .testTag(YakTestTags.BAG_DETAIL_DELETE_BTN),
-                        contentAlignment = Alignment.Center,
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text(
-                            text = "영구 삭제",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = YakColors.OnDangerRedTint,
-                        )
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 52.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(YakColors.DangerRedTint)
+                                .clickable(enabled = !state.isMutating, role = Role.Button) {
+                                    onIntent(BagDetailIntent.OpenDeleteConfirm)
+                                }
+                                .testTag(YakTestTags.BAG_DETAIL_DELETE_BTN),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "영구 삭제",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = YakColors.OnDangerRedTint,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1.35f)
+                                .heightIn(min = 52.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(YakColors.SafeGreen)
+                                .clickable(enabled = !state.isMutating, role = Role.Button) {
+                                    onIntent(BagDetailIntent.RestoreCompletedBag)
+                                }
+                                .testTag(YakTestTags.BAG_DETAIL_RESTORE_BTN),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "복용 완료 취소",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                            )
+                        }
                     }
                 } else {
                     Box(

@@ -79,6 +79,7 @@ sealed interface BagDetailIntent : UiIntent {
 
     data object UnmergeGroup : BagDetailIntent
     data object CompleteGroup : BagDetailIntent
+    data object RestoreCompletedBag : BagDetailIntent
     data object OpenDeleteConfirm : BagDetailIntent
     data object ConfirmDeletePermanently : BagDetailIntent
     data object DismissSheet : BagDetailIntent
