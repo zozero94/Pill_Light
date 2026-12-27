@@ -516,4 +516,27 @@ class MyBagsViewModelTest {
         assertEquals(3, visibleItemsForMyBagCard(card.subGroups, expanded = false).size)
         assertEquals(4, visibleItemsForMyBagCard(card.subGroups, expanded = true).size)
     }
+
+    @Test
+    fun rapidDoubleSubmitCreateFolderCreatesOnlyOneFolder() = runTest(dispatcher) {
+        val medRepo = FakeMedicationRepository()
+        val vm = MyBagsViewModel(
+            medRepo,
+            EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            FakeClockProvider(),
+            durDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+
+        vm.onIntent(MyBagsIntent.OpenCreateFolderSheet)
+        vm.onIntent(MyBagsIntent.UpdateFolderName("아침\n약"))
+        assertEquals("아침 약", (vm.state.value.sheetState as MyBagsSheetState.CreateFolder).name)
+
+        vm.onIntent(MyBagsIntent.SubmitCreateFolder)
+        vm.onIntent(MyBagsIntent.SubmitCreateFolder)
+        advanceUntilIdle()
+
+        assertEquals(1, medRepo.getFolders().size)
+        assertEquals(MyBagsSheetState.Hidden, vm.state.value.sheetState)
+    }
 }

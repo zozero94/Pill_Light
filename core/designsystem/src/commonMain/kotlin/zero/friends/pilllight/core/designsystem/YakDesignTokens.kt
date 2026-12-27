@@ -47,6 +47,7 @@ data class YakColorPalette(
     val textPrimary: Color,
     val textSecondary: Color,
     val textMuted: Color,
+    val calendarSundayRed: Color,
     val calendarSaturdayBlue: Color,
     val borderSubtle: Color,
     val dividerSubtle: Color,
@@ -86,6 +87,7 @@ val LightYakColors = YakColorPalette(
     textPrimary = Color(0xFF141B2B),
     textSecondary = Color(0xFF3E4A3D),
     textMuted = Color(0xFF6B7280), // WCAG AA 4.60:1 on CanvasBg
+    calendarSundayRed = Color(0xFFDC2626), // WCAG AA 4.83:1 on CardWhite
     calendarSaturdayBlue = Color(0xFF2563EB),
     borderSubtle = Color(0xFFE2E8E4),
     dividerSubtle = Color(0xFFEEF2EF),
@@ -128,6 +130,7 @@ val DarkYakColors = YakColorPalette(
     textPrimary = Color(0xFFF3F6FA),
     textSecondary = Color(0xFFA7B4C4),
     textMuted = Color(0xFF7B8899),
+    calendarSundayRed = Color(0xFFF87171), // WCAG AA 6.18:1 on CardWhite (#18202B)
     calendarSaturdayBlue = Color(0xFF60A5FA), // WCAG AA 7.53:1 on CardWhite (#18202B)
     borderSubtle = Color(0xFF283342),
     dividerSubtle = Color(0xFF222C3A),
@@ -214,6 +217,7 @@ object YakColors {
     val TextPrimary: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.textPrimary
     val TextSecondary: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.textSecondary
     val TextMuted: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.textMuted
+    val CalendarSundayRed: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.calendarSundayRed
     val CalendarSaturdayBlue: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.calendarSaturdayBlue
     val BorderSubtle: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.borderSubtle
     val DividerSubtle: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.dividerSubtle

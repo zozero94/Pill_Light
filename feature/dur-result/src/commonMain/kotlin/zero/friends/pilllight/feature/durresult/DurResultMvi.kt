@@ -138,6 +138,10 @@ sealed interface DurSheetState {
     data object CustomSchedule : DurSheetState
 }
 
+private fun DurAlert.isRegistrationBlocking(): Boolean =
+    type != DurAlertType.EFFICACY_DUPLICATE &&
+        !(isIntraPrescription && type == DurAlertType.INGREDIENT_DUPLICATE)
+
 data class DurEvaluatedContent(
     val prescription: ScannedPrescription,
     val durResult: DurCheckResult,
@@ -150,7 +154,7 @@ data class DurEvaluatedContent(
     val hasConflicts: Boolean = durResult.alerts.isNotEmpty()
     val hasDanger: Boolean = durResult.alerts.any { it.severity == DurSignal.DANGER }
     val hasWarn: Boolean = durResult.alerts.any { it.severity == DurSignal.WARN }
-    val hasBlockingConflicts: Boolean = durResult.alerts.any { it.type != DurAlertType.EFFICACY_DUPLICATE }
+    val hasBlockingConflicts: Boolean = durResult.alerts.any { it.isRegistrationBlocking() }
     val isEfficacyOnlyWarn: Boolean = hasConflicts && !hasBlockingConflicts
     val unverifiedDrugCount: Int = prescription.drugs.count { !it.isCatalogVerified }
 
@@ -159,7 +163,7 @@ data class DurEvaluatedContent(
     } else {
         val blocked = buildSet {
             for (alert in durResult.alerts) {
-                if (alert.type == DurAlertType.EFFICACY_DUPLICATE) continue
+                if (!alert.isRegistrationBlocking()) continue
                 if (alert.newDrugItemSeq.isNotBlank()) add("seq:${alert.newDrugItemSeq}")
                 add("name:${alert.newDrugName}")
                 if (alert.isIntraPrescription) {

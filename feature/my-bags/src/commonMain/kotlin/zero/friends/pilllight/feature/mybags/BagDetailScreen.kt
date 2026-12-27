@@ -687,7 +687,15 @@ private fun RenameBagTitleSheetContent(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("약봉투 이름 수정", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = YakColors.TextPrimary)
+        Text(
+            text = "약봉투 이름 수정",
+            fontSize = 18.sp,
+            fontWeight = FontWeight.ExtraBold,
+            color = YakColors.TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
         YakCloseIconButton(
             onClick = onDismiss,
             modifier = Modifier.testTag(YakTestTags.BAG_DETAIL_RENAME_CLOSE_BTN),
@@ -744,7 +752,15 @@ private fun SelectBagFolderSheetContent(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("폴더 옮기기", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = YakColors.TextPrimary)
+        Text(
+            text = "폴더 옮기기",
+            fontSize = 18.sp,
+            fontWeight = FontWeight.ExtraBold,
+            color = YakColors.TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
         YakCloseIconButton(
             onClick = onDismiss,
             modifier = Modifier.testTag(YakTestTags.BAG_DETAIL_FOLDER_CLOSE_BTN),

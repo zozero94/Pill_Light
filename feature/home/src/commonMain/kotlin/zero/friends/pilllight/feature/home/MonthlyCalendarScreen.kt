@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -28,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,6 +40,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -47,6 +51,7 @@ import zero.friends.pilllight.core.designsystem.YakColors
 import zero.friends.pilllight.core.designsystem.YakTestTags
 import zero.friends.pilllight.core.model.CalendarDayStatus
 import zero.friends.pilllight.core.model.CalendarDaySummary
+import zero.friends.pilllight.core.model.EpochDay
 import zero.friends.pilllight.core.model.KOREAN_WEEKDAYS
 import zero.friends.pilllight.core.model.dayOfWeekSunday0
 import zero.friends.pilllight.core.model.epochDayToCivilDate
@@ -61,6 +66,7 @@ fun MonthlyCalendarScreen(
     onIntent: (MonthlyCalendarIntent) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val selectedDay = state.selectedEpochDay
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -76,9 +82,10 @@ fun MonthlyCalendarScreen(
                 .heightIn(min = 60.dp)
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
+                modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
@@ -103,6 +110,8 @@ fun MonthlyCalendarScreen(
                     fontSize = 18.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = YakColors.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.semantics { heading() },
                 )
             }
@@ -130,6 +139,7 @@ fun MonthlyCalendarScreen(
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         color = YakColors.OnSafeGreenTint,
+                        maxLines = 1,
                     )
                 }
             }
@@ -146,9 +156,12 @@ fun MonthlyCalendarScreen(
             // 2. Monthly Summary Card
             MonthlySummaryCard(
                 monthLabel = state.monthLabel,
+                elapsedScheduledDoses = state.stats.elapsedScheduledDoses,
                 completionRatePercent = state.stats.completionRatePercent,
                 perfectDaysCount = state.stats.perfectDaysCount,
                 streakDays = state.stats.streakDays,
+                canGoPreviousMonth = state.canGoPreviousMonth,
+                canGoNextMonth = state.canGoNextMonth,
                 onPreviousMonth = { onIntent(MonthlyCalendarIntent.PreviousMonth) },
                 onNextMonth = { onIntent(MonthlyCalendarIntent.NextMonth) },
             )
@@ -156,44 +169,52 @@ fun MonthlyCalendarScreen(
             // 3. Monthly Grid Card
             MonthlyGridCard(
                 monthDays = state.monthDays,
-                selectedEpochDay = state.selectedEpochDay,
+                selectedEpochDay = selectedDay,
                 onSelectDay = { epochDay -> onIntent(MonthlyCalendarIntent.SelectDay(epochDay)) },
             )
 
             // 4. Selected Date Dose History Section
-            val selectedDate = epochDayToCivilDate(state.selectedEpochDay)
-            val selectedWeekday = KOREAN_WEEKDAYS[dayOfWeekSunday0(state.selectedEpochDay)]
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "${selectedDate.month}월 ${selectedDate.day}일 ($selectedWeekday)",
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = YakColors.TextPrimary,
-                )
-                if (state.selectedDayTotalCount > 0) {
-                    Box(
+            if (selectedDay != null) {
+                val selectedDate = epochDayToCivilDate(selectedDay.value)
+                val selectedWeekday = KOREAN_WEEKDAYS[dayOfWeekSunday0(selectedDay.value)]
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "${selectedDate.month}월 ${selectedDate.day}일 ($selectedWeekday)",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = YakColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(YakColors.SoftSurfaceChip)
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                    ) {
-                        Text(
-                            text = "${state.selectedDayTakenCount}/${state.selectedDayTotalCount}회 완료",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = YakColors.TextSecondary,
-                        )
+                            .weight(1f)
+                            .semantics { heading() },
+                    )
+                    if (state.selectedDayTotalCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(YakColors.SoftSurfaceChip)
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                text = "${state.selectedDayTakenCount}/${state.selectedDayTotalCount}회 완료",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = YakColors.TextSecondary,
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
             }
 
-            if (state.selectedDaySlots.isEmpty()) {
+            if (state.isLoaded && state.selectedDaySlots.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -211,7 +232,7 @@ fun MonthlyCalendarScreen(
                         textAlign = TextAlign.Center,
                     )
                 }
-            } else {
+            } else if (state.selectedDaySlots.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     state.selectedDaySlots.forEach { slot ->
                         CalendarSlotCard(
@@ -234,12 +255,16 @@ fun MonthlyCalendarScreen(
 @Composable
 private fun MonthlySummaryCard(
     monthLabel: String,
+    elapsedScheduledDoses: Int,
     completionRatePercent: Int,
     perfectDaysCount: Int,
     streakDays: Int,
+    canGoPreviousMonth: Boolean,
+    canGoNextMonth: Boolean,
     onPreviousMonth: () -> Unit,
     onNextMonth: () -> Unit,
 ) {
+    val hasElapsedRecords = elapsedScheduledDoses > 0
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -258,7 +283,7 @@ private fun MonthlySummaryCard(
                 modifier = Modifier
                     .size(48.dp)
                     .clip(CircleShape)
-                    .clickable(role = Role.Button, onClick = onPreviousMonth)
+                    .clickable(enabled = canGoPreviousMonth, role = Role.Button, onClick = onPreviousMonth)
                     .semantics { contentDescription = "이전 달" }
                     .testTag(YakTestTags.CALENDAR_PREV_MONTH_BTN),
                 contentAlignment = Alignment.Center,
@@ -267,7 +292,7 @@ private fun MonthlySummaryCard(
                     text = "‹",
                     fontSize = 24.sp,
                     fontWeight = FontWeight.Bold,
-                    color = YakColors.TextPrimary,
+                    color = if (canGoPreviousMonth) YakColors.TextPrimary else YakColors.TextMuted.copy(alpha = 0.4f),
                 )
             }
             Text(
@@ -275,13 +300,14 @@ private fun MonthlySummaryCard(
                 fontSize = 17.sp,
                 fontWeight = FontWeight.ExtraBold,
                 color = YakColors.TextPrimary,
+                maxLines = 1,
                 modifier = Modifier.testTag(YakTestTags.CALENDAR_MONTH_LABEL),
             )
             Box(
                 modifier = Modifier
                     .size(48.dp)
                     .clip(CircleShape)
-                    .clickable(role = Role.Button, onClick = onNextMonth)
+                    .clickable(enabled = canGoNextMonth, role = Role.Button, onClick = onNextMonth)
                     .semantics { contentDescription = "다음 달" }
                     .testTag(YakTestTags.CALENDAR_NEXT_MONTH_BTN),
                 contentAlignment = Alignment.Center,
@@ -290,7 +316,7 @@ private fun MonthlySummaryCard(
                     text = "›",
                     fontSize = 24.sp,
                     fontWeight = FontWeight.Bold,
-                    color = YakColors.TextPrimary,
+                    color = if (canGoNextMonth) YakColors.TextPrimary else YakColors.TextMuted.copy(alpha = 0.4f),
                 )
             }
         }
@@ -310,8 +336,9 @@ private fun MonthlySummaryCard(
         ) {
             SummaryMetricColumn(
                 label = "달성률",
-                value = "${completionRatePercent}%",
-                valueColor = YakColors.OnSafeGreenTint,
+                value = if (hasElapsedRecords) "${completionRatePercent}%" else "-",
+                spokenValue = if (hasElapsedRecords) "${completionRatePercent}퍼센트" else "기록 없음",
+                valueColor = if (hasElapsedRecords) YakColors.OnSafeGreenTint else YakColors.TextSecondary,
                 modifier = Modifier.weight(1f),
             )
             Box(
@@ -323,6 +350,7 @@ private fun MonthlySummaryCard(
             SummaryMetricColumn(
                 label = "모두 먹은 날",
                 value = "${perfectDaysCount}일",
+                spokenValue = "${perfectDaysCount}일",
                 valueColor = YakColors.TextPrimary,
                 modifier = Modifier.weight(1f),
             )
@@ -335,6 +363,7 @@ private fun MonthlySummaryCard(
             SummaryMetricColumn(
                 label = "연속 복약",
                 value = "${streakDays}일",
+                spokenValue = "${streakDays}일",
                 valueColor = YakColors.TextPrimary,
                 modifier = Modifier.weight(1f),
             )
@@ -346,11 +375,14 @@ private fun MonthlySummaryCard(
 private fun SummaryMetricColumn(
     label: String,
     value: String,
+    spokenValue: String,
     valueColor: Color,
     modifier: Modifier = Modifier,
 ) {
     Column(
-        modifier = modifier.semantics(mergeDescendants = true) {},
+        modifier = modifier
+            .padding(horizontal = 4.dp)
+            .clearAndSetSemantics { contentDescription = "$label $spokenValue" },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -359,25 +391,34 @@ private fun SummaryMetricColumn(
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
             color = YakColors.TextSecondary,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
         Text(
             text = value,
             fontSize = 20.sp,
             fontWeight = FontWeight.ExtraBold,
             color = valueColor,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MonthlyGridCard(
     monthDays: List<CalendarDaySummary>,
-    selectedEpochDay: Long,
-    onSelectDay: (Long) -> Unit,
+    selectedEpochDay: EpochDay?,
+    onSelectDay: (EpochDay) -> Unit,
 ) {
-    val leadingBlanks = monthDays.firstOrNull()?.weekdaySunday0 ?: 0
-    val cells: List<CalendarDaySummary?> = List(leadingBlanks) { null } + monthDays
-    val weeks = cells.chunked(7)
+    val weeks = remember(monthDays) {
+        val leadingBlanks = monthDays.firstOrNull()?.weekdaySunday0 ?: 0
+        val cells: List<CalendarDaySummary?> = List(leadingBlanks) { null } + monthDays
+        cells.chunked(7)
+    }
 
     Column(
         modifier = Modifier
@@ -394,11 +435,7 @@ private fun MonthlyGridCard(
                     text = label,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.Bold,
-                    color = when (idx) {
-                        0 -> YakColors.DangerRed
-                        6 -> YakColors.CalendarSaturdayBlue
-                        else -> YakColors.TextSecondary
-                    },
+                    color = calendarWeekdayColor(idx, defaultColor = YakColors.TextSecondary),
                     textAlign = TextAlign.Center,
                     modifier = Modifier.weight(1f),
                 )
@@ -407,11 +444,14 @@ private fun MonthlyGridCard(
 
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             weeks.forEach { week ->
-                Row(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     for (col in 0 until 7) {
                         val day = week.getOrNull(col)
                         if (day == null) {
-                            Spacer(modifier = Modifier.weight(1f).height(52.dp))
+                            Spacer(modifier = Modifier.weight(1f).height(56.dp))
                         } else {
                             MonthlyDayCell(
                                 day = day,
@@ -433,17 +473,20 @@ private fun MonthlyGridCard(
                 .background(YakColors.DividerSubtle),
         )
 
-        Row(
+        FlowRow(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.CenterVertically,
+                .padding(top = 2.dp)
+                .clearAndSetSemantics {
+                    contentDescription = "범례: 초록 모두 복용, 노랑 일부 복용, 빨강 미복용, 회색 복용 예정"
+                },
+            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             LegendItem(dotColor = YakColors.SafeGreen, label = "완료")
             LegendItem(dotColor = YakColors.WarnYellow, label = "일부")
-            LegendItem(dotColor = YakColors.DangerRed, label = "미복용")
-            LegendItem(dotColor = YakColors.TextMuted.copy(alpha = 0.45f), label = "예정")
+            LegendItem(dotColor = YakColors.CalendarSundayRed, label = "미복용")
+            LegendItem(dotColor = YakColors.TextMuted.copy(alpha = 0.65f), label = "예정")
         }
     }
 }
@@ -458,27 +501,20 @@ private fun MonthlyDayCell(
     val dotColor = when (day.status) {
         CalendarDayStatus.AllTaken -> YakColors.SafeGreen
         CalendarDayStatus.Partial -> YakColors.WarnYellow
-        CalendarDayStatus.Missed -> YakColors.DangerRed
-        CalendarDayStatus.Upcoming -> YakColors.TextMuted.copy(alpha = 0.45f)
+        CalendarDayStatus.Missed -> YakColors.CalendarSundayRed
+        CalendarDayStatus.Upcoming -> YakColors.TextMuted.copy(alpha = 0.65f)
         CalendarDayStatus.NoSchedule -> Color.Transparent
     }
-    val statusText = when (day.status) {
-        CalendarDayStatus.AllTaken -> "모두 복용"
-        CalendarDayStatus.Partial -> "일부 복용"
-        CalendarDayStatus.Missed -> "미복용"
-        CalendarDayStatus.Upcoming -> "복용 예정"
-        CalendarDayStatus.NoSchedule -> "일정 없음"
-    }
-    val numberColor = when {
-        isSelected -> YakColors.OnSafeGreenTint
-        day.weekdaySunday0 == 0 -> YakColors.DangerRed
-        day.weekdaySunday0 == 6 -> YakColors.CalendarSaturdayBlue
-        else -> YakColors.TextPrimary
+    val statusText = calendarStatusLabel(day.status)
+    val numberColor = if (isSelected) {
+        YakColors.OnSafeGreenTint
+    } else {
+        calendarWeekdayColor(day.weekdaySunday0, defaultColor = YakColors.TextPrimary)
     }
 
     Column(
         modifier = modifier
-            .heightIn(min = 52.dp)
+            .heightIn(min = 56.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(if (isSelected) YakColors.SafeGreenTint else Color.Transparent)
             .then(
@@ -490,8 +526,10 @@ private fun MonthlyDayCell(
             )
             .clickable(role = Role.Button, onClick = onClick)
             .semantics(mergeDescendants = true) {
+                selected = isSelected
                 contentDescription = buildString {
-                    append("${day.date.month}월 ${day.date.day}일")
+                    append("${day.date.month}월 ${day.date.day}일 ")
+                    append("${KOREAN_WEEKDAYS[day.weekdaySunday0]}요일")
                     if (day.isToday) append(", 오늘")
                     append(", $statusText")
                 }
@@ -499,38 +537,38 @@ private fun MonthlyDayCell(
             .testTag("${YakTestTags.CALENDAR_DAY_PREFIX}${day.epochDay}")
             .padding(vertical = 5.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
+        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
     ) {
         Text(
             text = day.date.day.toString(),
             fontSize = 14.sp,
             fontWeight = if (isSelected || day.isToday) FontWeight.ExtraBold else FontWeight.SemiBold,
             color = numberColor,
+            maxLines = 1,
+            softWrap = false,
         )
-        if (day.isToday) {
-            Text(
-                text = "오늘",
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                color = YakColors.OnSafeGreenTint,
-                maxLines = 1,
-            )
-        } else {
-            Box(
-                modifier = Modifier
-                    .size(6.dp)
-                    .clip(CircleShape)
-                    .background(dotColor),
-            )
+        // Reserve identical slot height on every cell so the row containing Today stays perfectly aligned
+        Box(
+            modifier = Modifier.height(13.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (day.isToday) {
+                Text(
+                    text = "오늘",
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = YakColors.OnSafeGreenTint,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
         }
-        if (day.isToday && day.status !is CalendarDayStatus.NoSchedule) {
-            Box(
-                modifier = Modifier
-                    .size(5.dp)
-                    .clip(CircleShape)
-                    .background(dotColor),
-            )
-        }
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(dotColor),
+        )
     }
 }
 
@@ -551,10 +589,12 @@ private fun LegendItem(dotColor: Color, label: String) {
             fontSize = 11.5.sp,
             fontWeight = FontWeight.Medium,
             color = YakColors.TextSecondary,
+            maxLines = 1,
         )
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CalendarSlotCard(
     item: CalendarDaySlotItem,
@@ -586,18 +626,23 @@ private fun CalendarSlotCard(
         }
     }
 
+    val clickModifier = if (item.bagDetailTarget != null) {
+        Modifier.clickable(
+            role = Role.Button,
+            onClickLabel = "약봉투 상세 보기",
+            onClick = onClick,
+        )
+    } else {
+        Modifier
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .background(YakColors.CardWhite)
             .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(16.dp))
-            .clickable(
-                enabled = item.bagDetailTarget != null,
-                role = Role.Button,
-                onClickLabel = "약봉투 상세 보기",
-                onClick = onClick,
-            )
+            .then(clickModifier)
             .testTag("${YakTestTags.CALENDAR_SLOT_PREFIX}${item.scheduledAt}")
             .padding(horizontal = 16.dp, vertical = 14.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -607,15 +652,17 @@ private fun CalendarSlotCard(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            Row(
+            FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     text = item.timeLabel,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = YakColors.TextPrimary,
+                    maxLines = 1,
                 )
                 Box(
                     modifier = Modifier
@@ -628,6 +675,7 @@ private fun CalendarSlotCard(
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = badgeInk,
+                        maxLines = 1,
                     )
                 }
             }

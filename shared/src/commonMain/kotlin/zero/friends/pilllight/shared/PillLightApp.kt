@@ -18,7 +18,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -42,8 +41,10 @@ import zero.friends.pilllight.core.designsystem.YakTheme
 import zero.friends.pilllight.core.model.BagDetailTarget
 import zero.friends.pilllight.core.model.CardGroupId
 import zero.friends.pilllight.core.model.DrugSummary
+import zero.friends.pilllight.core.model.EpochDay
 import zero.friends.pilllight.core.model.FolderId
 import zero.friends.pilllight.core.model.ItemSeq
+import zero.friends.pilllight.core.model.MonthlyCalendarLaunch
 import zero.friends.pilllight.core.model.PrescriptionId
 import zero.friends.pilllight.feature.camera.CameraEffect
 import zero.friends.pilllight.feature.camera.CameraIntent
@@ -168,6 +169,11 @@ private class RouteViewModelStoreHolder : ViewModel() {
         stores.remove(key)?.clear()
     }
 
+    fun clearKeysWithPrefix(prefix: String, keepKey: String? = null) {
+        val toRemove = stores.keys.filter { it.startsWith(prefix) && it != keepKey }
+        toRemove.forEach { key -> stores.remove(key)?.clear() }
+    }
+
     override fun onCleared() {
         stores.values.forEach { it.clear() }
         stores.clear()
@@ -231,7 +237,7 @@ fun PillLightApp(
     var mainSubRouteName by rememberSaveable { mutableStateOf(MainSubRoute.HOME.name) }
     var selectedBagDetailTargetKey by rememberSaveable { mutableStateOf("") }
     var bagDetailReturnRouteName by rememberSaveable { mutableStateOf(MainSubRoute.MY_BAGS.name) }
-    var calendarInitialEpochDay by rememberSaveable { mutableLongStateOf(0L) }
+    var calendarInitialEpochDay by rememberSaveable { mutableStateOf<Long?>(null) }
     var calendarSessionSeq by rememberSaveable { mutableIntStateOf(0) }
     var scanSessionId by rememberSaveable { mutableIntStateOf(0) }
     var quickSearchSessionSeq by rememberSaveable { mutableIntStateOf(0) }
@@ -349,6 +355,7 @@ fun PillLightApp(
     val latestBagTargetKey by rememberUpdatedState(selectedBagDetailTargetKey)
     val latestScanSessionId by rememberUpdatedState(scanSessionId)
     val latestCalendarSessionSeq by rememberUpdatedState(calendarSessionSeq)
+    val latestBagDetailReturnRoute by rememberUpdatedState(safeBagDetailReturnRoute)
     val latestQuickSearchSessionId by rememberUpdatedState(
         when (val m = quickSearchModal) {
             QuickSearchModalState.Hidden -> null
@@ -358,7 +365,24 @@ fun PillLightApp(
         },
     )
 
+    LaunchedEffect(currentRoute, safeBagDetailReturnRoute, calendarSessionSeq) {
+        val keepMonthlyCalendarKey = if (
+            currentRoute == AppRootRoute.MONTHLY_CALENDAR ||
+            (currentRoute == AppRootRoute.BAG_DETAIL && safeBagDetailReturnRoute == MainSubRoute.MONTHLY_CALENDAR)
+        ) {
+            "monthly_calendar:$calendarSessionSeq"
+        } else {
+            null
+        }
+        routeStores.clearKeysWithPrefix("monthly_calendar:", keepKey = keepMonthlyCalendarKey)
+    }
+
     LaunchedEffect(currentRoute, quickSearchModal) {
+        if ((currentRoute == AppRootRoute.SPLASH || currentRoute == AppRootRoute.ONBOARDING) &&
+            quickSearchModal is QuickSearchModalState.AddMedication
+        ) {
+            quickSearchModal = QuickSearchModalState.Hidden
+        }
         if (currentRoute != AppRootRoute.DUR_RESULT && quickSearchModal is QuickSearchModalState.ReplaceDurDrug) {
             quickSearchModal = QuickSearchModalState.Hidden
         }
@@ -462,7 +486,7 @@ fun PillLightApp(
 
                                 is HomeEffect.NavigateToMonthlyCalendar -> {
                                     AnalyticsRegistry.current().logEvent("home_open_monthly_calendar")
-                                    calendarInitialEpochDay = eff.initialEpochDay ?: 0L
+                                    calendarInitialEpochDay = eff.initialEpochDay?.value
                                     calendarSessionSeq += 1
                                     mainSubRouteName = MainSubRoute.MONTHLY_CALENDAR.name
                                 }
@@ -493,6 +517,7 @@ fun PillLightApp(
                     DisposableEffect(routeStores, calendarStoreKey, sessionAtEntry) {
                         onDispose {
                             val keepingForDetail = latestCurrentRoute == AppRootRoute.BAG_DETAIL &&
+                                latestBagDetailReturnRoute == MainSubRoute.MONTHLY_CALENDAR &&
                                 latestCalendarSessionSeq == sessionAtEntry
                             if (!keepingForDetail &&
                                 (latestCurrentRoute != AppRootRoute.MONTHLY_CALENDAR ||
@@ -505,7 +530,9 @@ fun PillLightApp(
                     CompositionLocalProvider(LocalViewModelStoreOwner provides calendarScopedOwner) {
                         val calendarVm: MonthlyCalendarViewModel = viewModel(key = calendarStoreKey) {
                             appComponent.monthlyCalendarViewModelFactory(
-                                calendarInitialEpochDay.takeIf { it > 0L },
+                                MonthlyCalendarLaunch(
+                                    initialEpochDay = calendarInitialEpochDay?.let(::EpochDay),
+                                ),
                             )
                         }
                         val calendarState by calendarVm.state.collectAsState()

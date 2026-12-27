@@ -18,21 +18,28 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -44,7 +51,9 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -57,8 +66,9 @@ private val BottomSheetTopShape = RoundedCornerShape(topStart = 24.dp, topEnd = 
  *
  * Layout properties ([sheetModifierFor], [scrollableFor], [contentSpacingFor], [verticalPaddingFor])
  * are derived from the retained sheet payload so exit animations never switch scroll containers
- * or jump heights. While exiting, pointer events are consumed at the Initial pass to prevent
- * ghost clicks, and retained references are cleared once the exit transition finishes.
+ * or jump heights. While exiting, pointer events are consumed at the Initial pass and semantics
+ * are hidden from accessibility to prevent ghost clicks, and retained references are cleared once
+ * the exit transition finishes.
  */
 @Composable
 fun <T : Any> YakAnimatedBottomSheet(
@@ -82,7 +92,7 @@ fun <T : Any> YakAnimatedBottomSheet(
     val transitionState = remember { MutableTransitionState(false) }
     transitionState.targetState = visible
 
-    LaunchedEffect(sheetData) {
+    SideEffect {
         if (sheetData != null) {
             retainedData = sheetData
         }
@@ -150,42 +160,48 @@ fun <T : Any> YakAnimatedBottomSheet(
                     .fillMaxWidth()
                     .then(
                         if (!visible) {
-                            Modifier.pointerInput(Unit) {
-                                awaitPointerEventScope {
-                                    while (true) {
-                                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                                        event.changes.forEach { it.consume() }
+                            Modifier
+                                .clearAndSetSemantics { hideFromAccessibility() }
+                                .pointerInput(Unit) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                                            event.changes.forEach { it.consume() }
+                                        }
                                     }
                                 }
-                            }
                         } else {
                             Modifier
                         },
                     ),
             ) {
-                Column(
-                    modifier = resolvedSheetModifier
-                        .fillMaxWidth()
-                        .clip(BottomSheetTopShape)
-                        .background(YakColors.CardWhite)
-                        .border(1.dp, YakColors.BorderSubtle, BottomSheetTopShape)
-                        .pointerInput(Unit) { detectTapGestures {} }
-                        .then(if (isScrollable) Modifier.verticalScroll(rememberScrollState()) else Modifier)
-                        .navigationBarsPadding()
-                        .padding(horizontal = 20.dp, vertical = verticalPadding),
-                    verticalArrangement = Arrangement.spacedBy(contentSpacing),
-                ) {
-                    if (showDragHandle) {
-                        Box(
-                            modifier = Modifier
-                                .width(36.dp)
-                                .height(4.dp)
-                                .clip(CircleShape)
-                                .background(YakColors.BorderSubtle)
-                                .align(Alignment.CenterHorizontally),
-                        )
+                key(activeData::class) {
+                    val sheetScrollState = rememberScrollState()
+                    Column(
+                        modifier = resolvedSheetModifier
+                            .fillMaxWidth()
+                            .clip(BottomSheetTopShape)
+                            .background(YakColors.CardWhite)
+                            .border(1.dp, YakColors.BorderSubtle, BottomSheetTopShape)
+                            .pointerInput(Unit) { detectTapGestures {} }
+                            .then(if (isScrollable) Modifier.verticalScroll(sheetScrollState) else Modifier)
+                            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                            .navigationBarsPadding()
+                            .padding(horizontal = 20.dp, vertical = verticalPadding),
+                        verticalArrangement = Arrangement.spacedBy(contentSpacing),
+                    ) {
+                        if (showDragHandle) {
+                            Box(
+                                modifier = Modifier
+                                    .width(36.dp)
+                                    .height(4.dp)
+                                    .clip(CircleShape)
+                                    .background(YakColors.BorderSubtle)
+                                    .align(Alignment.CenterHorizontally),
+                            )
+                        }
+                        content(activeData)
                     }
-                    content(activeData)
                 }
             }
         }

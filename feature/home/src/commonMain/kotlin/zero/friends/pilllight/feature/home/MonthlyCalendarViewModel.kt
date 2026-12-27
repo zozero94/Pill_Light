@@ -1,64 +1,87 @@
 package zero.friends.pilllight.feature.home
 
 import androidx.lifecycle.viewModelScope
-import kotlin.math.floor
-import kotlin.time.Duration.Companion.days
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import zero.friends.pilllight.core.model.ActiveMedication
+import zero.friends.pilllight.core.model.CalendarDaySummary
+import zero.friends.pilllight.core.model.DoseScheduleRecord
 import zero.friends.pilllight.core.model.DoseScheduleStatus
-import zero.friends.pilllight.core.model.DoseTimelineSlot
+import zero.friends.pilllight.core.model.EpochDay
 import zero.friends.pilllight.core.model.EpochMinute
+import zero.friends.pilllight.core.model.MonthlyCalendarLaunch
+import zero.friends.pilllight.core.model.MonthlyCalendarStats
 import zero.friends.pilllight.core.model.civilDateToEpochDay
-import zero.friends.pilllight.core.model.clockTime
 import zero.friends.pilllight.core.model.epochDayToCivilDate
 import zero.friends.pilllight.core.model.formatKoreanClockMinute
 import zero.friends.pilllight.core.mvi.ClockProvider
 import zero.friends.pilllight.core.mvi.MviViewModel
 import zero.friends.pilllight.domain.repository.MedicationRepository
 import zero.friends.pilllight.domain.usecase.CalendarStatsCalculator
-import zero.friends.pilllight.domain.usecase.DoseScheduleCalculator
-import zero.friends.pilllight.domain.usecase.resolveDefaultBagTitle
+import zero.friends.pilllight.domain.usecase.formatCombinedBagTitle
 
 private data class YearMonth(val year: Int, val month: Int)
+private data class CalendarSelection(val yearMonth: YearMonth, val selectedDay: EpochDay)
 
 class MonthlyCalendarViewModel(
-    initialEpochDay: Long? = null,
+    launch: MonthlyCalendarLaunch = MonthlyCalendarLaunch(),
     private val medicationRepository: MedicationRepository,
     private val clockProvider: ClockProvider,
+    private val calendarDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : MviViewModel<MonthlyCalendarUiState, MonthlyCalendarIntent, MonthlyCalendarEffect>(
     initialState = run {
-        val nowMin = clockProvider.nowEpochMinutes()
-        val localHm = clockProvider.currentHourMinute()
-        val todayDay = DoseScheduleCalculator.todayLocalEpochDay(nowMin, localHm)
-        val anchorDay = initialEpochDay?.takeIf { it > 0L } ?: todayDay
-        val anchorDate = epochDayToCivilDate(anchorDay)
+        val (todayDay, _) = CalendarStatsCalculator.computeDayAnchor(
+            now = clockProvider.nowEpochMinutes(),
+            localHourMinute = clockProvider.currentHourMinute(),
+        )
+        val anchorDay = launch.initialEpochDay ?: todayDay
+        val rawDate = epochDayToCivilDate(anchorDay.value)
+        val clampedYear = rawDate.year.coerceIn(CALENDAR_MIN_YEAR, CALENDAR_MAX_YEAR)
+        val clampedDay = if (clampedYear == rawDate.year) {
+            anchorDay
+        } else {
+            EpochDay(civilDateToEpochDay(clampedYear, rawDate.month, 1))
+        }
+        val clampedDate = epochDayToCivilDate(clampedDay.value)
         MonthlyCalendarUiState(
-            displayedYear = anchorDate.year,
-            displayedMonth = anchorDate.month,
+            displayedYear = clampedDate.year,
+            displayedMonth = clampedDate.month,
             todayEpochDay = todayDay,
-            selectedEpochDay = anchorDay,
+            selectedEpochDay = clampedDay,
         )
     },
 ) {
-    private val displayedYearMonth = MutableStateFlow(
-        YearMonth(currentState.displayedYear, currentState.displayedMonth),
+    private val selectionFlow = MutableStateFlow(
+        CalendarSelection(
+            yearMonth = YearMonth(currentState.displayedYear, currentState.displayedMonth),
+            selectedDay = currentState.selectedEpochDay ?: EpochDay(civilDateToEpochDay(2026, 1, 1)),
+        ),
     )
-    private val selectedEpochDay = MutableStateFlow(currentState.selectedEpochDay)
+
+    private var cachedMonthKey: Triple<Long, EpochDay, YearMonth>? = null
+    private var cachedMonthRecords: List<DoseScheduleRecord> = emptyList()
+    private var cachedMonthDays: List<CalendarDaySummary> = emptyList()
+
+    private var cachedStreakKey: Pair<Long, EpochDay>? = null
+    private var cachedStreakRecords: List<DoseScheduleRecord> = emptyList()
+    private var cachedStatsKey: Triple<Long, EpochDay, YearMonth>? = null
+    private var cachedStats: MonthlyCalendarStats? = null
 
     init {
         viewModelScope.launch {
             combine(
                 medicationRepository.observeActiveMedications(),
                 medicationRepository.observeTimelineChanges(),
-                displayedYearMonth,
-                selectedEpochDay,
-            ) { medications, _, yearMonth, selectedDay ->
-                Triple(medications, yearMonth, selectedDay)
-            }.collectLatest { (medications, yearMonth, selectedDay) ->
-                rebuildCalendar(medications, yearMonth, selectedDay)
+                selectionFlow,
+            ) { medications, timelineVersion, selection ->
+                Triple(medications, timelineVersion, selection)
+            }.collectLatest { (medications, timelineVersion, selection) ->
+                rebuildCalendar(medications, timelineVersion, selection)
             }
         }
     }
@@ -68,39 +91,43 @@ class MonthlyCalendarViewModel(
             MonthlyCalendarIntent.NavigateBack -> sendEffect(MonthlyCalendarEffect.NavigateBack)
 
             MonthlyCalendarIntent.PreviousMonth -> {
-                val current = displayedYearMonth.value
+                val current = selectionFlow.value.yearMonth
                 val nextYm = if (current.month == 1) {
                     YearMonth(current.year - 1, 12)
                 } else {
                     YearMonth(current.year, current.month - 1)
                 }
+                if (nextYm.year < CALENDAR_MIN_YEAR) return
                 moveToMonth(nextYm)
             }
 
             MonthlyCalendarIntent.NextMonth -> {
-                val current = displayedYearMonth.value
+                val current = selectionFlow.value.yearMonth
                 val nextYm = if (current.month == 12) {
                     YearMonth(current.year + 1, 1)
                 } else {
                     YearMonth(current.year, current.month + 1)
                 }
+                if (nextYm.year > CALENDAR_MAX_YEAR) return
                 moveToMonth(nextYm)
             }
 
             MonthlyCalendarIntent.JumpToToday -> {
                 val (todayDay, _) = currentAnchor()
-                val todayDate = epochDayToCivilDate(todayDay)
-                displayedYearMonth.value = YearMonth(todayDate.year, todayDate.month)
-                selectedEpochDay.value = todayDay
+                val todayDate = epochDayToCivilDate(todayDay.value)
+                selectionFlow.value = CalendarSelection(
+                    yearMonth = YearMonth(todayDate.year, todayDate.month),
+                    selectedDay = todayDay,
+                )
             }
 
             is MonthlyCalendarIntent.SelectDay -> {
-                val targetDate = epochDayToCivilDate(intent.epochDay)
-                val targetYm = YearMonth(targetDate.year, targetDate.month)
-                if (displayedYearMonth.value != targetYm) {
-                    displayedYearMonth.value = targetYm
-                }
-                selectedEpochDay.value = intent.epochDay
+                val targetDate = epochDayToCivilDate(intent.epochDay.value)
+                if (targetDate.year !in CALENDAR_MIN_YEAR..CALENDAR_MAX_YEAR) return
+                selectionFlow.value = CalendarSelection(
+                    yearMonth = YearMonth(targetDate.year, targetDate.month),
+                    selectedDay = intent.epochDay,
+                )
             }
 
             is MonthlyCalendarIntent.OpenSlotDetail -> {
@@ -111,72 +138,98 @@ class MonthlyCalendarViewModel(
 
     private fun moveToMonth(targetYm: YearMonth) {
         val (todayDay, _) = currentAnchor()
-        val todayDate = epochDayToCivilDate(todayDay)
+        val todayDate = epochDayToCivilDate(todayDay.value)
         val nextSelected = if (todayDate.year == targetYm.year && todayDate.month == targetYm.month) {
             todayDay
         } else {
-            civilDateToEpochDay(targetYm.year, targetYm.month, 1)
+            EpochDay(civilDateToEpochDay(targetYm.year, targetYm.month, 1))
         }
-        displayedYearMonth.value = targetYm
-        selectedEpochDay.value = nextSelected
+        selectionFlow.value = CalendarSelection(
+            yearMonth = targetYm,
+            selectedDay = nextSelected,
+        )
     }
 
-    private fun currentAnchor(): Pair<Long, EpochMinute> {
-        val nowMin = clockProvider.nowEpochMinutes()
-        val localHm = clockProvider.currentHourMinute()
-        val todayEpochDay = DoseScheduleCalculator.todayLocalEpochDay(nowMin, localHm)
-        val todayStart = nowMin - clockTime(localHm.first, localHm.second)
-        return todayEpochDay to todayStart
-    }
+    private fun currentAnchor(): Pair<EpochDay, EpochMinute> = CalendarStatsCalculator.computeDayAnchor(
+        now = clockProvider.nowEpochMinutes(),
+        localHourMinute = clockProvider.currentHourMinute(),
+    )
 
     private suspend fun rebuildCalendar(
         activeMedications: List<ActiveMedication>,
-        yearMonth: YearMonth,
-        selectedDay: Long,
+        timelineVersion: Long,
+        selection: CalendarSelection,
     ) {
         val nowMin = clockProvider.nowEpochMinutes()
         val (todayEpochDay, todayStart) = currentAnchor()
-        val monthRange = CalendarStatsCalculator.monthDayRange(yearMonth.year, yearMonth.month)
-        val monthStart = CalendarStatsCalculator.localDayStart(monthRange.first, todayEpochDay, todayStart)
-        val monthEndExclusive = CalendarStatsCalculator.localDayStart(monthRange.last + 1L, todayEpochDay, todayStart)
-        val monthRecords = medicationRepository.getSchedulesInRange(monthStart, monthEndExclusive)
-        val monthDays = CalendarStatsCalculator.buildDaySummaries(
-            dayRange = monthRange,
-            records = monthRecords,
-            todayEpochDay = todayEpochDay,
-            todayStart = todayStart,
-        )
+        val yearMonth = selection.yearMonth
+        val selectedDay = selection.selectedDay
 
-        val streakStart = CalendarStatsCalculator.localDayStart(
-            epochDay = todayEpochDay - CalendarStatsCalculator.STREAK_LOOKBACK_DAYS,
-            todayEpochDay = todayEpochDay,
-            todayStart = todayStart,
-        )
-        val streakEndExclusive = CalendarStatsCalculator.localDayStart(
-            epochDay = todayEpochDay + 1L,
-            todayEpochDay = todayEpochDay,
-            todayStart = todayStart,
-        )
-        val streakRecords = medicationRepository.getSchedulesInRange(streakStart, streakEndExclusive)
-        val stats = CalendarStatsCalculator.computeMonthlyStats(
-            monthDays = monthDays,
-            monthRecords = monthRecords,
-            streakRecords = streakRecords,
-            now = nowMin,
-            todayEpochDay = todayEpochDay,
-            todayStart = todayStart,
-        )
+        val monthKey = Triple(timelineVersion, todayEpochDay, yearMonth)
+        if (cachedMonthKey != monthKey) {
+            val monthRange = CalendarStatsCalculator.monthDayRange(yearMonth.year, yearMonth.month)
+            val monthStart = CalendarStatsCalculator.localDayStart(monthRange.first(), todayEpochDay, todayStart)
+            val monthEndExclusive = CalendarStatsCalculator.localDayStart(monthRange.last() + 1L, todayEpochDay, todayStart)
+            val fetchedMonthRecords = medicationRepository.getSchedulesInRange(monthStart, monthEndExclusive)
+            val computedMonthDays = withContext(calendarDispatcher) {
+                CalendarStatsCalculator.buildDaySummaries(
+                    dayRange = monthRange,
+                    records = fetchedMonthRecords,
+                    todayEpochDay = todayEpochDay,
+                    todayStart = todayStart,
+                )
+            }
+            cachedMonthRecords = fetchedMonthRecords
+            cachedMonthDays = computedMonthDays
+            cachedMonthKey = monthKey
+            cachedStatsKey = null
+        }
 
-        val selectedStart = CalendarStatsCalculator.localDayStart(selectedDay, todayEpochDay, todayStart)
-        val selectedEndExclusive = CalendarStatsCalculator.localDayStart(selectedDay + 1L, todayEpochDay, todayStart)
-        val daySlots = medicationRepository.loadTimelineSlotsInRange(selectedStart, selectedEndExclusive)
-        val slotItems = buildSlotItems(
-            slots = daySlots,
-            activeMedications = activeMedications,
-            selectedDay = selectedDay,
-            todayEpochDay = todayEpochDay,
-            todayStart = todayStart,
-        )
+        val streakKey = timelineVersion to todayEpochDay
+        if (cachedStreakKey != streakKey) {
+            val streakStart = CalendarStatsCalculator.localDayStart(
+                epochDay = todayEpochDay - CalendarStatsCalculator.STREAK_LOOKBACK_DAYS,
+                todayEpochDay = todayEpochDay,
+                todayStart = todayStart,
+            )
+            val streakEndExclusive = CalendarStatsCalculator.localDayStart(
+                epochDay = todayEpochDay + 1L,
+                todayEpochDay = todayEpochDay,
+                todayStart = todayStart,
+            )
+            cachedStreakRecords = medicationRepository.getSchedulesInRange(streakStart, streakEndExclusive)
+            cachedStreakKey = streakKey
+            cachedStatsKey = null
+        }
+
+        val stats = if (cachedStatsKey == monthKey && cachedStats != null) {
+            cachedStats!!
+        } else {
+            val computedStats = withContext(calendarDispatcher) {
+                CalendarStatsCalculator.computeMonthlyStats(
+                    monthDays = cachedMonthDays,
+                    monthRecords = cachedMonthRecords,
+                    streakRecords = cachedStreakRecords,
+                    now = nowMin,
+                    todayEpochDay = todayEpochDay,
+                    todayStart = todayStart,
+                )
+            }
+            cachedStats = computedStats
+            cachedStatsKey = monthKey
+            computedStats
+        }
+
+        val slotItems = withContext(calendarDispatcher) {
+            buildSlotItemsFromMonthRecords(
+                monthRecords = cachedMonthRecords,
+                activeMedications = activeMedications,
+                selectedDay = selectedDay,
+                todayEpochDay = todayEpochDay,
+                todayStart = todayStart,
+                now = nowMin,
+            )
+        }
 
         updateState {
             copy(
@@ -184,7 +237,7 @@ class MonthlyCalendarViewModel(
                 displayedMonth = yearMonth.month,
                 todayEpochDay = todayEpochDay,
                 selectedEpochDay = selectedDay,
-                monthDays = monthDays,
+                monthDays = cachedMonthDays,
                 stats = stats,
                 selectedDaySlots = slotItems,
                 isLoaded = true,
@@ -192,59 +245,72 @@ class MonthlyCalendarViewModel(
         }
     }
 
-    private fun buildSlotItems(
-        slots: List<DoseTimelineSlot>,
+    private fun buildSlotItemsFromMonthRecords(
+        monthRecords: List<DoseScheduleRecord>,
         activeMedications: List<ActiveMedication>,
-        selectedDay: Long,
-        todayEpochDay: Long,
+        selectedDay: EpochDay,
+        todayEpochDay: EpochDay,
         todayStart: EpochMinute,
+        now: EpochMinute,
     ): List<CalendarDaySlotItem> {
-        if (slots.isEmpty()) return emptyList()
+        val dayRecords = monthRecords.filter {
+            CalendarStatsCalculator.epochDayForSlot(it.scheduledAt, todayEpochDay, todayStart) == selectedDay
+        }
+        if (dayRecords.isEmpty()) return emptyList()
+
         val medsByRx = activeMedications.groupBy { it.effectivePrescriptionId }
-        val minutesPerDay = 1.days.inWholeMinutes
-        val firstPendingIdx = slots.indexOfFirst { !it.isAllTaken }
+        val groupedByMinute = dayRecords
+            .groupBy { it.scheduledAt }
+            .entries
+            .sortedBy { it.key }
 
-        return slots.mapIndexed { idx, slot ->
-            val pendingSchedules = slot.schedules.filter { it.status == DoseScheduleStatus.PENDING }
-            val visibleSchedules = if (pendingSchedules.isNotEmpty()) pendingSchedules else slot.schedules
-            val rxIds = visibleSchedules.map { it.prescriptionId }.distinct()
-            val bagTitles = rxIds
-                .mapNotNull { rxId ->
-                    medsByRx[rxId]?.takeIf { it.isNotEmpty() }?.let(::resolveDefaultBagTitle)
+        val dueNowMinute: EpochMinute? = if (selectedDay == todayEpochDay) {
+            groupedByMinute
+                .filter { (scheduledAt, schedules) ->
+                    schedules.any { it.status == DoseScheduleStatus.PENDING } && scheduledAt <= now
                 }
-                .filter { it.isNotBlank() }
-                .distinct()
-            val formattedBagTitle = when {
-                bagTitles.isEmpty() -> "처방 약봉투"
-                bagTitles.size <= 2 -> bagTitles.joinToString(" + ")
-                else -> "${bagTitles[0]} 외 ${bagTitles.size - 1}개 약봉투"
-            }
+                .maxByOrNull { it.key }
+                ?.key
+        } else {
+            null
+        }
 
-            val drugNames = slot.drugs.map { it.name.trim() }.filter { it.isNotBlank() }
+        return groupedByMinute.map { (scheduledAt, schedules) ->
+            val isAllTaken = schedules.all { it.status == DoseScheduleStatus.TAKEN }
+            val pendingSchedules = schedules.filter { it.status == DoseScheduleStatus.PENDING }
+            val visibleSchedules = if (pendingSchedules.isNotEmpty()) pendingSchedules else schedules
+            val rxIds = visibleSchedules.map { it.prescriptionId }.distinct()
+            val formattedBagTitle = formatCombinedBagTitle(
+                prescriptionIds = rxIds,
+                medsByPrescription = medsByRx,
+                fallbackTitle = "처방 약봉투",
+            )
+
+            val drugs = rxIds.flatMap { rxId -> medsByRx[rxId].orEmpty().map { it.drug } }
+            val drugNames = drugs.map { it.name.trim() }.filter { it.isNotBlank() }.distinct()
             val drugSummary = when {
                 drugNames.isEmpty() -> ""
                 drugNames.size <= 3 -> drugNames.joinToString(" · ")
                 else -> "${drugNames[0]} 외 ${drugNames.size - 1}종"
             }
 
-            val offsetMinutes = slot.scheduledAt - todayStart
-            val dayDelta = floor(offsetMinutes.toDouble() / minutesPerDay.toDouble()).toLong()
-            val minuteOfDay = (offsetMinutes - dayDelta * minutesPerDay).toInt()
+            val minuteOfDay = CalendarStatsCalculator.minuteOfDayForSlot(scheduledAt, todayStart)
             val timeLabel = formatKoreanClockMinute(minuteOfDay, padHour = true)
-
             val detailTarget = rxIds.firstNotNullOfOrNull { rxId ->
                 medsByRx[rxId]?.firstOrNull()?.let(::resolveMedicationDetailTarget)
             }
 
             val displayStatus = when {
-                slot.isAllTaken -> CalendarSlotDisplayStatus.Taken
+                isAllTaken -> CalendarSlotDisplayStatus.Taken
                 selectedDay < todayEpochDay -> CalendarSlotDisplayStatus.Missed
-                selectedDay == todayEpochDay && idx == firstPendingIdx -> CalendarSlotDisplayStatus.DueNow
-                else -> CalendarSlotDisplayStatus.Upcoming
+                selectedDay > todayEpochDay -> CalendarSlotDisplayStatus.Upcoming
+                scheduledAt > now -> CalendarSlotDisplayStatus.Upcoming
+                scheduledAt == dueNowMinute -> CalendarSlotDisplayStatus.DueNow
+                else -> CalendarSlotDisplayStatus.Missed
             }
 
             CalendarDaySlotItem(
-                scheduledAt = slot.scheduledAt,
+                scheduledAt = scheduledAt,
                 timeLabel = timeLabel,
                 bagTitle = formattedBagTitle,
                 drugSummary = drugSummary,

@@ -135,7 +135,7 @@ fun MyBagsScreen(
     val cardBoundsMap = remember { mutableMapOf<String, CardVerticalBounds>() }
     val activeDragOffsetYState = remember { mutableFloatStateOf(0f) }
     var activeDragStartBounds by remember { mutableStateOf<CardVerticalBounds?>(null) }
-    var activeDragStartScrollValue by remember { mutableIntStateOf(0) }
+    var dragAutoScrollAccumulatedPx by remember { mutableFloatStateOf(0f) }
     var scrollViewportHeightPx by remember { mutableFloatStateOf(0f) }
     var cardsColumnTopInScrollPx by remember { mutableFloatStateOf(0f) }
 
@@ -146,7 +146,6 @@ fun MyBagsScreen(
     val showDragHint = !state.isCompletedTab && visibleCards.size >= 2 && !state.dragHintDismissed
 
     val currentStartBounds by rememberUpdatedState(activeDragStartBounds)
-    val currentStartScrollValue by rememberUpdatedState(activeDragStartScrollValue)
     val currentVisibleCardsForScroll by rememberUpdatedState(visibleCards)
     val isAnySheetOpen = state.isAnySheetOpen
     val draggingState = state.dragState as? CardDragState.Dragging
@@ -169,8 +168,8 @@ fun MyBagsScreen(
             }
             lastFrameNanos = frameNanos
             val liveBounds = cardBoundsMap[draggedId.value] ?: currentStartBounds ?: continue
-            val effectiveDelta = activeDragOffsetYState.floatValue + (scrollState.value - currentStartScrollValue)
-            val cardTopInViewport = cardsColumnTopInScrollPx + (currentStartBounds?.topPx ?: liveBounds.topPx) + effectiveDelta - scrollState.value
+            val effectiveDelta = activeDragOffsetYState.floatValue + dragAutoScrollAccumulatedPx
+            val cardTopInViewport = cardsColumnTopInScrollPx + liveBounds.topPx + effectiveDelta - scrollState.value
             val cardBottomInViewport = cardTopInViewport + liveBounds.heightPx
             val scrollDelta = computeDragAutoScrollDeltaPx(
                 cardTopInViewportPx = cardTopInViewport,
@@ -184,11 +183,12 @@ fun MyBagsScreen(
             if (scrollDelta != 0f) {
                 val consumed = scrollState.scrollBy(scrollDelta)
                 if (consumed != 0f) {
-                    val updatedDelta = activeDragOffsetYState.floatValue + (scrollState.value - currentStartScrollValue)
+                    dragAutoScrollAccumulatedPx += consumed
+                    val updatedDelta = activeDragOffsetYState.floatValue + dragAutoScrollAccumulatedPx
                     val orderedBounds = currentVisibleCardsForScroll.mapNotNull {
                         cardBoundsMap[it.cardGroupId.value]
                     }
-                    val dragTop = (currentStartBounds?.topPx ?: liveBounds.topPx) + updatedDelta
+                    val dragTop = liveBounds.topPx + updatedDelta
                     val target = resolveMyBagDragTarget(
                         draggedCardGroupId = draggedId,
                         dragTopPx = dragTop,
@@ -468,7 +468,7 @@ fun MyBagsScreen(
                                     }
                                     .graphicsLayer {
                                         translationY = if (isDragged) {
-                                            activeDragOffsetYState.floatValue + (scrollState.value - activeDragStartScrollValue)
+                                            activeDragOffsetYState.floatValue + dragAutoScrollAccumulatedPx
                                         } else {
                                             0f
                                         }
@@ -488,40 +488,38 @@ fun MyBagsScreen(
                                         detectDragGesturesAfterLongPress(
                                             onDragStart = {
                                                 activeDragOffsetYState.floatValue = 0f
+                                                dragAutoScrollAccumulatedPx = 0f
                                                 activeDragStartBounds = cardBoundsMap[card.cardGroupId.value]
-                                                activeDragStartScrollValue = scrollState.value
                                                 onIntent(MyBagsIntent.StartDrag(card.cardGroupId))
                                             },
                                             onDragEnd = {
                                                 activeDragOffsetYState.floatValue = 0f
+                                                dragAutoScrollAccumulatedPx = 0f
                                                 activeDragStartBounds = null
-                                                activeDragStartScrollValue = 0
                                                 onIntent(MyBagsIntent.EndDragAndCommit)
                                             },
                                             onDragCancel = {
                                                 activeDragOffsetYState.floatValue = 0f
+                                                dragAutoScrollAccumulatedPx = 0f
                                                 activeDragStartBounds = null
-                                                activeDragStartScrollValue = 0
                                                 onIntent(MyBagsIntent.CancelDrag)
                                             },
                                             onDrag = { change, dragAmount ->
                                                 change.consume()
                                                 activeDragOffsetYState.floatValue += dragAmount.y
                                                 val effectiveDelta = activeDragOffsetYState.floatValue +
-                                                    (scrollState.value - activeDragStartScrollValue)
+                                                    dragAutoScrollAccumulatedPx
                                                 val orderedBounds = currentVisibleCards.mapNotNull {
                                                     cardBoundsMap[it.cardGroupId.value]
                                                 }
-                                                val selfBounds = activeDragStartBounds
-                                                    ?: cardBoundsMap[card.cardGroupId.value]
+                                                val liveBounds = cardBoundsMap[card.cardGroupId.value]
+                                                    ?: activeDragStartBounds
                                                     ?: return@detectDragGesturesAfterLongPress
-                                                val liveHeightPx = cardBoundsMap[card.cardGroupId.value]?.heightPx
-                                                    ?: selfBounds.heightPx
-                                                val dragTopPx = selfBounds.topPx + effectiveDelta
+                                                val dragTopPx = liveBounds.topPx + effectiveDelta
                                                 val target = resolveMyBagDragTarget(
                                                     draggedCardGroupId = card.cardGroupId,
                                                     dragTopPx = dragTopPx,
-                                                    dragBottomPx = dragTopPx + liveHeightPx,
+                                                    dragBottomPx = dragTopPx + liveBounds.heightPx,
                                                     orderedBounds = orderedBounds,
                                                 )
                                                 onIntent(MyBagsIntent.UpdateDragTarget(target))
@@ -1766,6 +1764,9 @@ private fun FolderManageBottomSheetContent(
             fontSize = 18.sp,
             fontWeight = FontWeight.ExtraBold,
             color = YakColors.TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
         )
         YakCloseIconButton(
             onClick = onDismiss,

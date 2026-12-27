@@ -3,6 +3,7 @@ package zero.friends.pilllight.shared.di
 import me.tatarka.inject.annotations.Component
 import me.tatarka.inject.annotations.Provides
 import zero.friends.pilllight.core.model.BagDetailTarget
+import zero.friends.pilllight.core.model.MonthlyCalendarLaunch
 import zero.friends.pilllight.core.mvi.ClockProvider
 import zero.friends.pilllight.data.di.DataComponent
 import zero.friends.pilllight.data.di.createDataComponent
@@ -76,9 +77,9 @@ abstract class AppComponent(
     fun provideMonthlyCalendarViewModelFactory(
         medicationRepository: MedicationRepository,
         clockProvider: ClockProvider,
-    ): (Long?) -> MonthlyCalendarViewModel = { initialEpochDay ->
+    ): (MonthlyCalendarLaunch) -> MonthlyCalendarViewModel = { launch ->
         MonthlyCalendarViewModel(
-            initialEpochDay = initialEpochDay,
+            launch = launch,
             medicationRepository = medicationRepository,
             clockProvider = clockProvider,
         )
@@ -149,7 +150,7 @@ abstract class AppComponent(
 
     abstract val onboardingViewModelFactory: () -> OnboardingViewModel
     abstract val homeViewModelFactory: () -> HomeViewModel
-    abstract val monthlyCalendarViewModelFactory: (Long?) -> MonthlyCalendarViewModel
+    abstract val monthlyCalendarViewModelFactory: (MonthlyCalendarLaunch) -> MonthlyCalendarViewModel
     abstract val myBagsViewModelFactory: () -> MyBagsViewModel
     abstract val bagDetailViewModelFactory: (BagDetailTarget) -> BagDetailViewModel
     abstract val cameraViewModelFactory: () -> CameraViewModel

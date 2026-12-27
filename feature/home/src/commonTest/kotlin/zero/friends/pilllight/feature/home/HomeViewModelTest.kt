@@ -82,7 +82,7 @@ class HomeViewModelTest {
         // User takes dose late at 15:00 (< 5h before 18:30)
         val clock = FakeClockProvider(epochMinutes = EpochMinute(15 * 60L), hour = 15, minute = 0)
 
-        val vm = HomeViewModel(medRepo, alarmScheduler, clock)
+        val vm = HomeViewModel(medRepo, alarmScheduler, clock, calendarDispatcher = dispatcher)
         advanceUntilIdle()
 
         assertEquals(9, vm.state.value.doseCards.size)
@@ -125,6 +125,7 @@ class HomeViewModelTest {
             medicationRepository = FakeMedicationRepository(initial = listOf(med), streak = 7),
             alarmScheduler = FakeAlarmScheduler(),
             clockProvider = FakeClockProvider(),
+            calendarDispatcher = dispatcher,
         )
         advanceUntilIdle()
 
@@ -151,6 +152,7 @@ class HomeViewModelTest {
             medicationRepository = medRepo,
             alarmScheduler = FakeAlarmScheduler(),
             clockProvider = FakeClockProvider(epochMinutes = alarms55[25], hour = 12, minute = 0),
+            calendarDispatcher = dispatcher,
         )
         advanceUntilIdle()
 
@@ -209,6 +211,7 @@ class HomeViewModelTest {
             medicationRepository = medRepo,
             alarmScheduler = FakeAlarmScheduler(),
             clockProvider = FakeClockProvider(epochMinutes = slot1, hour = 12, minute = 30),
+            calendarDispatcher = dispatcher,
         )
         advanceUntilIdle()
 
@@ -230,12 +233,16 @@ class HomeViewModelTest {
             medicationRepository = FakeMedicationRepository(initial = emptyList(), streak = 0),
             alarmScheduler = FakeAlarmScheduler(),
             clockProvider = FakeClockProvider(),
+            calendarDispatcher = dispatcher,
         )
         advanceUntilIdle()
 
         assertTrue(vm.state.value.isEmpty)
         assertEquals(0, vm.state.value.doseCards.size)
         assertEquals(0, vm.state.value.defaultCardIndex)
+        assertEquals(7, vm.state.value.weeklyDays.size)
+        assertTrue(vm.state.value.calendarMonthLabel.isNotBlank())
+        assertEquals(vm.state.value.todayEpochDay, vm.state.value.selectedEpochDay)
     }
 
     @Test
@@ -258,6 +265,7 @@ class HomeViewModelTest {
             medicationRepository = medRepo,
             alarmScheduler = FakeAlarmScheduler(),
             clockProvider = FakeClockProvider(epochMinutes = alarms25.last() + 60L, hour = 19, minute = 30),
+            calendarDispatcher = dispatcher,
         )
         advanceUntilIdle()
 
@@ -311,6 +319,7 @@ class HomeViewModelTest {
             medicationRepository = medRepo,
             alarmScheduler = alarmScheduler,
             clockProvider = FakeClockProvider(epochMinutes = EpochMinute(15 * 60L), hour = 15, minute = 0),
+            calendarDispatcher = dispatcher,
         )
         advanceUntilIdle()
 
@@ -329,6 +338,7 @@ class HomeViewModelTest {
             medicationRepository = FakeMedicationRepository(),
             alarmScheduler = FakeAlarmScheduler(),
             clockProvider = FakeClockProvider(),
+            calendarDispatcher = dispatcher,
         )
         advanceUntilIdle()
 
@@ -376,6 +386,7 @@ class HomeViewModelTest {
             alarmScheduler = FakeAlarmScheduler(),
             clockProvider = FakeClockProvider(epochMinutes = slot, hour = 18, minute = 0),
             drugCatalogRepository = catalog,
+            calendarDispatcher = dispatcher,
         )
         advanceUntilIdle()
 
@@ -444,6 +455,7 @@ class HomeViewModelTest {
             medicationRepository = medRepo,
             alarmScheduler = FakeAlarmScheduler(),
             clockProvider = FakeClockProvider(epochMinutes = slot - 10, hour = 12, minute = 20),
+            calendarDispatcher = dispatcher,
         )
         advanceUntilIdle()
 
@@ -486,6 +498,7 @@ class HomeViewModelTest {
             medicationRepository = flakyRepo,
             alarmScheduler = FakeAlarmScheduler(),
             clockProvider = FakeClockProvider(),
+            calendarDispatcher = dispatcher,
         )
         advanceUntilIdle()
 
@@ -535,7 +548,7 @@ class HomeViewModelTest {
                 throw kotlinx.coroutines.CancellationException("cancelled")
             }
         }
-        val vm = HomeViewModel(slowRepo, FakeAlarmScheduler(), FakeClockProvider(epochMinutes = slot))
+        val vm = HomeViewModel(slowRepo, FakeAlarmScheduler(), FakeClockProvider(epochMinutes = slot), calendarDispatcher = dispatcher)
         advanceUntilIdle()
 
         val cardId = DoseCardId("slot-$slot")
@@ -560,6 +573,7 @@ class HomeViewModelTest {
             medicationRepository = FakeMedicationRepository(),
             alarmScheduler = FakeAlarmScheduler(),
             clockProvider = FakeClockProvider(),
+            calendarDispatcher = dispatcher,
         )
         advanceUntilIdle()
 
@@ -608,6 +622,7 @@ class HomeViewModelTest {
             medicationRepository = medRepo,
             alarmScheduler = FakeAlarmScheduler(),
             clockProvider = FakeClockProvider(epochMinutes = activeSlot, hour = 12, minute = 30),
+            calendarDispatcher = dispatcher,
         )
         advanceUntilIdle()
 
@@ -706,6 +721,7 @@ class HomeViewModelTest {
             medicationRepository = medRepo,
             alarmScheduler = FakeAlarmScheduler(),
             clockProvider = FakeClockProvider(epochMinutes = slotSingle, hour = 8, minute = 0),
+            calendarDispatcher = dispatcher,
         )
         advanceUntilIdle()
 
@@ -748,6 +764,7 @@ class HomeViewModelTest {
             medicationRepository = medRepo,
             alarmScheduler = FakeAlarmScheduler(),
             clockProvider = FakeClockProvider(epochMinutes = slot, hour = 9, minute = 0),
+            calendarDispatcher = dispatcher,
         )
         advanceUntilIdle()
 
@@ -759,11 +776,17 @@ class HomeViewModelTest {
     @Test
     fun weeklyCalendarSyncsDaySelectionEmptyNoticeWeekShiftAndOpensMonthlyCalendar() = runTest(dispatcher) {
         val medRepo = FakeMedicationRepository()
-        val todayDay = zero.friends.pilllight.core.model.civilDateToEpochDay(2026, 12, 27) // Sunday
-        val todayStart = EpochMinute(todayDay * 1440L)
+        val todayDay = zero.friends.pilllight.core.model.EpochDay(
+            zero.friends.pilllight.core.model.civilDateToEpochDay(2026, 12, 27),
+        ) // Sunday
+        val todayStart = EpochMinute(todayDay.value * 1440L)
         val day0Slot = todayStart + 8 * 60L
         val day2Slot = todayStart + 2 * 1440L + 8 * 60L
         val nextWeekSlot = todayStart + 10 * 1440L + 8 * 60L
+        // Add 25 extra slots in between so day + 28 is outside the initial 20-card window
+        val extraSlots = (3..27).map { d -> todayStart + d * 1440L + 8 * 60L }
+        val farFutureDay = todayDay + 28L
+        val farFutureSlot = todayStart + 28 * 1440L + 8 * 60L
 
         medRepo.registerPrescriptionSchedule(
             medications = listOf(
@@ -771,22 +794,30 @@ class HomeViewModelTest {
                     id = MedicationId("rx-sync"),
                     prescriptionId = PrescriptionId("rx-sync"),
                     drug = DrugSummary(ItemSeq("1"), "주간약"),
-                    schedule = DosageSchedule.Scheduled(1, 3, 3, day0Slot),
+                    schedule = DosageSchedule.Scheduled(1, 29, 29, day0Slot),
                 ),
             ),
-            alarmEpochMinutes = listOf(day0Slot, day2Slot, nextWeekSlot),
+            alarmEpochMinutes = listOf(day0Slot, day2Slot, nextWeekSlot) + extraSlots + listOf(farFutureSlot),
         )
 
         val vm = HomeViewModel(
             medicationRepository = medRepo,
             alarmScheduler = FakeAlarmScheduler(),
             clockProvider = FakeClockProvider(epochMinutes = todayStart + 7 * 60L, hour = 7, minute = 0),
+            calendarDispatcher = dispatcher,
         )
         advanceUntilIdle()
 
         assertEquals(7, vm.state.value.weeklyDays.size)
         assertEquals("2026년 12월", vm.state.value.calendarMonthLabel)
         assertEquals(todayDay, vm.state.value.selectedEpochDay)
+        assertEquals(0, vm.state.value.streakDays)
+
+        // Taking today's only dose bumps real streakDays from 0 -> 1
+        vm.onIntent(HomeIntent.TakeDoseCard(DoseCardId("slot-$day0Slot")))
+        advanceUntilIdle()
+        assertEquals(1, vm.state.value.streakDays)
+        assertTrue(vm.effect.first() is HomeEffect.ShowDoseTakenFeedback)
 
         // Selecting a day with a dose card in window focuses that card
         vm.onIntent(HomeIntent.SelectCalendarDay(todayDay + 2L))
@@ -802,6 +833,13 @@ class HomeViewModelTest {
         // Dismiss notice
         vm.onIntent(HomeIntent.DismissCalendarNotice)
         assertEquals(null, vm.state.value.calendarNotice)
+
+        // Selecting an out-of-window future day reloads window around it WITHOUT falsely marking it ACTIVE
+        vm.onIntent(HomeIntent.SelectCalendarDay(farFutureDay))
+        advanceUntilIdle()
+        val farCard = vm.state.value.doseCards.first { it.scheduledAt == farFutureSlot }
+        assertEquals(DoseCardStatus.UPCOMING, farCard.status)
+        assertEquals(farCard.id, vm.state.value.focusTargetCardId)
 
         // Swiping pager to next week's card shifts weeklyDays to that week
         vm.onIntent(HomeIntent.OnPagerCardVisible(DoseCardId("slot-$nextWeekSlot")))

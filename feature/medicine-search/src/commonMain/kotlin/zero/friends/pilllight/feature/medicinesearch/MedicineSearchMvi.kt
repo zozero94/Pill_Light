@@ -31,6 +31,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -319,6 +320,14 @@ class MedicineSearchViewModel(
                                 }
                             }
                         }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        if (currentState.sessionId == capturedSessionId) {
+                            updateState {
+                                copy(duplicateNotice = "저장 중 문제가 생겼어요. 잠시 후 다시 시도해 주세요")
+                            }
+                        }
                     } finally {
                         if (!shouldKeepLocked && currentState.sessionId == capturedSessionId) {
                             updateState { copy(addingItemSeq = null) }
@@ -503,7 +512,9 @@ fun MedicineSearchScreen(
                         imageUrl = drug.pillImageUrl,
                         contentDescription = drug.name,
                         containerColor = YakColors.CanvasBg,
-                        modifier = Modifier.size(44.dp),
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clearAndSetSemantics {},
                         drugName = drug.name,
                         cornerRadius = 10.dp,
                         enableZoomOnClick = false,

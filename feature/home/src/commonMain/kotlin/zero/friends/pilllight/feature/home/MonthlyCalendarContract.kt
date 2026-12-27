@@ -2,11 +2,15 @@ package zero.friends.pilllight.feature.home
 
 import zero.friends.pilllight.core.model.BagDetailTarget
 import zero.friends.pilllight.core.model.CalendarDaySummary
+import zero.friends.pilllight.core.model.EpochDay
 import zero.friends.pilllight.core.model.EpochMinute
 import zero.friends.pilllight.core.model.MonthlyCalendarStats
 import zero.friends.pilllight.core.mvi.UiEffect
 import zero.friends.pilllight.core.mvi.UiIntent
 import zero.friends.pilllight.core.mvi.UiState
+
+const val CALENDAR_MIN_YEAR = 2000
+const val CALENDAR_MAX_YEAR = 2100
 
 sealed interface CalendarSlotDisplayStatus {
     data object Taken : CalendarSlotDisplayStatus
@@ -27,8 +31,8 @@ data class CalendarDaySlotItem(
 data class MonthlyCalendarUiState(
     val displayedYear: Int = 2026,
     val displayedMonth: Int = 1,
-    val todayEpochDay: Long = 0L,
-    val selectedEpochDay: Long = 0L,
+    val todayEpochDay: EpochDay? = null,
+    val selectedEpochDay: EpochDay? = null,
     val monthDays: List<CalendarDaySummary> = emptyList(),
     val stats: MonthlyCalendarStats = MonthlyCalendarStats(
         completionRatePercent = 0,
@@ -43,6 +47,10 @@ data class MonthlyCalendarUiState(
     val monthLabel: String get() = "${displayedYear}년 ${displayedMonth}월"
     val selectedDayTakenCount: Int get() = selectedDaySlots.count { it.status is CalendarSlotDisplayStatus.Taken }
     val selectedDayTotalCount: Int get() = selectedDaySlots.size
+    val canGoPreviousMonth: Boolean
+        get() = displayedYear > CALENDAR_MIN_YEAR || (displayedYear == CALENDAR_MIN_YEAR && displayedMonth > 1)
+    val canGoNextMonth: Boolean
+        get() = displayedYear < CALENDAR_MAX_YEAR || (displayedYear == CALENDAR_MAX_YEAR && displayedMonth < 12)
 }
 
 sealed interface MonthlyCalendarIntent : UiIntent {
@@ -50,7 +58,7 @@ sealed interface MonthlyCalendarIntent : UiIntent {
     data object PreviousMonth : MonthlyCalendarIntent
     data object NextMonth : MonthlyCalendarIntent
     data object JumpToToday : MonthlyCalendarIntent
-    data class SelectDay(val epochDay: Long) : MonthlyCalendarIntent
+    data class SelectDay(val epochDay: EpochDay) : MonthlyCalendarIntent
     data class OpenSlotDetail(val target: BagDetailTarget) : MonthlyCalendarIntent
 }
 

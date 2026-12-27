@@ -772,4 +772,27 @@ class DurResultViewModelTest {
         assertEquals(EpochMinute(11 * 60L), synced.first())
         assertEquals(30, alarmScheduler.scheduledPlans.single().second.alarmEpochMinutes.size)
     }
+
+    @Test
+    fun intraPrescriptionDuplicateIngredientWarnsWithoutBlockingAlarmRegistration() = runTest(dispatcher) {
+        val tylenol = DrugSummary(ItemSeq("1"), "타이레놀정", IngredientCode("INGR_ACET"), "아세트아미노펜", "해열진통", "해열")
+        val codewon = DrugSummary(ItemSeq("2"), "코대원정", IngredientCode("INGR_ACET"), "아세트아미노펜", "감기", "기침")
+        val vm = DurResultViewModel(
+            bagScannerRepository = FakeBagScannerRepository(
+                ScannedPrescription(listOf(tylenol, codewon), dailyCount = 3, totalDays = 3),
+            ),
+            medicationRepository = FakeMedicationRepository(),
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(10 * 60L), hour = 10, minute = 0),
+        )
+        vm.onIntent(DurResultIntent.StartAnalysis)
+        advanceUntilIdle()
+        vm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+
+        val settled = vm.state.value.phase as DurAnalysisPhase.Settled
+        assertTrue(settled.content.hasConflicts)
+        assertEquals(false, settled.content.hasBlockingConflicts)
+        assertEquals(2, settled.content.safeDrugs.size)
+    }
 }

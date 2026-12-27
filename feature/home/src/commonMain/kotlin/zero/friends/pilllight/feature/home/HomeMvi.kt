@@ -54,6 +54,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -64,11 +65,14 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewModelScope
 import kotlin.time.Duration.Companion.days
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import zero.friends.pilllight.core.designsystem.PillThumbnail
 import zero.friends.pilllight.core.designsystem.YakBottomNavBar
 import zero.friends.pilllight.core.designsystem.YakCheckIcon
@@ -86,12 +90,12 @@ import zero.friends.pilllight.core.model.CalendarDaySummary
 import zero.friends.pilllight.core.model.CardGroupId
 import zero.friends.pilllight.core.model.DoseScheduleStatus
 import zero.friends.pilllight.core.model.DoseTimelineSlot
+import zero.friends.pilllight.core.model.EpochDay
 import zero.friends.pilllight.core.model.EpochMinute
 import zero.friends.pilllight.core.model.ItemSeq
 import zero.friends.pilllight.core.model.KOREAN_WEEKDAYS
 import zero.friends.pilllight.core.model.MedicationId
 import zero.friends.pilllight.core.model.PrescriptionId
-import zero.friends.pilllight.core.model.clockTime
 import zero.friends.pilllight.core.model.epochDayToCivilDate
 import zero.friends.pilllight.core.model.formatMonthDayShortKorean
 import zero.friends.pilllight.core.mvi.ClockProvider
@@ -104,9 +108,9 @@ import zero.friends.pilllight.domain.repository.DrugCatalogRepository
 import zero.friends.pilllight.domain.repository.MedicationRepository
 import zero.friends.pilllight.domain.usecase.CalendarStatsCalculator
 import zero.friends.pilllight.domain.usecase.DEFAULT_COLLAPSED_DRUG_LIMIT
+import zero.friends.pilllight.domain.usecase.formatCombinedBagTitle
 import zero.friends.pilllight.domain.usecase.DoseScheduleCalculator
 import zero.friends.pilllight.domain.usecase.hiddenCollapsedItemCount
-import zero.friends.pilllight.domain.usecase.resolveDefaultBagTitle
 import zero.friends.pilllight.domain.usecase.visibleCollapsedItems
 
 const val TIMELINE_PAGE_SIZE = 20
@@ -163,7 +167,7 @@ data class HomeDoseCard(
     val scheduledAt: EpochMinute = EpochMinute(0L),
     val bagDetailTarget: BagDetailTarget? = null,
     val bagTitle: String = "",
-    val localEpochDay: Long = 0L,
+    val localEpochDay: EpochDay? = null,
 )
 
 data class HomeUiState(
@@ -178,8 +182,8 @@ data class HomeUiState(
     val streakDays: Int = 0,
     val lastShiftNotice: String? = null,
     val weeklyDays: List<CalendarDaySummary> = emptyList(),
-    val todayEpochDay: Long = 0L,
-    val selectedEpochDay: Long = 0L,
+    val todayEpochDay: EpochDay? = null,
+    val selectedEpochDay: EpochDay? = null,
     val calendarMonthLabel: String = "",
     val calendarNotice: String? = null,
 ) : UiState {
@@ -197,7 +201,7 @@ sealed interface HomeIntent : UiIntent {
     data class TakeDoseCard(val cardId: DoseCardId) : HomeIntent
     data object LoadOlderPage : HomeIntent
     data object LoadNewerPage : HomeIntent
-    data class SelectCalendarDay(val epochDay: Long) : HomeIntent
+    data class SelectCalendarDay(val epochDay: EpochDay) : HomeIntent
     data class OnPagerCardVisible(val cardId: DoseCardId) : HomeIntent
     data object OpenMonthlyCalendar : HomeIntent
     data object DismissCalendarNotice : HomeIntent
@@ -215,7 +219,7 @@ sealed interface HomeEffect : UiEffect {
     data object NavigateToMyBags : HomeEffect
     data object NavigateToQuickAdd : HomeEffect
     data object NavigateToSettings : HomeEffect
-    data class NavigateToMonthlyCalendar(val initialEpochDay: Long? = null) : HomeEffect
+    data class NavigateToMonthlyCalendar(val initialEpochDay: EpochDay? = null) : HomeEffect
     data class OpenBagDetail(val target: BagDetailTarget) : HomeEffect {
         val cardGroupId: CardGroupId
             get() = when (target) {
@@ -231,15 +235,19 @@ class HomeViewModel(
     private val alarmScheduler: AlarmScheduler,
     private val clockProvider: ClockProvider,
     private val drugCatalogRepository: DrugCatalogRepository? = null,
+    private val calendarDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : MviViewModel<HomeUiState, HomeIntent, HomeEffect>(HomeUiState()) {
 
     private var loadedSlots: List<DoseTimelineSlot> = emptyList()
+    private var globalFirstPendingMinute: EpochMinute? = null
     private var olderPageJob: Job? = null
     private var newerPageJob: Job? = null
     private var calendarSelectJob: Job? = null
     private var weekLoadJob: Job? = null
     private var windowGeneration: Long = 0L
     private var calendarWeekGeneration: Long = 0L
+    private var lastStreakCacheKey: Pair<Long, EpochDay>? = null
+    private var lastStreakValue: Int = 0
     private val attemptedImageBackfillIds = HashSet<MedicationId>()
 
     init {
@@ -247,8 +255,8 @@ class HomeViewModel(
             combine(
                 medicationRepository.observeActiveMedications(),
                 medicationRepository.observeTimelineChanges(),
-            ) { list, _ -> list }.collectLatest { list ->
-                reloadInitialWindow(list)
+            ) { list, timelineVersion -> list to timelineVersion }.collectLatest { (list, timelineVersion) ->
+                reloadInitialWindow(list, timelineVersion)
             }
         }
     }
@@ -258,7 +266,7 @@ class HomeViewModel(
             HomeIntent.Load -> {
                 viewModelScope.launch {
                     val list = medicationRepository.getActiveMedications()
-                    reloadInitialWindow(list)
+                    reloadInitialWindow(list, timelineVersion = null)
                 }
             }
 
@@ -275,8 +283,7 @@ class HomeViewModel(
             is HomeIntent.SelectCalendarDay -> handleSelectCalendarDay(intent.epochDay)
             is HomeIntent.OnPagerCardVisible -> handlePagerCardVisible(intent.cardId)
             HomeIntent.OpenMonthlyCalendar -> {
-                val initialDay = currentState.selectedEpochDay.takeIf { it != 0L }
-                    ?: currentState.todayEpochDay.takeIf { it != 0L }
+                val initialDay = currentState.selectedEpochDay ?: currentState.todayEpochDay
                 sendEffect(HomeEffect.NavigateToMonthlyCalendar(initialEpochDay = initialDay))
             }
             HomeIntent.DismissCalendarNotice -> updateState { copy(calendarNotice = null) }
@@ -288,15 +295,12 @@ class HomeViewModel(
         }
     }
 
-    private fun currentDayAnchor(): Pair<Long, EpochMinute> {
-        val nowMin = clockProvider.nowEpochMinutes()
-        val localHm = clockProvider.currentHourMinute()
-        val todayEpochDay = DoseScheduleCalculator.todayLocalEpochDay(nowMin, localHm)
-        val todayStart = nowMin - clockTime(localHm.first, localHm.second)
-        return todayEpochDay to todayStart
-    }
+    private fun currentDayAnchor(): Pair<EpochDay, EpochMinute> = CalendarStatsCalculator.computeDayAnchor(
+        now = clockProvider.nowEpochMinutes(),
+        localHourMinute = clockProvider.currentHourMinute(),
+    )
 
-    private suspend fun reloadInitialWindow(list: List<ActiveMedication>) {
+    private suspend fun reloadInitialWindow(list: List<ActiveMedication>, timelineVersion: Long?) {
         olderPageJob?.cancel()
         newerPageJob?.cancel()
         calendarSelectJob?.cancel()
@@ -306,15 +310,29 @@ class HomeViewModel(
 
         val window = medicationRepository.loadInitialTimelineWindow(pageSize = TIMELINE_PAGE_SIZE)
         if (generation != windowGeneration) return
+        val firstPending = medicationRepository.getFirstPendingSlotMinute()
+            ?: window.slots.firstOrNull { !it.isAllTaken }?.scheduledAt
+        globalFirstPendingMinute = firstPending
         val (todayEpochDay, todayStart) = currentDayAnchor()
         loadedSlots = window.slots
-        val cards = buildCardsFromSlots(loadedSlots, list, todayEpochDay, todayStart)
+        val cards = buildCardsFromSlots(
+            slots = loadedSlots,
+            activeMedications = list,
+            globalFirstPendingMinute = firstPending,
+            todayEpochDay = todayEpochDay,
+            todayStart = todayStart,
+        )
         val defaultIdx = resolveDefaultCardIndex(cards)
         val focusId = cards.getOrNull(defaultIdx)?.id
-        val selectedDay = cards.getOrNull(defaultIdx)?.localEpochDay?.takeIf { it != 0L } ?: todayEpochDay
+        val selectedDay = cards.getOrNull(defaultIdx)?.localEpochDay ?: todayEpochDay
         val weekDays = loadWeeklySummaries(selectedDay, todayEpochDay, todayStart)
+
         val streakDays = if (cards.isEmpty()) {
+            lastStreakCacheKey = timelineVersion?.let { it to todayEpochDay }
+            lastStreakValue = 0
             0
+        } else if (timelineVersion != null && lastStreakCacheKey == (timelineVersion to todayEpochDay)) {
+            lastStreakValue
         } else {
             val streakRecords = medicationRepository.getSchedulesInRange(
                 startInclusive = CalendarStatsCalculator.localDayStart(
@@ -328,14 +346,21 @@ class HomeViewModel(
                     todayStart = todayStart,
                 ),
             )
-            CalendarStatsCalculator.computeConsecutivePerfectDays(
-                records = streakRecords,
-                todayEpochDay = todayEpochDay,
-                todayStart = todayStart,
-            )
+            val computed = withContext(calendarDispatcher) {
+                CalendarStatsCalculator.computeConsecutivePerfectDays(
+                    records = streakRecords,
+                    todayEpochDay = todayEpochDay,
+                    todayStart = todayStart,
+                )
+            }
+            if (timelineVersion != null) {
+                lastStreakCacheKey = timelineVersion to todayEpochDay
+                lastStreakValue = computed
+            }
+            computed
         }
         if (generation != windowGeneration) return
-        val selectedDate = epochDayToCivilDate(selectedDay)
+        val selectedDate = epochDayToCivilDate(selectedDay.value)
 
         updateState {
             copy(
@@ -358,35 +383,48 @@ class HomeViewModel(
     }
 
     private suspend fun loadWeeklySummaries(
-        anchorEpochDay: Long,
-        todayEpochDay: Long,
+        anchorEpochDay: EpochDay,
+        todayEpochDay: EpochDay,
         todayStart: EpochMinute,
     ): List<CalendarDaySummary> {
         val weekRange = CalendarStatsCalculator.weekRangeSundayToSaturday(anchorEpochDay)
-        val weekStart = CalendarStatsCalculator.localDayStart(weekRange.first, todayEpochDay, todayStart)
-        val weekEndExclusive = CalendarStatsCalculator.localDayStart(weekRange.last + 1L, todayEpochDay, todayStart)
+        val weekStart = CalendarStatsCalculator.localDayStart(weekRange.first(), todayEpochDay, todayStart)
+        val weekEndExclusive = CalendarStatsCalculator.localDayStart(weekRange.last() + 1L, todayEpochDay, todayStart)
         val weekRecords = medicationRepository.getSchedulesInRange(weekStart, weekEndExclusive)
-        return CalendarStatsCalculator.buildDaySummaries(
-            dayRange = weekRange,
-            records = weekRecords,
-            todayEpochDay = todayEpochDay,
-            todayStart = todayStart,
-        )
+        return withContext(calendarDispatcher) {
+            CalendarStatsCalculator.buildDaySummaries(
+                dayRange = weekRange,
+                records = weekRecords,
+                todayEpochDay = todayEpochDay,
+                todayStart = todayStart,
+            )
+        }
     }
 
-    private fun handleSelectCalendarDay(epochDay: Long) {
+    private fun handleSelectCalendarDay(epochDay: EpochDay) {
+        // Cancel any in-flight out-of-window fetch before inspecting in-window cards
+        calendarSelectJob?.cancel()
+        calendarSelectJob = null
+
         val (todayEpochDay, todayStart) = currentDayAnchor()
-        val targetDate = epochDayToCivilDate(epochDay)
-        val isOutsideCurrentWeek = currentState.weeklyDays.none { it.epochDay == epochDay }
+        val targetDate = epochDayToCivilDate(epochDay.value)
+        val existingDaySummary = currentState.weeklyDays.firstOrNull { it.epochDay == epochDay }
+        val isOutsideCurrentWeek = existingDaySummary == null
         val inWindowCard = currentState.doseCards.firstOrNull {
             it.localEpochDay == epochDay && it.status == DoseCardStatus.ACTIVE
         } ?: currentState.doseCards.firstOrNull { it.localEpochDay == epochDay }
+
+        val knownEmptyDay = existingDaySummary?.status is CalendarDayStatus.NoSchedule
 
         updateState {
             copy(
                 selectedEpochDay = epochDay,
                 calendarMonthLabel = "${targetDate.year}년 ${targetDate.month}월",
-                calendarNotice = null,
+                calendarNotice = if (inWindowCard == null && knownEmptyDay) {
+                    "${formatMonthDayShortKorean(epochDay.value)}에는 예정된 복용 일정이 없어요"
+                } else {
+                    null
+                },
                 focusTargetCardId = inWindowCard?.id ?: focusTargetCardId,
                 focusRequestSeq = if (inWindowCard != null) focusRequestSeq + 1L else focusRequestSeq,
             )
@@ -396,9 +434,11 @@ class HomeViewModel(
             refreshWeekAsync(epochDay, todayEpochDay, todayStart)
         }
 
-        if (inWindowCard != null) return
+        if (inWindowCard != null || knownEmptyDay) return
 
-        calendarSelectJob?.cancel()
+        olderPageJob?.cancel()
+        newerPageJob?.cancel()
+        windowGeneration += 1L
         val generation = windowGeneration
         calendarSelectJob = viewModelScope.launch {
             val dayStart = CalendarStatsCalculator.localDayStart(epochDay, todayEpochDay, todayStart)
@@ -407,7 +447,7 @@ class HomeViewModel(
             if (generation != windowGeneration) return@launch
             if (daySlots.isEmpty()) {
                 updateState {
-                    copy(calendarNotice = "${formatMonthDayShortKorean(epochDay)}에는 예정된 복용 일정이 없어요")
+                    copy(calendarNotice = "${formatMonthDayShortKorean(epochDay.value)}에는 예정된 복용 일정이 없어요")
                 }
                 return@launch
             }
@@ -416,8 +456,16 @@ class HomeViewModel(
                 pageSize = TIMELINE_PAGE_SIZE,
             )
             if (generation != windowGeneration) return@launch
+            val firstPending = medicationRepository.getFirstPendingSlotMinute() ?: globalFirstPendingMinute
+            globalFirstPendingMinute = firstPending
             loadedSlots = window.slots
-            val cards = buildCardsFromSlots(loadedSlots, currentState.activeMedications, todayEpochDay, todayStart)
+            val cards = buildCardsFromSlots(
+                slots = loadedSlots,
+                activeMedications = currentState.activeMedications,
+                globalFirstPendingMinute = firstPending,
+                todayEpochDay = todayEpochDay,
+                todayStart = todayStart,
+            )
             val targetCard = cards.firstOrNull { it.localEpochDay == epochDay && it.status == DoseCardStatus.ACTIVE }
                 ?: cards.firstOrNull { it.localEpochDay == epochDay }
             val defaultIdx = resolveDefaultCardIndex(cards)
@@ -437,9 +485,11 @@ class HomeViewModel(
 
     private fun handlePagerCardVisible(cardId: DoseCardId) {
         val card = currentState.doseCards.firstOrNull { it.id == cardId } ?: return
-        val cardDay = card.localEpochDay
-        if (cardDay == 0L || cardDay == currentState.selectedEpochDay) return
-        val targetDate = epochDayToCivilDate(cardDay)
+        val cardDay = card.localEpochDay ?: return
+        if (cardDay == currentState.selectedEpochDay) return
+        calendarSelectJob?.cancel()
+        calendarSelectJob = null
+        val targetDate = epochDayToCivilDate(cardDay.value)
         val isOutsideCurrentWeek = currentState.weeklyDays.none { it.epochDay == cardDay }
         updateState {
             copy(
@@ -455,8 +505,8 @@ class HomeViewModel(
     }
 
     private fun refreshWeekAsync(
-        anchorEpochDay: Long,
-        todayEpochDay: Long,
+        anchorEpochDay: EpochDay,
+        todayEpochDay: EpochDay,
         todayStart: EpochMinute,
     ) {
         weekLoadJob?.cancel()
@@ -473,12 +523,14 @@ class HomeViewModel(
         val catalog = drugCatalogRepository ?: return
         val candidates = medications
             .filter { med ->
-                med.drug.pillImageUrl.isNullOrBlank() &&
+                !med.isCompleted &&
+                    med.drug.pillImageUrl.isNullOrBlank() &&
                     !med.drug.isNonPillDosageForm &&
-                    attemptedImageBackfillIds.add(med.id)
+                    med.id !in attemptedImageBackfillIds
             }
             .take(6)
         if (candidates.isEmpty()) return
+        candidates.forEach { attemptedImageBackfillIds.add(it.id) }
 
         viewModelScope.launch {
             for (med in candidates) {
@@ -535,7 +587,14 @@ class HomeViewModel(
                 if (generation != windowGeneration) return@launch
                 val merged = mergeSlotsChronologically(olderWindow.slots, loadedSlots)
                 loadedSlots = merged
-                val cards = buildCardsFromSlots(merged, currentState.activeMedications)
+                val (todayEpochDay, todayStart) = currentDayAnchor()
+                val cards = buildCardsFromSlots(
+                    slots = merged,
+                    activeMedications = currentState.activeMedications,
+                    globalFirstPendingMinute = globalFirstPendingMinute,
+                    todayEpochDay = todayEpochDay,
+                    todayStart = todayStart,
+                )
                 val defaultIdx = resolveDefaultCardIndex(cards)
                 updateState {
                     copy(
@@ -576,7 +635,14 @@ class HomeViewModel(
                 if (generation != windowGeneration) return@launch
                 val merged = mergeSlotsChronologically(loadedSlots, newerWindow.slots)
                 loadedSlots = merged
-                val cards = buildCardsFromSlots(merged, currentState.activeMedications)
+                val (todayEpochDay, todayStart) = currentDayAnchor()
+                val cards = buildCardsFromSlots(
+                    slots = merged,
+                    activeMedications = currentState.activeMedications,
+                    globalFirstPendingMinute = globalFirstPendingMinute,
+                    todayEpochDay = todayEpochDay,
+                    todayStart = todayStart,
+                )
                 val defaultIdx = resolveDefaultCardIndex(cards)
                 updateState {
                     copy(
@@ -624,7 +690,6 @@ class HomeViewModel(
                 }
                 val upcomingSlots = medicationRepository.getUpcomingPendingAlarmMinutes(nowMin)
                 alarmScheduler.syncUnifiedSlotAlarms(upcomingSlots)
-                medicationRepository.incrementStreakDays()
                 updateState {
                     copy(
                         lastShiftNotice = if (outcome.shiftedAlarm) {
@@ -662,24 +727,22 @@ class HomeViewModel(
     private fun buildCardsFromSlots(
         slots: List<DoseTimelineSlot>,
         activeMedications: List<ActiveMedication>,
-        todayEpochDay: Long = DoseScheduleCalculator.todayLocalEpochDay(
-            clockProvider.nowEpochMinutes(),
-            clockProvider.currentHourMinute(),
-        ),
-        todayStart: EpochMinute = clockProvider.nowEpochMinutes() - clockTime(
-            clockProvider.currentHourMinute().first,
-            clockProvider.currentHourMinute().second,
-        ),
+        globalFirstPendingMinute: EpochMinute?,
+        todayEpochDay: EpochDay,
+        todayStart: EpochMinute,
     ): List<HomeDoseCard> {
         if (slots.isEmpty()) return emptyList()
         val nowMin = clockProvider.nowEpochMinutes()
         val localHm = clockProvider.currentHourMinute()
-        val firstPendingIndex = slots.indexOfFirst { !it.isAllTaken }
+        val medsByRx = activeMedications.groupBy { it.effectivePrescriptionId }
+        val sortedActiveMeds = activeMedications.sortedBy { it.isCompleted }
+        val effectiveFirstPending = globalFirstPendingMinute
+            ?: slots.firstOrNull { !it.isAllTaken }?.scheduledAt
 
         return slots.mapIndexed { idx, slot ->
             val status = when {
                 slot.isAllTaken -> DoseCardStatus.PAST
-                idx == firstPendingIndex -> DoseCardStatus.ACTIVE
+                effectiveFirstPending != null && slot.scheduledAt == effectiveFirstPending -> DoseCardStatus.ACTIVE
                 else -> DoseCardStatus.UPCOMING
             }
             val pendingSchedules = slot.schedules.filter { it.status == DoseScheduleStatus.PENDING }
@@ -702,7 +765,7 @@ class HomeViewModel(
 
             val title = when (status) {
                 DoseCardStatus.PAST -> {
-                    if (firstPendingIndex < 0 && idx == slots.lastIndex) {
+                    if (effectiveFirstPending == null && idx == slots.lastIndex) {
                         "모든 약 복용 완료 ✓"
                     } else {
                         "이전 약 복용 완료 ✓"
@@ -751,26 +814,17 @@ class HomeViewModel(
             val orderedDrugs = orderSlotDrugsAcrossPrescriptions(
                 slot = slot,
                 prescriptionOrder = distinctRxIds,
-                activeMedications = activeMedications,
+                activeMedications = sortedActiveMeds,
+                medsByRx = medsByRx,
             )
-            val medsByRx = activeMedications.groupBy { it.effectivePrescriptionId }
             val cardDetailTarget = orderedDrugs.firstNotNullOfOrNull { it.bagDetailTarget }
                 ?: distinctRxIds.firstNotNullOfOrNull { rxId ->
                     medsByRx[rxId]?.firstOrNull()?.let(::resolveMedicationDetailTarget)
                 }
-            val bagTitles = distinctRxIds
-                .mapNotNull { rxId ->
-                    medsByRx[rxId]
-                        ?.takeIf { it.isNotEmpty() }
-                        ?.let(::resolveHomeBagTitle)
-                }
-                .filter { it.isNotBlank() }
-                .distinct()
-            val formattedBagTitle = when {
-                bagTitles.isEmpty() -> ""
-                bagTitles.size <= 2 -> bagTitles.joinToString(" + ")
-                else -> "${bagTitles[0]} 외 ${bagTitles.size - 1}개 약봉투"
-            }
+            val formattedBagTitle = formatCombinedBagTitle(
+                prescriptionIds = distinctRxIds,
+                medsByPrescription = medsByRx,
+            )
 
             HomeDoseCard(
                 id = DoseCardId("slot-${slot.scheduledAt}"),
@@ -794,9 +848,6 @@ class HomeViewModel(
     }
 }
 
-internal fun resolveHomeBagTitle(rxMeds: List<ActiveMedication>): String =
-    resolveDefaultBagTitle(rxMeds)
-
 internal fun resolveMedicationDetailTarget(med: ActiveMedication): BagDetailTarget =
     if (med.isCompleted) {
         BagDetailTarget.CompletedBag(med.effectivePrescriptionId)
@@ -808,8 +859,8 @@ internal fun orderSlotDrugsAcrossPrescriptions(
     slot: DoseTimelineSlot,
     prescriptionOrder: List<PrescriptionId>,
     activeMedications: List<ActiveMedication>,
+    medsByRx: Map<PrescriptionId, List<ActiveMedication>> = activeMedications.groupBy { it.effectivePrescriptionId },
 ): List<HomeDrugItem> {
-    val medsByRx = activeMedications.groupBy { it.effectivePrescriptionId }
     val slotScopedMeds = prescriptionOrder.flatMap { rxId -> medsByRx[rxId].orEmpty() }
     val targetByItemSeq = LinkedHashMap<ItemSeq, BagDetailTarget>()
     // Prefer medications belonging to this slot's prescriptions first, then active (!isCompleted) medications
@@ -818,7 +869,7 @@ internal fun orderSlotDrugsAcrossPrescriptions(
             targetByItemSeq[med.drug.itemSeq] = resolveMedicationDetailTarget(med)
         }
     }
-    for (med in activeMedications.sortedBy { it.isCompleted }) {
+    for (med in activeMedications) {
         if (med.drug.itemSeq !in targetByItemSeq) {
             targetByItemSeq[med.drug.itemSeq] = resolveMedicationDetailTarget(med)
         }
@@ -880,7 +931,6 @@ private val BACKFILL_DOSAGE_REGEX = Regex(
 private val BACKFILL_FORM_SUFFIX_REGEX = Regex("(이알서방정|서방정|장용정|연질캡슐|경질캡슐|캡슐|과립|현탁액|시럽|산|정)$")
 private val BACKFILL_NON_ALNUM_REGEX = Regex("[^가-힣a-zA-Z0-9]")
 
-private val WEEK_DAYS = listOf("월", "화", "수", "목", "금", "토", "일")
 internal const val HOME_COLLAPSED_DRUG_LIMIT = DEFAULT_COLLAPSED_DRUG_LIMIT
 
 internal fun hiddenDrugCountForHomeCard(totalCount: Int): Int =
@@ -1055,21 +1105,6 @@ private fun DoseCardsPager(
     val pagerState = rememberPagerState(initialPage = safeInitial, pageCount = { cards.size })
     var isProgrammaticScroll by remember { mutableStateOf(false) }
 
-    // Snap when focusTargetCardId or explicit focusRequestSeq changes (initial load, ACTIVE advancing, or calendar day tap),
-    // never when older/newer pages expand cards.size.
-    LaunchedEffect(focusTargetCardId, focusRequestSeq) {
-        val targetId = focusTargetCardId ?: return@LaunchedEffect
-        val targetIdx = cards.indexOfFirst { it.id == targetId }
-        if (targetIdx >= 0 && pagerState.currentPage != targetIdx) {
-            isProgrammaticScroll = true
-            try {
-                pagerState.animateScrollToPage(targetIdx)
-            } finally {
-                isProgrammaticScroll = false
-            }
-        }
-    }
-
     val currentHasMoreOlder by rememberUpdatedState(hasMoreOlder)
     val currentHasMoreNewer by rememberUpdatedState(hasMoreNewer)
     val currentIsLoadingOlder by rememberUpdatedState(isLoadingOlder)
@@ -1079,15 +1114,34 @@ private fun DoseCardsPager(
     val currentCards by rememberUpdatedState(cards)
     val currentOnCardSettled by rememberUpdatedState(onCardSettled)
 
-    // Sync settled pager card back to weekly calendar when the user swipes manually
+    // Snap when focusTargetCardId or explicit focusRequestSeq changes (initial load, ACTIVE advancing, or calendar day tap).
+    // After animation finishes or is interrupted by user touch, reconcile with the actual settled card.
+    LaunchedEffect(focusTargetCardId, focusRequestSeq) {
+        val targetId = focusTargetCardId ?: return@LaunchedEffect
+        val targetIdx = currentCards.indexOfFirst { it.id == targetId }
+        if (targetIdx >= 0 && pagerState.currentPage != targetIdx) {
+            isProgrammaticScroll = true
+            try {
+                pagerState.animateScrollToPage(targetIdx)
+            } finally {
+                isProgrammaticScroll = false
+                currentCards.getOrNull(pagerState.settledPage)?.let { settledCard ->
+                    currentOnCardSettled(settledCard.id)
+                }
+            }
+        }
+    }
+
+    // Sync settled pager card back to weekly calendar by card ID (handles prepend & window shrink cleanly)
     LaunchedEffect(pagerState) {
-        snapshotFlow { pagerState.settledPage }
+        snapshotFlow {
+            val settled = pagerState.settledPage
+            settled to currentCards.getOrNull(settled)?.id
+        }
             .distinctUntilChanged()
-            .collect { settled ->
-                if (!isProgrammaticScroll) {
-                    currentCards.getOrNull(settled)?.let { card ->
-                        currentOnCardSettled(card.id)
-                    }
+            .collect { (_, cardId) ->
+                if (!isProgrammaticScroll && cardId != null) {
+                    currentOnCardSettled(cardId)
                 }
             }
     }
@@ -1438,9 +1492,9 @@ private fun DoseSchedulePagerCard(
 private fun WeeklyCalendarCard(
     monthLabel: String,
     days: List<CalendarDaySummary>,
-    selectedEpochDay: Long,
+    selectedEpochDay: EpochDay?,
     notice: String?,
-    onSelectDay: (Long) -> Unit,
+    onSelectDay: (EpochDay) -> Unit,
     onOpenMonthlyCalendar: () -> Unit,
     onDismissNotice: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1499,18 +1553,8 @@ private fun WeeklyCalendarCard(
             ) {
                 days.forEach { day ->
                     val isSelected = day.epochDay == selectedEpochDay
-                    val weekdayColor = when (day.weekdaySunday0) {
-                        0 -> YakColors.DangerRed
-                        6 -> YakColors.CalendarSaturdayBlue
-                        else -> YakColors.TextSecondary
-                    }
-                    val statusLabel = when (day.status) {
-                        CalendarDayStatus.AllTaken -> "모두 복용"
-                        CalendarDayStatus.Partial -> "일부 복용"
-                        CalendarDayStatus.Missed -> "미복용"
-                        CalendarDayStatus.Upcoming -> "복용 예정"
-                        CalendarDayStatus.NoSchedule -> "일정 없음"
-                    }
+                    val weekdayColor = calendarWeekdayColor(day.weekdaySunday0, defaultColor = YakColors.TextSecondary)
+                    val statusLabel = calendarStatusLabel(day.status)
                     Column(
                         modifier = Modifier
                             .weight(1f)
@@ -1529,6 +1573,7 @@ private fun WeeklyCalendarCard(
                                 onClickLabel = "${day.date.month}월 ${day.date.day}일 선택",
                             ) { onSelectDay(day.epochDay) }
                             .semantics(mergeDescendants = true) {
+                                selected = isSelected
                                 contentDescription = buildString {
                                     append("${day.date.month}월 ${day.date.day}일 ")
                                     append(KOREAN_WEEKDAYS[day.weekdaySunday0])
@@ -1543,23 +1588,40 @@ private fun WeeklyCalendarCard(
                         verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
                     ) {
                         Text(
-                            text = if (day.isToday) "오늘" else KOREAN_WEEKDAYS[day.weekdaySunday0],
-                            fontSize = 10.5.sp,
+                            text = KOREAN_WEEKDAYS[day.weekdaySunday0],
+                            fontSize = 11.sp,
                             fontWeight = if (day.isToday || isSelected) FontWeight.Bold else FontWeight.Medium,
                             color = if (day.isToday) YakColors.OnSafeGreenTint else weekdayColor,
                             maxLines = 1,
+                            softWrap = false,
                         )
-                        Text(
-                            text = day.date.day.toString(),
-                            fontSize = 14.sp,
-                            fontWeight = if (isSelected || day.isToday) FontWeight.ExtraBold else FontWeight.Bold,
-                            color = when {
-                                isSelected -> YakColors.OnSafeGreenTint
-                                day.weekdaySunday0 == 0 -> YakColors.DangerRed
-                                day.weekdaySunday0 == 6 -> YakColors.CalendarSaturdayBlue
-                                else -> YakColors.TextPrimary
-                            },
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .then(
+                                    if (day.isToday && !isSelected) {
+                                        Modifier
+                                            .clip(CircleShape)
+                                            .border(1.5.dp, YakColors.SafeGreen, CircleShape)
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = day.date.day.toString(),
+                                fontSize = 13.5.sp,
+                                fontWeight = if (isSelected || day.isToday) FontWeight.ExtraBold else FontWeight.Bold,
+                                color = if (isSelected) {
+                                    YakColors.OnSafeGreenTint
+                                } else {
+                                    calendarWeekdayColor(day.weekdaySunday0, defaultColor = YakColors.TextPrimary)
+                                },
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
                         WeeklyCalendarStatusIndicator(status = day.status)
                     }
                 }
@@ -1570,12 +1632,17 @@ private fun WeeklyCalendarCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(YakColors.SoftSurfaceChip)
-                    .clickable(role = Role.Button, onClick = onDismissNotice)
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = "안내 닫기",
+                        onClick = onDismissNotice,
+                    )
                     .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }
                     .testTag(YakTestTags.HOME_CALENDAR_NOTICE)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1629,7 +1696,7 @@ private fun WeeklyCalendarStatusIndicator(status: CalendarDayStatus) {
                     modifier = Modifier
                         .size(6.dp)
                         .clip(CircleShape)
-                        .background(YakColors.DangerRed),
+                        .background(YakColors.CalendarSundayRed),
                 )
             }
             CalendarDayStatus.Upcoming -> {
@@ -1637,10 +1704,25 @@ private fun WeeklyCalendarStatusIndicator(status: CalendarDayStatus) {
                     modifier = Modifier
                         .size(6.dp)
                         .clip(CircleShape)
-                        .background(YakColors.TextMuted.copy(alpha = 0.45f)),
+                        .background(YakColors.TextMuted.copy(alpha = 0.65f)),
                 )
             }
             CalendarDayStatus.NoSchedule -> Unit
         }
     }
+}
+
+internal fun calendarStatusLabel(status: CalendarDayStatus): String = when (status) {
+    CalendarDayStatus.AllTaken -> "모두 복용"
+    CalendarDayStatus.Partial -> "일부 복용"
+    CalendarDayStatus.Missed -> "미복용"
+    CalendarDayStatus.Upcoming -> "복용 예정"
+    CalendarDayStatus.NoSchedule -> "일정 없음"
+}
+
+@Composable
+internal fun calendarWeekdayColor(weekdaySunday0: Int, defaultColor: Color): Color = when (weekdaySunday0) {
+    0 -> YakColors.CalendarSundayRed
+    6 -> YakColors.CalendarSaturdayBlue
+    else -> defaultColor
 }

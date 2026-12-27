@@ -367,9 +367,9 @@ class BagDetailViewModel(
             DoseScheduleCalculator.formatTakenTimeLabel(it, nowMin, localHm)
         }
         val title = if (isMerged) {
-            byRx.values.map(::resolveSingleBagTitle).distinct().joinToString(" + ")
+            byRx.values.map(::resolveDefaultBagTitle).distinct().joinToString(" + ")
         } else {
-            resolveSingleBagTitle(groupMeds)
+            resolveDefaultBagTitle(groupMeds)
         }
 
         val durAlerts: List<DurAlert> = if (isCompleted) {
@@ -410,9 +410,6 @@ class BagDetailViewModel(
             )
         }
     }
-
-    private fun resolveSingleBagTitle(rxMeds: List<ActiveMedication>): String =
-        resolveDefaultBagTitle(rxMeds)
 
     private companion object {
         const val MAX_TITLE_LENGTH = 30

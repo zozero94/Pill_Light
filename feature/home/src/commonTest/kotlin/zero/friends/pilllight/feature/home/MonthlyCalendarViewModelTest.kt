@@ -1,5 +1,7 @@
 package zero.friends.pilllight.feature.home
 
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -13,16 +15,16 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
 import zero.friends.pilllight.core.model.ActiveMedication
 import zero.friends.pilllight.core.model.BagDetailTarget
 import zero.friends.pilllight.core.model.CardGroupId
 import zero.friends.pilllight.core.model.DosageSchedule
 import zero.friends.pilllight.core.model.DrugSummary
+import zero.friends.pilllight.core.model.EpochDay
 import zero.friends.pilllight.core.model.EpochMinute
 import zero.friends.pilllight.core.model.ItemSeq
 import zero.friends.pilllight.core.model.MedicationId
+import zero.friends.pilllight.core.model.MonthlyCalendarLaunch
 import zero.friends.pilllight.core.model.PrescriptionId
 import zero.friends.pilllight.core.model.civilDateToEpochDay
 import zero.friends.pilllight.core.testing.FakeClockProvider
@@ -32,8 +34,8 @@ import zero.friends.pilllight.core.testing.FakeMedicationRepository
 class MonthlyCalendarViewModelTest {
 
     private val dispatcher = StandardTestDispatcher()
-    private val todayDay = civilDateToEpochDay(2026, 12, 27)
-    private val todayStart = EpochMinute(todayDay * 1.days.inWholeMinutes)
+    private val todayDay = EpochDay(civilDateToEpochDay(2026, 12, 27))
+    private val todayStart = EpochMinute(todayDay.value * 1.days.inWholeMinutes)
 
     @BeforeTest
     fun setUp() {
@@ -46,10 +48,11 @@ class MonthlyCalendarViewModelTest {
     }
 
     @Test
-    fun loadsMonthAndBuildsTakenDueNowMissedUpcomingSlotsAndNavigatesToDetail() = runTest(dispatcher) {
+    fun loadsMonthUsesNowForTodaySlotsNavigatesBackHandlesCompletedAndBoundsYears() = runTest(dispatcher) {
         val medRepo = FakeMedicationRepository()
         val yesterdaySlot = todayStart - 1.days + 8.hours
         val todayMorning = todayStart + 8.hours
+        val todayEarlyMissed = todayStart + 10.hours
         val todayLunch = todayStart + 12.hours
         val todayDinner = todayStart + 18.hours
 
@@ -59,9 +62,10 @@ class MonthlyCalendarViewModelTest {
                     id = MedicationId("rx-y"),
                     prescriptionId = PrescriptionId("rx-y"),
                     drug = DrugSummary(ItemSeq("1"), "어제약"),
-                    schedule = DosageSchedule.Scheduled(1, 1, 1, yesterdaySlot),
+                    schedule = DosageSchedule.Scheduled(1, 0, 1, yesterdaySlot),
+                    completedAt = yesterdaySlot,
                     cardGroupId = CardGroupId("g-y"),
-                    bagTitle = "어제 봉투",
+                    bagTitle = "어제 완료 봉투",
                 ),
             ),
             alarmEpochMinutes = listOf(yesterdaySlot),
@@ -72,53 +76,76 @@ class MonthlyCalendarViewModelTest {
                     id = MedicationId("rx-t"),
                     prescriptionId = PrescriptionId("rx-t"),
                     drug = DrugSummary(ItemSeq("2"), "감기약"),
-                    schedule = DosageSchedule.Scheduled(3, 2, 3, todayLunch),
+                    schedule = DosageSchedule.Scheduled(4, 3, 4, todayEarlyMissed),
                     cardGroupId = CardGroupId("g-t"),
                     bagTitle = "감기 봉투",
                 ),
             ),
-            alarmEpochMinutes = listOf(todayMorning, todayLunch, todayDinner),
+            alarmEpochMinutes = listOf(todayMorning, todayEarlyMissed, todayLunch, todayDinner),
         )
 
+        // Now = 12:00 today: 08:00 Taken, 10:00 Missed, 12:00 DueNow, 18:00 Upcoming
         val vm = MonthlyCalendarViewModel(
-            initialEpochDay = todayDay,
+            launch = MonthlyCalendarLaunch(initialEpochDay = todayDay),
             medicationRepository = medRepo,
             clockProvider = FakeClockProvider(epochMinutes = todayStart + 12.hours, hour = 12, minute = 0),
+            calendarDispatcher = dispatcher,
         )
         advanceUntilIdle()
 
         assertEquals("2026년 12월", vm.state.value.monthLabel)
-        assertEquals(3, vm.state.value.selectedDaySlots.size)
+        assertEquals(31, vm.state.value.monthDays.size)
+        assertEquals(4, vm.state.value.selectedDaySlots.size)
         assertEquals(CalendarSlotDisplayStatus.Taken, vm.state.value.selectedDaySlots[0].status)
-        assertEquals(CalendarSlotDisplayStatus.DueNow, vm.state.value.selectedDaySlots[1].status)
-        assertEquals(CalendarSlotDisplayStatus.Upcoming, vm.state.value.selectedDaySlots[2].status)
+        assertEquals(CalendarSlotDisplayStatus.Missed, vm.state.value.selectedDaySlots[1].status)
+        assertEquals(CalendarSlotDisplayStatus.DueNow, vm.state.value.selectedDaySlots[2].status)
+        assertEquals(CalendarSlotDisplayStatus.Upcoming, vm.state.value.selectedDaySlots[3].status)
         assertEquals(1, vm.state.value.selectedDayTakenCount)
+        assertEquals(4, vm.state.value.stats.elapsedScheduledDoses)
+        assertEquals(2, vm.state.value.stats.elapsedTakenDoses)
+        assertEquals(50, vm.state.value.stats.completionRatePercent)
+        assertEquals(1, vm.state.value.stats.perfectDaysCount)
+        assertEquals(1, vm.state.value.stats.streakDays)
 
-        // Past day pending slot renders as Missed
+        // Use real computed bagDetailTarget from state (no hard-coding)
+        val computedTarget = vm.state.value.selectedDaySlots[2].bagDetailTarget!!
+        assertEquals(BagDetailTarget.ActiveGroup(CardGroupId("g-t")), computedTarget)
+        vm.onIntent(MonthlyCalendarIntent.OpenSlotDetail(computedTarget))
+        assertEquals(MonthlyCalendarEffect.OpenBagDetail(computedTarget), vm.effect.first())
+
+        // NavigateBack emits effect
+        vm.onIntent(MonthlyCalendarIntent.NavigateBack)
+        assertEquals(MonthlyCalendarEffect.NavigateBack, vm.effect.first())
+
+        // Completed bag maps to BagDetailTarget.CompletedBag
         vm.onIntent(MonthlyCalendarIntent.SelectDay(todayDay - 1L))
         advanceUntilIdle()
-        assertEquals(CalendarSlotDisplayStatus.Missed, vm.state.value.selectedDaySlots.single().status)
-
-        // Tapping slot emits OpenBagDetail
-        vm.onIntent(MonthlyCalendarIntent.OpenSlotDetail(BagDetailTarget.ActiveGroup(CardGroupId("g-t"))))
         assertEquals(
-            MonthlyCalendarEffect.OpenBagDetail(BagDetailTarget.ActiveGroup(CardGroupId("g-t"))),
-            vm.effect.first(),
+            BagDetailTarget.CompletedBag(PrescriptionId("rx-y")),
+            vm.state.value.selectedDaySlots.single().bagDetailTarget,
         )
 
-        // NextMonth wraps Dec 2026 -> Jan 2027, PreviousMonth wraps back, JumpToToday restores today
-        vm.onIntent(MonthlyCalendarIntent.NextMonth)
+        // Empty day returns empty slot list
+        vm.onIntent(MonthlyCalendarIntent.SelectDay(todayDay - 2L))
+        advanceUntilIdle()
+        assertTrue(vm.state.value.selectedDaySlots.isEmpty())
+
+        // Selecting a date in another month shifts displayed month
+        val janDay = EpochDay(civilDateToEpochDay(2027, 1, 5))
+        vm.onIntent(MonthlyCalendarIntent.SelectDay(janDay))
         advanceUntilIdle()
         assertEquals("2027년 1월", vm.state.value.monthLabel)
-        assertEquals(civilDateToEpochDay(2027, 1, 1), vm.state.value.selectedEpochDay)
+        assertEquals(janDay, vm.state.value.selectedEpochDay)
+        assertEquals(0, vm.state.value.stats.elapsedScheduledDoses)
 
+        // Year bounds clamp at CALENDAR_MIN_YEAR / CALENDAR_MAX_YEAR
+        vm.onIntent(MonthlyCalendarIntent.SelectDay(EpochDay(civilDateToEpochDay(CALENDAR_MIN_YEAR, 1, 1))))
+        advanceUntilIdle()
+        assertEquals(false, vm.state.value.canGoPreviousMonth)
         vm.onIntent(MonthlyCalendarIntent.PreviousMonth)
         advanceUntilIdle()
-        assertEquals("2026년 12월", vm.state.value.monthLabel)
-        assertEquals(todayDay, vm.state.value.selectedEpochDay)
+        assertEquals("${CALENDAR_MIN_YEAR}년 1월", vm.state.value.monthLabel)
 
-        vm.onIntent(MonthlyCalendarIntent.NextMonth)
-        advanceUntilIdle()
         vm.onIntent(MonthlyCalendarIntent.JumpToToday)
         advanceUntilIdle()
         assertEquals("2026년 12월", vm.state.value.monthLabel)

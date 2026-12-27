@@ -75,7 +75,7 @@ class MyBagsViewModel(
             }
 
             is MyBagsIntent.UpdateFolderName -> {
-                val clipped = intent.name.take(MyBagsSheetState.CreateFolder.MAX_NAME_LENGTH)
+                val clipped = intent.name.replace('\n', ' ').replace('\r', ' ').take(MyBagsSheetState.CreateFolder.MAX_NAME_LENGTH)
                 updateState {
                     val sheet = sheetState as? MyBagsSheetState.CreateFolder ?: return@updateState this
                     copy(sheetState = sheet.copy(name = clipped))
@@ -125,7 +125,7 @@ class MyBagsViewModel(
             }
 
             is MyBagsIntent.UpdateManageFolderRename -> {
-                val clipped = intent.name.take(MyBagsSheetState.CreateFolder.MAX_NAME_LENGTH)
+                val clipped = intent.name.replace('\n', ' ').replace('\r', ' ').take(MyBagsSheetState.CreateFolder.MAX_NAME_LENGTH)
                 updateState {
                     val sheet = sheetState as? MyBagsSheetState.FolderManage ?: return@updateState this
                     copy(sheetState = sheet.copy(renameInput = clipped))
@@ -357,7 +357,7 @@ class MyBagsViewModel(
                 val sourceCard = currentState.activeCards.firstOrNull { it.cardGroupId == draggedId }
                 val targetCard = currentState.activeCards.firstOrNull { it.cardGroupId == hoverTargetId }
                 updateState { copy(dragState = CardDragState.Idle, dragHintDismissed = true) }
-                viewModelScope.launch {
+                launchMutation {
                     val nowMin = clockProvider.nowEpochMinutes()
                     val localOffset = DoseScheduleCalculator.computeLocalUtcOffsetMinutes(
                         now = nowMin,
@@ -392,7 +392,7 @@ class MyBagsViewModel(
                         .filterNot { it in visibleIds }
                     val finalOrder = visibleIds + remainingActiveIds
                     updateState { copy(dragState = CardDragState.Idle) }
-                    viewModelScope.launch {
+                    launchMutation {
                         medicationRepository.reorderCardGroups(finalOrder)
                     }
                 } else {
@@ -614,9 +614,9 @@ class MyBagsViewModel(
         }
 
         val title = if (isMerged) {
-            byRx.values.map { rxMeds -> resolveBagTitle(rxMeds) }.distinct().joinToString(" + ")
+            byRx.values.map(::resolveDefaultBagTitle).distinct().joinToString(" + ")
         } else {
-            resolveBagTitle(group)
+            resolveDefaultBagTitle(group)
         }
 
         val sampleNextAlarm = group.mapNotNull { it.scheduledOrNull?.nextAlarmAt }.minOrNull()
@@ -685,9 +685,6 @@ class MyBagsViewModel(
             doseProgressText = doseProgressText,
         )
     }
-
-    private fun resolveBagTitle(rxMeds: List<ActiveMedication>): String =
-        resolveDefaultBagTitle(rxMeds)
 
     private fun formatDailyScheduleChip(
         dailyCount: Int,
