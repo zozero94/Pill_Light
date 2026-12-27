@@ -15,6 +15,7 @@ import zero.friends.pilllight.domain.usecase.SearchDrugsByChoseongUseCase
 import zero.friends.pilllight.feature.camera.CameraViewModel
 import zero.friends.pilllight.feature.durresult.DurResultViewModel
 import zero.friends.pilllight.feature.home.HomeViewModel
+import zero.friends.pilllight.feature.home.MonthlyCalendarViewModel
 import zero.friends.pilllight.feature.medicinesearch.MedicineSearchViewModel
 import zero.friends.pilllight.feature.medicinesearch.SearchPurpose
 import zero.friends.pilllight.feature.mybags.BagDetailViewModel
@@ -70,6 +71,18 @@ abstract class AppComponent(
         clockProvider = clockProvider,
         drugCatalogRepository = drugCatalogRepository,
     )
+
+    @Provides
+    fun provideMonthlyCalendarViewModelFactory(
+        medicationRepository: MedicationRepository,
+        clockProvider: ClockProvider,
+    ): (Long?) -> MonthlyCalendarViewModel = { initialEpochDay ->
+        MonthlyCalendarViewModel(
+            initialEpochDay = initialEpochDay,
+            medicationRepository = medicationRepository,
+            clockProvider = clockProvider,
+        )
+    }
 
     @Provides
     fun provideDurResultViewModel(
@@ -136,6 +149,7 @@ abstract class AppComponent(
 
     abstract val onboardingViewModelFactory: () -> OnboardingViewModel
     abstract val homeViewModelFactory: () -> HomeViewModel
+    abstract val monthlyCalendarViewModelFactory: (Long?) -> MonthlyCalendarViewModel
     abstract val myBagsViewModelFactory: () -> MyBagsViewModel
     abstract val bagDetailViewModelFactory: (BagDetailTarget) -> BagDetailViewModel
     abstract val cameraViewModelFactory: () -> CameraViewModel

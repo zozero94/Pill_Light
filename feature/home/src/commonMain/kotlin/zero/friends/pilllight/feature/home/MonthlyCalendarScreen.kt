@@ -1,0 +1,664 @@
+package zero.friends.pilllight.feature.home
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import zero.friends.pilllight.core.designsystem.YakColors
+import zero.friends.pilllight.core.designsystem.YakTestTags
+import zero.friends.pilllight.core.model.CalendarDayStatus
+import zero.friends.pilllight.core.model.CalendarDaySummary
+import zero.friends.pilllight.core.model.KOREAN_WEEKDAYS
+import zero.friends.pilllight.core.model.dayOfWeekSunday0
+import zero.friends.pilllight.core.model.epochDayToCivilDate
+
+/**
+ * Independent Monthly Medication Calendar screen matching Stitch `2d25425b232a40d79ac5f74b1511a67b`.
+ * Read-only history + Bag Detail navigation. Strictly NO bottom navigation bar and NO banner ads.
+ */
+@Composable
+fun MonthlyCalendarScreen(
+    state: MonthlyCalendarUiState,
+    onIntent: (MonthlyCalendarIntent) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(YakColors.CanvasBg)
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+    ) {
+        // 1. Top Navigation Bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 60.dp)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button) { onIntent(MonthlyCalendarIntent.NavigateBack) }
+                        .semantics { contentDescription = "뒤로가기" }
+                        .testTag(YakTestTags.CALENDAR_BACK_BTN),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "‹",
+                        fontSize = 28.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = YakColors.TextPrimary,
+                    )
+                }
+                Text(
+                    text = "복약 캘린더",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = YakColors.TextPrimary,
+                    modifier = Modifier.semantics { heading() },
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = "오늘 날짜로 이동",
+                    ) { onIntent(MonthlyCalendarIntent.JumpToToday) }
+                    .padding(horizontal = 4.dp)
+                    .testTag(YakTestTags.CALENDAR_TODAY_BTN),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(YakColors.SafeGreenTint)
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                ) {
+                    Text(
+                        text = "오늘",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = YakColors.OnSafeGreenTint,
+                    )
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            // 2. Monthly Summary Card
+            MonthlySummaryCard(
+                monthLabel = state.monthLabel,
+                completionRatePercent = state.stats.completionRatePercent,
+                perfectDaysCount = state.stats.perfectDaysCount,
+                streakDays = state.stats.streakDays,
+                onPreviousMonth = { onIntent(MonthlyCalendarIntent.PreviousMonth) },
+                onNextMonth = { onIntent(MonthlyCalendarIntent.NextMonth) },
+            )
+
+            // 3. Monthly Grid Card
+            MonthlyGridCard(
+                monthDays = state.monthDays,
+                selectedEpochDay = state.selectedEpochDay,
+                onSelectDay = { epochDay -> onIntent(MonthlyCalendarIntent.SelectDay(epochDay)) },
+            )
+
+            // 4. Selected Date Dose History Section
+            val selectedDate = epochDayToCivilDate(state.selectedEpochDay)
+            val selectedWeekday = KOREAN_WEEKDAYS[dayOfWeekSunday0(state.selectedEpochDay)]
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "${selectedDate.month}월 ${selectedDate.day}일 ($selectedWeekday)",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = YakColors.TextPrimary,
+                )
+                if (state.selectedDayTotalCount > 0) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(YakColors.SoftSurfaceChip)
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = "${state.selectedDayTakenCount}/${state.selectedDayTotalCount}회 완료",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = YakColors.TextSecondary,
+                        )
+                    }
+                }
+            }
+
+            if (state.selectedDaySlots.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(YakColors.CardWhite)
+                        .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(16.dp))
+                        .padding(horizontal = 20.dp, vertical = 28.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "이 날은 예정된 복용 일정이 없어요",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = YakColors.TextSecondary,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    state.selectedDaySlots.forEach { slot ->
+                        CalendarSlotCard(
+                            item = slot,
+                            onClick = {
+                                slot.bagDetailTarget?.let { target ->
+                                    onIntent(MonthlyCalendarIntent.OpenSlotDetail(target))
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun MonthlySummaryCard(
+    monthLabel: String,
+    completionRatePercent: Int,
+    perfectDaysCount: Int,
+    streakDays: Int,
+    onPreviousMonth: () -> Unit,
+    onNextMonth: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(YakColors.CardWhite)
+            .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(20.dp))
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = onPreviousMonth)
+                    .semantics { contentDescription = "이전 달" }
+                    .testTag(YakTestTags.CALENDAR_PREV_MONTH_BTN),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "‹",
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = YakColors.TextPrimary,
+                )
+            }
+            Text(
+                text = monthLabel,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = YakColors.TextPrimary,
+                modifier = Modifier.testTag(YakTestTags.CALENDAR_MONTH_LABEL),
+            )
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = onNextMonth)
+                    .semantics { contentDescription = "다음 달" }
+                    .testTag(YakTestTags.CALENDAR_NEXT_MONTH_BTN),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "›",
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = YakColors.TextPrimary,
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(YakColors.DividerSubtle),
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SummaryMetricColumn(
+                label = "달성률",
+                value = "${completionRatePercent}%",
+                valueColor = YakColors.OnSafeGreenTint,
+                modifier = Modifier.weight(1f),
+            )
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .height(34.dp)
+                    .background(YakColors.DividerSubtle),
+            )
+            SummaryMetricColumn(
+                label = "모두 먹은 날",
+                value = "${perfectDaysCount}일",
+                valueColor = YakColors.TextPrimary,
+                modifier = Modifier.weight(1f),
+            )
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .height(34.dp)
+                    .background(YakColors.DividerSubtle),
+            )
+            SummaryMetricColumn(
+                label = "연속 복약",
+                value = "${streakDays}일",
+                valueColor = YakColors.TextPrimary,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SummaryMetricColumn(
+    label: String,
+    value: String,
+    valueColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier.semantics(mergeDescendants = true) {},
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = YakColors.TextSecondary,
+        )
+        Text(
+            text = value,
+            fontSize = 20.sp,
+            fontWeight = FontWeight.ExtraBold,
+            color = valueColor,
+        )
+    }
+}
+
+@Composable
+private fun MonthlyGridCard(
+    monthDays: List<CalendarDaySummary>,
+    selectedEpochDay: Long,
+    onSelectDay: (Long) -> Unit,
+) {
+    val leadingBlanks = monthDays.firstOrNull()?.weekdaySunday0 ?: 0
+    val cells: List<CalendarDaySummary?> = List(leadingBlanks) { null } + monthDays
+    val weeks = cells.chunked(7)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(YakColors.CardWhite)
+            .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(20.dp))
+            .padding(horizontal = 12.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(modifier = Modifier.fillMaxWidth()) {
+            KOREAN_WEEKDAYS.forEachIndexed { idx, label ->
+                Text(
+                    text = label,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = when (idx) {
+                        0 -> YakColors.DangerRed
+                        6 -> YakColors.CalendarSaturdayBlue
+                        else -> YakColors.TextSecondary
+                    },
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            weeks.forEach { week ->
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    for (col in 0 until 7) {
+                        val day = week.getOrNull(col)
+                        if (day == null) {
+                            Spacer(modifier = Modifier.weight(1f).height(52.dp))
+                        } else {
+                            MonthlyDayCell(
+                                day = day,
+                                isSelected = day.epochDay == selectedEpochDay,
+                                onClick = { onSelectDay(day.epochDay) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp)
+                .height(1.dp)
+                .background(YakColors.DividerSubtle),
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            LegendItem(dotColor = YakColors.SafeGreen, label = "완료")
+            LegendItem(dotColor = YakColors.WarnYellow, label = "일부")
+            LegendItem(dotColor = YakColors.DangerRed, label = "미복용")
+            LegendItem(dotColor = YakColors.TextMuted.copy(alpha = 0.45f), label = "예정")
+        }
+    }
+}
+
+@Composable
+private fun MonthlyDayCell(
+    day: CalendarDaySummary,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val dotColor = when (day.status) {
+        CalendarDayStatus.AllTaken -> YakColors.SafeGreen
+        CalendarDayStatus.Partial -> YakColors.WarnYellow
+        CalendarDayStatus.Missed -> YakColors.DangerRed
+        CalendarDayStatus.Upcoming -> YakColors.TextMuted.copy(alpha = 0.45f)
+        CalendarDayStatus.NoSchedule -> Color.Transparent
+    }
+    val statusText = when (day.status) {
+        CalendarDayStatus.AllTaken -> "모두 복용"
+        CalendarDayStatus.Partial -> "일부 복용"
+        CalendarDayStatus.Missed -> "미복용"
+        CalendarDayStatus.Upcoming -> "복용 예정"
+        CalendarDayStatus.NoSchedule -> "일정 없음"
+    }
+    val numberColor = when {
+        isSelected -> YakColors.OnSafeGreenTint
+        day.weekdaySunday0 == 0 -> YakColors.DangerRed
+        day.weekdaySunday0 == 6 -> YakColors.CalendarSaturdayBlue
+        else -> YakColors.TextPrimary
+    }
+
+    Column(
+        modifier = modifier
+            .heightIn(min = 52.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (isSelected) YakColors.SafeGreenTint else Color.Transparent)
+            .then(
+                if (isSelected) {
+                    Modifier.border(1.5.dp, YakColors.SafeGreen, RoundedCornerShape(12.dp))
+                } else {
+                    Modifier
+                },
+            )
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                contentDescription = buildString {
+                    append("${day.date.month}월 ${day.date.day}일")
+                    if (day.isToday) append(", 오늘")
+                    append(", $statusText")
+                }
+            }
+            .testTag("${YakTestTags.CALENDAR_DAY_PREFIX}${day.epochDay}")
+            .padding(vertical = 5.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
+    ) {
+        Text(
+            text = day.date.day.toString(),
+            fontSize = 14.sp,
+            fontWeight = if (isSelected || day.isToday) FontWeight.ExtraBold else FontWeight.SemiBold,
+            color = numberColor,
+        )
+        if (day.isToday) {
+            Text(
+                text = "오늘",
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                color = YakColors.OnSafeGreenTint,
+                maxLines = 1,
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(dotColor),
+            )
+        }
+        if (day.isToday && day.status !is CalendarDayStatus.NoSchedule) {
+            Box(
+                modifier = Modifier
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(dotColor),
+            )
+        }
+    }
+}
+
+@Composable
+private fun LegendItem(dotColor: Color, label: String) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(dotColor),
+        )
+        Text(
+            text = label,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = YakColors.TextSecondary,
+        )
+    }
+}
+
+@Composable
+private fun CalendarSlotCard(
+    item: CalendarDaySlotItem,
+    onClick: () -> Unit,
+) {
+    val badgeBg: Color
+    val badgeInk: Color
+    val badgeLabel: String
+    when (item.status) {
+        CalendarSlotDisplayStatus.Taken -> {
+            badgeBg = YakColors.SafeGreenTint
+            badgeInk = YakColors.OnSafeGreenTint
+            badgeLabel = "복용 완료 ✓"
+        }
+        CalendarSlotDisplayStatus.DueNow -> {
+            badgeBg = YakColors.WarnYellowTint
+            badgeInk = YakColors.OnWarnYellowTint
+            badgeLabel = "지금 먹을 시간"
+        }
+        CalendarSlotDisplayStatus.Missed -> {
+            badgeBg = YakColors.DangerRedTint
+            badgeInk = YakColors.OnDangerRedTint
+            badgeLabel = "미복용"
+        }
+        CalendarSlotDisplayStatus.Upcoming -> {
+            badgeBg = YakColors.SoftSurfaceChip
+            badgeInk = YakColors.TextSecondary
+            badgeLabel = "복용 예정"
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(YakColors.CardWhite)
+            .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(16.dp))
+            .clickable(
+                enabled = item.bagDetailTarget != null,
+                role = Role.Button,
+                onClickLabel = "약봉투 상세 보기",
+                onClick = onClick,
+            )
+            .testTag("${YakTestTags.CALENDAR_SLOT_PREFIX}${item.scheduledAt}")
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = item.timeLabel,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = YakColors.TextPrimary,
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(badgeBg)
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                ) {
+                    Text(
+                        text = badgeLabel,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = badgeInk,
+                    )
+                }
+            }
+            Text(
+                text = item.bagTitle,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = YakColors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (item.drugSummary.isNotBlank()) {
+                Text(
+                    text = item.drugSummary,
+                    fontSize = 12.5.sp,
+                    color = YakColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (item.bagDetailTarget != null) {
+            Text(
+                text = "›",
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Medium,
+                color = YakColors.TextMuted,
+                modifier = Modifier
+                    .padding(start = 10.dp)
+                    .clearAndSetSemantics {},
+            )
+        }
+    }
+}

@@ -1,0 +1,60 @@
+package zero.friends.pilllight.feature.home
+
+import zero.friends.pilllight.core.model.BagDetailTarget
+import zero.friends.pilllight.core.model.CalendarDaySummary
+import zero.friends.pilllight.core.model.EpochMinute
+import zero.friends.pilllight.core.model.MonthlyCalendarStats
+import zero.friends.pilllight.core.mvi.UiEffect
+import zero.friends.pilllight.core.mvi.UiIntent
+import zero.friends.pilllight.core.mvi.UiState
+
+sealed interface CalendarSlotDisplayStatus {
+    data object Taken : CalendarSlotDisplayStatus
+    data object DueNow : CalendarSlotDisplayStatus
+    data object Missed : CalendarSlotDisplayStatus
+    data object Upcoming : CalendarSlotDisplayStatus
+}
+
+data class CalendarDaySlotItem(
+    val scheduledAt: EpochMinute,
+    val timeLabel: String,
+    val bagTitle: String,
+    val drugSummary: String,
+    val status: CalendarSlotDisplayStatus,
+    val bagDetailTarget: BagDetailTarget?,
+)
+
+data class MonthlyCalendarUiState(
+    val displayedYear: Int = 2026,
+    val displayedMonth: Int = 1,
+    val todayEpochDay: Long = 0L,
+    val selectedEpochDay: Long = 0L,
+    val monthDays: List<CalendarDaySummary> = emptyList(),
+    val stats: MonthlyCalendarStats = MonthlyCalendarStats(
+        completionRatePercent = 0,
+        perfectDaysCount = 0,
+        streakDays = 0,
+        elapsedScheduledDoses = 0,
+        elapsedTakenDoses = 0,
+    ),
+    val selectedDaySlots: List<CalendarDaySlotItem> = emptyList(),
+    val isLoaded: Boolean = false,
+) : UiState {
+    val monthLabel: String get() = "${displayedYear}년 ${displayedMonth}월"
+    val selectedDayTakenCount: Int get() = selectedDaySlots.count { it.status is CalendarSlotDisplayStatus.Taken }
+    val selectedDayTotalCount: Int get() = selectedDaySlots.size
+}
+
+sealed interface MonthlyCalendarIntent : UiIntent {
+    data object NavigateBack : MonthlyCalendarIntent
+    data object PreviousMonth : MonthlyCalendarIntent
+    data object NextMonth : MonthlyCalendarIntent
+    data object JumpToToday : MonthlyCalendarIntent
+    data class SelectDay(val epochDay: Long) : MonthlyCalendarIntent
+    data class OpenSlotDetail(val target: BagDetailTarget) : MonthlyCalendarIntent
+}
+
+sealed interface MonthlyCalendarEffect : UiEffect {
+    data object NavigateBack : MonthlyCalendarEffect
+    data class OpenBagDetail(val target: BagDetailTarget) : MonthlyCalendarEffect
+}

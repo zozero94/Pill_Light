@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewModelScope
+import kotlin.time.Duration.Companion.days
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collectLatest
@@ -80,13 +81,19 @@ import zero.friends.pilllight.core.designsystem.YakMainTopBar
 import zero.friends.pilllight.core.designsystem.YakTestTags
 import zero.friends.pilllight.core.model.ActiveMedication
 import zero.friends.pilllight.core.model.BagDetailTarget
+import zero.friends.pilllight.core.model.CalendarDayStatus
+import zero.friends.pilllight.core.model.CalendarDaySummary
 import zero.friends.pilllight.core.model.CardGroupId
 import zero.friends.pilllight.core.model.DoseScheduleStatus
 import zero.friends.pilllight.core.model.DoseTimelineSlot
 import zero.friends.pilllight.core.model.EpochMinute
 import zero.friends.pilllight.core.model.ItemSeq
+import zero.friends.pilllight.core.model.KOREAN_WEEKDAYS
 import zero.friends.pilllight.core.model.MedicationId
 import zero.friends.pilllight.core.model.PrescriptionId
+import zero.friends.pilllight.core.model.clockTime
+import zero.friends.pilllight.core.model.epochDayToCivilDate
+import zero.friends.pilllight.core.model.formatMonthDayShortKorean
 import zero.friends.pilllight.core.mvi.ClockProvider
 import zero.friends.pilllight.core.mvi.MviViewModel
 import zero.friends.pilllight.core.mvi.UiEffect
@@ -95,6 +102,7 @@ import zero.friends.pilllight.core.mvi.UiState
 import zero.friends.pilllight.domain.repository.AlarmScheduler
 import zero.friends.pilllight.domain.repository.DrugCatalogRepository
 import zero.friends.pilllight.domain.repository.MedicationRepository
+import zero.friends.pilllight.domain.usecase.CalendarStatsCalculator
 import zero.friends.pilllight.domain.usecase.DEFAULT_COLLAPSED_DRUG_LIMIT
 import zero.friends.pilllight.domain.usecase.DoseScheduleCalculator
 import zero.friends.pilllight.domain.usecase.hiddenCollapsedItemCount
@@ -155,6 +163,7 @@ data class HomeDoseCard(
     val scheduledAt: EpochMinute = EpochMinute(0L),
     val bagDetailTarget: BagDetailTarget? = null,
     val bagTitle: String = "",
+    val localEpochDay: Long = 0L,
 )
 
 data class HomeUiState(
@@ -162,11 +171,17 @@ data class HomeUiState(
     val doseCards: List<HomeDoseCard> = emptyList(),
     val defaultCardIndex: Int = 0,
     val focusTargetCardId: DoseCardId? = null,
+    val focusRequestSeq: Long = 0L,
     val olderPageState: TimelinePageState = TimelinePageState.Exhausted,
     val newerPageState: TimelinePageState = TimelinePageState.Exhausted,
     val submissionState: DoseSubmissionState = DoseSubmissionState.Idle,
     val streakDays: Int = 0,
     val lastShiftNotice: String? = null,
+    val weeklyDays: List<CalendarDaySummary> = emptyList(),
+    val todayEpochDay: Long = 0L,
+    val selectedEpochDay: Long = 0L,
+    val calendarMonthLabel: String = "",
+    val calendarNotice: String? = null,
 ) : UiState {
     val primaryMedication: ActiveMedication? get() = activeMedications.firstOrNull()
     val isEmpty: Boolean get() = doseCards.isEmpty()
@@ -182,6 +197,10 @@ sealed interface HomeIntent : UiIntent {
     data class TakeDoseCard(val cardId: DoseCardId) : HomeIntent
     data object LoadOlderPage : HomeIntent
     data object LoadNewerPage : HomeIntent
+    data class SelectCalendarDay(val epochDay: Long) : HomeIntent
+    data class OnPagerCardVisible(val cardId: DoseCardId) : HomeIntent
+    data object OpenMonthlyCalendar : HomeIntent
+    data object DismissCalendarNotice : HomeIntent
     data object OpenCamera : HomeIntent
     data object OpenMyBags : HomeIntent
     data object OpenQuickAdd : HomeIntent
@@ -196,6 +215,7 @@ sealed interface HomeEffect : UiEffect {
     data object NavigateToMyBags : HomeEffect
     data object NavigateToQuickAdd : HomeEffect
     data object NavigateToSettings : HomeEffect
+    data class NavigateToMonthlyCalendar(val initialEpochDay: Long? = null) : HomeEffect
     data class OpenBagDetail(val target: BagDetailTarget) : HomeEffect {
         val cardGroupId: CardGroupId
             get() = when (target) {
@@ -216,7 +236,10 @@ class HomeViewModel(
     private var loadedSlots: List<DoseTimelineSlot> = emptyList()
     private var olderPageJob: Job? = null
     private var newerPageJob: Job? = null
+    private var calendarSelectJob: Job? = null
+    private var weekLoadJob: Job? = null
     private var windowGeneration: Long = 0L
+    private var calendarWeekGeneration: Long = 0L
     private val attemptedImageBackfillIds = HashSet<MedicationId>()
 
     init {
@@ -224,9 +247,8 @@ class HomeViewModel(
             combine(
                 medicationRepository.observeActiveMedications(),
                 medicationRepository.observeTimelineChanges(),
-                medicationRepository.observeStreakDays(),
-            ) { list, _, streak -> list to streak }.collectLatest { (list, streak) ->
-                reloadInitialWindow(list, streak)
+            ) { list, _ -> list }.collectLatest { list ->
+                reloadInitialWindow(list)
             }
         }
     }
@@ -236,8 +258,7 @@ class HomeViewModel(
             HomeIntent.Load -> {
                 viewModelScope.launch {
                     val list = medicationRepository.getActiveMedications()
-                    val streak = medicationRepository.getStreakDays()
-                    reloadInitialWindow(list, streak)
+                    reloadInitialWindow(list)
                 }
             }
 
@@ -251,6 +272,14 @@ class HomeViewModel(
 
             HomeIntent.LoadOlderPage -> loadOlderPage()
             HomeIntent.LoadNewerPage -> loadNewerPage()
+            is HomeIntent.SelectCalendarDay -> handleSelectCalendarDay(intent.epochDay)
+            is HomeIntent.OnPagerCardVisible -> handlePagerCardVisible(intent.cardId)
+            HomeIntent.OpenMonthlyCalendar -> {
+                val initialDay = currentState.selectedEpochDay.takeIf { it != 0L }
+                    ?: currentState.todayEpochDay.takeIf { it != 0L }
+                sendEffect(HomeEffect.NavigateToMonthlyCalendar(initialEpochDay = initialDay))
+            }
+            HomeIntent.DismissCalendarNotice -> updateState { copy(calendarNotice = null) }
             HomeIntent.OpenCamera -> sendEffect(HomeEffect.NavigateToCamera)
             HomeIntent.OpenMyBags -> sendEffect(HomeEffect.NavigateToMyBags)
             HomeIntent.OpenQuickAdd -> sendEffect(HomeEffect.NavigateToQuickAdd)
@@ -259,30 +288,185 @@ class HomeViewModel(
         }
     }
 
-    private suspend fun reloadInitialWindow(list: List<ActiveMedication>, streak: Int) {
+    private fun currentDayAnchor(): Pair<Long, EpochMinute> {
+        val nowMin = clockProvider.nowEpochMinutes()
+        val localHm = clockProvider.currentHourMinute()
+        val todayEpochDay = DoseScheduleCalculator.todayLocalEpochDay(nowMin, localHm)
+        val todayStart = nowMin - clockTime(localHm.first, localHm.second)
+        return todayEpochDay to todayStart
+    }
+
+    private suspend fun reloadInitialWindow(list: List<ActiveMedication>) {
         olderPageJob?.cancel()
         newerPageJob?.cancel()
+        calendarSelectJob?.cancel()
+        weekLoadJob?.cancel()
         windowGeneration += 1L
         val generation = windowGeneration
 
         val window = medicationRepository.loadInitialTimelineWindow(pageSize = TIMELINE_PAGE_SIZE)
         if (generation != windowGeneration) return
+        val (todayEpochDay, todayStart) = currentDayAnchor()
         loadedSlots = window.slots
-        val cards = buildCardsFromSlots(loadedSlots, list)
+        val cards = buildCardsFromSlots(loadedSlots, list, todayEpochDay, todayStart)
         val defaultIdx = resolveDefaultCardIndex(cards)
         val focusId = cards.getOrNull(defaultIdx)?.id
+        val selectedDay = cards.getOrNull(defaultIdx)?.localEpochDay?.takeIf { it != 0L } ?: todayEpochDay
+        val weekDays = loadWeeklySummaries(selectedDay, todayEpochDay, todayStart)
+        val streakDays = if (cards.isEmpty()) {
+            0
+        } else {
+            val streakRecords = medicationRepository.getSchedulesInRange(
+                startInclusive = CalendarStatsCalculator.localDayStart(
+                    epochDay = todayEpochDay - CalendarStatsCalculator.STREAK_LOOKBACK_DAYS,
+                    todayEpochDay = todayEpochDay,
+                    todayStart = todayStart,
+                ),
+                endExclusive = CalendarStatsCalculator.localDayStart(
+                    epochDay = todayEpochDay + 1L,
+                    todayEpochDay = todayEpochDay,
+                    todayStart = todayStart,
+                ),
+            )
+            CalendarStatsCalculator.computeConsecutivePerfectDays(
+                records = streakRecords,
+                todayEpochDay = todayEpochDay,
+                todayStart = todayStart,
+            )
+        }
+        if (generation != windowGeneration) return
+        val selectedDate = epochDayToCivilDate(selectedDay)
+
         updateState {
             copy(
                 activeMedications = list,
                 doseCards = cards,
                 defaultCardIndex = defaultIdx,
                 focusTargetCardId = focusId,
+                focusRequestSeq = focusRequestSeq + 1L,
                 olderPageState = if (window.hasMoreOlder) TimelinePageState.ReadyToLoad else TimelinePageState.Exhausted,
                 newerPageState = if (window.hasMoreNewer) TimelinePageState.ReadyToLoad else TimelinePageState.Exhausted,
-                streakDays = streak,
+                streakDays = streakDays,
+                weeklyDays = weekDays,
+                todayEpochDay = todayEpochDay,
+                selectedEpochDay = selectedDay,
+                calendarMonthLabel = "${selectedDate.year}년 ${selectedDate.month}월",
+                calendarNotice = null,
             )
         }
         scheduleMissingImageBackfill(list)
+    }
+
+    private suspend fun loadWeeklySummaries(
+        anchorEpochDay: Long,
+        todayEpochDay: Long,
+        todayStart: EpochMinute,
+    ): List<CalendarDaySummary> {
+        val weekRange = CalendarStatsCalculator.weekRangeSundayToSaturday(anchorEpochDay)
+        val weekStart = CalendarStatsCalculator.localDayStart(weekRange.first, todayEpochDay, todayStart)
+        val weekEndExclusive = CalendarStatsCalculator.localDayStart(weekRange.last + 1L, todayEpochDay, todayStart)
+        val weekRecords = medicationRepository.getSchedulesInRange(weekStart, weekEndExclusive)
+        return CalendarStatsCalculator.buildDaySummaries(
+            dayRange = weekRange,
+            records = weekRecords,
+            todayEpochDay = todayEpochDay,
+            todayStart = todayStart,
+        )
+    }
+
+    private fun handleSelectCalendarDay(epochDay: Long) {
+        val (todayEpochDay, todayStart) = currentDayAnchor()
+        val targetDate = epochDayToCivilDate(epochDay)
+        val isOutsideCurrentWeek = currentState.weeklyDays.none { it.epochDay == epochDay }
+        val inWindowCard = currentState.doseCards.firstOrNull {
+            it.localEpochDay == epochDay && it.status == DoseCardStatus.ACTIVE
+        } ?: currentState.doseCards.firstOrNull { it.localEpochDay == epochDay }
+
+        updateState {
+            copy(
+                selectedEpochDay = epochDay,
+                calendarMonthLabel = "${targetDate.year}년 ${targetDate.month}월",
+                calendarNotice = null,
+                focusTargetCardId = inWindowCard?.id ?: focusTargetCardId,
+                focusRequestSeq = if (inWindowCard != null) focusRequestSeq + 1L else focusRequestSeq,
+            )
+        }
+
+        if (isOutsideCurrentWeek) {
+            refreshWeekAsync(epochDay, todayEpochDay, todayStart)
+        }
+
+        if (inWindowCard != null) return
+
+        calendarSelectJob?.cancel()
+        val generation = windowGeneration
+        calendarSelectJob = viewModelScope.launch {
+            val dayStart = CalendarStatsCalculator.localDayStart(epochDay, todayEpochDay, todayStart)
+            val dayEndExclusive = CalendarStatsCalculator.localDayStart(epochDay + 1L, todayEpochDay, todayStart)
+            val daySlots = medicationRepository.loadTimelineSlotsInRange(dayStart, dayEndExclusive)
+            if (generation != windowGeneration) return@launch
+            if (daySlots.isEmpty()) {
+                updateState {
+                    copy(calendarNotice = "${formatMonthDayShortKorean(epochDay)}에는 예정된 복용 일정이 없어요")
+                }
+                return@launch
+            }
+            val window = medicationRepository.loadTimelineWindowAround(
+                pivotMinute = daySlots.first().scheduledAt,
+                pageSize = TIMELINE_PAGE_SIZE,
+            )
+            if (generation != windowGeneration) return@launch
+            loadedSlots = window.slots
+            val cards = buildCardsFromSlots(loadedSlots, currentState.activeMedications, todayEpochDay, todayStart)
+            val targetCard = cards.firstOrNull { it.localEpochDay == epochDay && it.status == DoseCardStatus.ACTIVE }
+                ?: cards.firstOrNull { it.localEpochDay == epochDay }
+            val defaultIdx = resolveDefaultCardIndex(cards)
+            updateState {
+                copy(
+                    doseCards = cards,
+                    defaultCardIndex = defaultIdx,
+                    focusTargetCardId = targetCard?.id ?: cards.getOrNull(defaultIdx)?.id,
+                    focusRequestSeq = focusRequestSeq + 1L,
+                    olderPageState = if (window.hasMoreOlder) TimelinePageState.ReadyToLoad else TimelinePageState.Exhausted,
+                    newerPageState = if (window.hasMoreNewer) TimelinePageState.ReadyToLoad else TimelinePageState.Exhausted,
+                    calendarNotice = null,
+                )
+            }
+        }
+    }
+
+    private fun handlePagerCardVisible(cardId: DoseCardId) {
+        val card = currentState.doseCards.firstOrNull { it.id == cardId } ?: return
+        val cardDay = card.localEpochDay
+        if (cardDay == 0L || cardDay == currentState.selectedEpochDay) return
+        val targetDate = epochDayToCivilDate(cardDay)
+        val isOutsideCurrentWeek = currentState.weeklyDays.none { it.epochDay == cardDay }
+        updateState {
+            copy(
+                selectedEpochDay = cardDay,
+                calendarMonthLabel = "${targetDate.year}년 ${targetDate.month}월",
+                calendarNotice = null,
+            )
+        }
+        if (isOutsideCurrentWeek) {
+            val (todayEpochDay, todayStart) = currentDayAnchor()
+            refreshWeekAsync(cardDay, todayEpochDay, todayStart)
+        }
+    }
+
+    private fun refreshWeekAsync(
+        anchorEpochDay: Long,
+        todayEpochDay: Long,
+        todayStart: EpochMinute,
+    ) {
+        weekLoadJob?.cancel()
+        calendarWeekGeneration += 1L
+        val weekGen = calendarWeekGeneration
+        weekLoadJob = viewModelScope.launch {
+            val updatedWeek = loadWeeklySummaries(anchorEpochDay, todayEpochDay, todayStart)
+            if (weekGen != calendarWeekGeneration) return@launch
+            updateState { copy(weeklyDays = updatedWeek) }
+        }
     }
 
     private fun scheduleMissingImageBackfill(medications: List<ActiveMedication>) {
@@ -478,6 +662,14 @@ class HomeViewModel(
     private fun buildCardsFromSlots(
         slots: List<DoseTimelineSlot>,
         activeMedications: List<ActiveMedication>,
+        todayEpochDay: Long = DoseScheduleCalculator.todayLocalEpochDay(
+            clockProvider.nowEpochMinutes(),
+            clockProvider.currentHourMinute(),
+        ),
+        todayStart: EpochMinute = clockProvider.nowEpochMinutes() - clockTime(
+            clockProvider.currentHourMinute().first,
+            clockProvider.currentHourMinute().second,
+        ),
     ): List<HomeDoseCard> {
         if (slots.isEmpty()) return emptyList()
         val nowMin = clockProvider.nowEpochMinutes()
@@ -592,6 +784,11 @@ class HomeViewModel(
                 scheduledAt = slot.scheduledAt,
                 bagDetailTarget = cardDetailTarget,
                 bagTitle = formattedBagTitle,
+                localEpochDay = CalendarStatsCalculator.epochDayForSlot(
+                    slotAt = slot.scheduledAt,
+                    todayEpochDay = todayEpochDay,
+                    todayStart = todayStart,
+                ),
             )
         }
     }
@@ -751,9 +948,15 @@ fun HomeScreen(
                     .padding(top = topBarPadding + 4.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                // Compact Weekly Streak Strip (월~일) moved to top above the dose card
-                WeeklyStreakCard(
-                    completedDays = if (state.isEmpty) 0 else state.streakDays.coerceIn(0, 7),
+                // Date-synced weekly calendar card (Sunday–Saturday) linked to dose pager & Monthly Calendar
+                WeeklyCalendarCard(
+                    monthLabel = state.calendarMonthLabel,
+                    days = state.weeklyDays,
+                    selectedEpochDay = state.selectedEpochDay,
+                    notice = state.calendarNotice,
+                    onSelectDay = { epochDay -> onIntent(HomeIntent.SelectCalendarDay(epochDay)) },
+                    onOpenMonthlyCalendar = { onIntent(HomeIntent.OpenMonthlyCalendar) },
+                    onDismissNotice = { onIntent(HomeIntent.DismissCalendarNotice) },
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp),
@@ -788,6 +991,7 @@ fun HomeScreen(
                         cards = state.doseCards,
                         defaultCardIndex = state.defaultCardIndex,
                         focusTargetCardId = state.focusTargetCardId,
+                        focusRequestSeq = state.focusRequestSeq,
                         hasMoreOlder = state.hasMoreOlder,
                         hasMoreNewer = state.hasMoreNewer,
                         isLoadingOlder = state.isLoadingOlder,
@@ -796,6 +1000,7 @@ fun HomeScreen(
                         shiftNotice = state.lastShiftNotice,
                         onTakeCard = { cardId -> onIntent(HomeIntent.TakeDoseCard(cardId)) },
                         onOpenBagDetail = { target -> onIntent(HomeIntent.OpenBagDetail(target)) },
+                        onCardSettled = { cardId -> onIntent(HomeIntent.OnPagerCardVisible(cardId)) },
                         onLoadOlder = { onIntent(HomeIntent.LoadOlderPage) },
                         onLoadNewer = { onIntent(HomeIntent.LoadNewerPage) },
                     )
@@ -833,6 +1038,7 @@ private fun DoseCardsPager(
     cards: List<HomeDoseCard>,
     defaultCardIndex: Int,
     focusTargetCardId: DoseCardId?,
+    focusRequestSeq: Long,
     hasMoreOlder: Boolean,
     hasMoreNewer: Boolean,
     isLoadingOlder: Boolean,
@@ -841,19 +1047,26 @@ private fun DoseCardsPager(
     shiftNotice: String?,
     onTakeCard: (DoseCardId) -> Unit,
     onOpenBagDetail: (BagDetailTarget) -> Unit,
+    onCardSettled: (DoseCardId) -> Unit,
     onLoadOlder: () -> Unit,
     onLoadNewer: () -> Unit,
 ) {
     val safeInitial = defaultCardIndex.coerceIn(0, (cards.size - 1).coerceAtLeast(0))
     val pagerState = rememberPagerState(initialPage = safeInitial, pageCount = { cards.size })
+    var isProgrammaticScroll by remember { mutableStateOf(false) }
 
-    // Snap ONLY when focusTargetCardId changes (initial load or ACTIVE advancing after taking a dose),
+    // Snap when focusTargetCardId or explicit focusRequestSeq changes (initial load, ACTIVE advancing, or calendar day tap),
     // never when older/newer pages expand cards.size.
-    LaunchedEffect(focusTargetCardId) {
+    LaunchedEffect(focusTargetCardId, focusRequestSeq) {
         val targetId = focusTargetCardId ?: return@LaunchedEffect
         val targetIdx = cards.indexOfFirst { it.id == targetId }
         if (targetIdx >= 0 && pagerState.currentPage != targetIdx) {
-            pagerState.animateScrollToPage(targetIdx)
+            isProgrammaticScroll = true
+            try {
+                pagerState.animateScrollToPage(targetIdx)
+            } finally {
+                isProgrammaticScroll = false
+            }
         }
     }
 
@@ -863,6 +1076,21 @@ private fun DoseCardsPager(
     val currentIsLoadingNewer by rememberUpdatedState(isLoadingNewer)
     val currentOnLoadOlder by rememberUpdatedState(onLoadOlder)
     val currentOnLoadNewer by rememberUpdatedState(onLoadNewer)
+    val currentCards by rememberUpdatedState(cards)
+    val currentOnCardSettled by rememberUpdatedState(onCardSettled)
+
+    // Sync settled pager card back to weekly calendar when the user swipes manually
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.settledPage }
+            .distinctUntilChanged()
+            .collect { settled ->
+                if (!isProgrammaticScroll) {
+                    currentCards.getOrNull(settled)?.let { card ->
+                        currentOnCardSettled(card.id)
+                    }
+                }
+            }
+    }
 
     // Bidirectional 20-card prefetch when nearing either end of the loaded window
     LaunchedEffect(pagerState, focusTargetCardId) {
@@ -1207,49 +1435,212 @@ private fun DoseSchedulePagerCard(
 }
 
 @Composable
-private fun WeeklyStreakCard(
-    completedDays: Int,
+private fun WeeklyCalendarCard(
+    monthLabel: String,
+    days: List<CalendarDaySummary>,
+    selectedEpochDay: Long,
+    notice: String?,
+    onSelectDay: (Long) -> Unit,
+    onOpenMonthlyCalendar: () -> Unit,
+    onDismissNotice: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(
+    Column(
         modifier = modifier
-            .clearAndSetSemantics {
-                contentDescription = "이번 주 복약 현황, 7일 중 ${completedDays}일 완료"
-            }
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(20.dp))
             .background(YakColors.CardWhite)
-            .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(18.dp))
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
+            .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(20.dp))
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        WEEK_DAYS.forEachIndexed { index, label ->
-            val checked = index < completedDays
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = monthLabel.ifBlank { "이번 주 복약" },
+                fontSize = 15.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = YakColors.TextPrimary,
+            )
+            Box(
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = "월간 캘린더 열기",
+                        onClick = onOpenMonthlyCalendar,
+                    )
+                    .testTag(YakTestTags.HOME_OPEN_MONTHLY_CALENDAR_BTN),
+                contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = label,
-                    fontSize = 12.sp,
-                    fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium,
-                    color = if (checked) YakColors.TextPrimary else YakColors.TextSecondary,
-                )
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(if (checked) YakColors.SafeGreenDark else YakColors.SoftSurfaceChip)
-                        .then(
-                            if (checked) Modifier else Modifier.border(1.dp, YakColors.BorderSubtle, CircleShape),
-                        ),
-                    contentAlignment = Alignment.Center,
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(YakColors.SafeGreenTint)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
                 ) {
-                    if (checked) {
-                        YakCheckIcon(tint = Color.White, modifier = Modifier.size(14.dp))
+                    Text(
+                        text = "월간 캘린더 ›",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = YakColors.OnSafeGreenTint,
+                    )
+                }
+            }
+        }
+
+        if (days.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                days.forEach { day ->
+                    val isSelected = day.epochDay == selectedEpochDay
+                    val weekdayColor = when (day.weekdaySunday0) {
+                        0 -> YakColors.DangerRed
+                        6 -> YakColors.CalendarSaturdayBlue
+                        else -> YakColors.TextSecondary
+                    }
+                    val statusLabel = when (day.status) {
+                        CalendarDayStatus.AllTaken -> "모두 복용"
+                        CalendarDayStatus.Partial -> "일부 복용"
+                        CalendarDayStatus.Missed -> "미복용"
+                        CalendarDayStatus.Upcoming -> "복용 예정"
+                        CalendarDayStatus.NoSchedule -> "일정 없음"
+                    }
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 68.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (isSelected) YakColors.SafeGreenTint else Color.Transparent)
+                            .then(
+                                if (isSelected) {
+                                    Modifier.border(1.5.dp, YakColors.SafeGreen, RoundedCornerShape(12.dp))
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = "${day.date.month}월 ${day.date.day}일 선택",
+                            ) { onSelectDay(day.epochDay) }
+                            .semantics(mergeDescendants = true) {
+                                contentDescription = buildString {
+                                    append("${day.date.month}월 ${day.date.day}일 ")
+                                    append(KOREAN_WEEKDAYS[day.weekdaySunday0])
+                                    append("요일")
+                                    if (day.isToday) append(", 오늘")
+                                    append(", $statusLabel")
+                                }
+                            }
+                            .testTag("${YakTestTags.HOME_WEEKLY_DAY_PREFIX}${day.epochDay}")
+                            .padding(vertical = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+                    ) {
+                        Text(
+                            text = if (day.isToday) "오늘" else KOREAN_WEEKDAYS[day.weekdaySunday0],
+                            fontSize = 10.5.sp,
+                            fontWeight = if (day.isToday || isSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (day.isToday) YakColors.OnSafeGreenTint else weekdayColor,
+                            maxLines = 1,
+                        )
+                        Text(
+                            text = day.date.day.toString(),
+                            fontSize = 14.sp,
+                            fontWeight = if (isSelected || day.isToday) FontWeight.ExtraBold else FontWeight.Bold,
+                            color = when {
+                                isSelected -> YakColors.OnSafeGreenTint
+                                day.weekdaySunday0 == 0 -> YakColors.DangerRed
+                                day.weekdaySunday0 == 6 -> YakColors.CalendarSaturdayBlue
+                                else -> YakColors.TextPrimary
+                            },
+                        )
+                        WeeklyCalendarStatusIndicator(status = day.status)
                     }
                 }
             }
+        }
+
+        notice?.let { message ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(YakColors.SoftSurfaceChip)
+                    .clickable(role = Role.Button, onClick = onDismissNotice)
+                    .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }
+                    .testTag(YakTestTags.HOME_CALENDAR_NOTICE)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = message,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = YakColors.TextSecondary,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "확인",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = YakColors.TextPrimary,
+                    modifier = Modifier.padding(start = 8.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WeeklyCalendarStatusIndicator(status: CalendarDayStatus) {
+    Box(
+        modifier = Modifier.size(16.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        when (status) {
+            CalendarDayStatus.AllTaken -> {
+                Box(
+                    modifier = Modifier
+                        .size(16.dp)
+                        .clip(CircleShape)
+                        .background(YakColors.SafeGreen),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    YakCheckIcon(tint = Color.White, modifier = Modifier.size(10.dp))
+                }
+            }
+            CalendarDayStatus.Partial -> {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(YakColors.WarnYellow),
+                )
+            }
+            CalendarDayStatus.Missed -> {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(YakColors.DangerRed),
+                )
+            }
+            CalendarDayStatus.Upcoming -> {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(YakColors.TextMuted.copy(alpha = 0.45f)),
+                )
+            }
+            CalendarDayStatus.NoSchedule -> Unit
         }
     }
 }

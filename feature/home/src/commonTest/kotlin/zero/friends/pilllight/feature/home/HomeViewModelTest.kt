@@ -95,18 +95,18 @@ class HomeViewModelTest {
         val activeId = vm.state.value.doseCards[3].id
         val upcomingId = vm.state.value.doseCards[4].id
 
-        // Tapping UPCOMING card must be ignored
+        // Tapping UPCOMING card must be ignored (day -1 has all TAKEN => real streak = 1)
         vm.onIntent(HomeIntent.TakeDoseCard(upcomingId))
         advanceUntilIdle()
         assertEquals(6, vm.state.value.primaryMedication?.scheduledOrNull?.remainingDoses)
-        assertEquals(3, vm.state.value.streakDays)
+        assertEquals(1, vm.state.value.streakDays)
 
-        // Tapping ACTIVE card decrements doses, shifts 18:30 -> 20:00, and increments streak
+        // Tapping ACTIVE card decrements doses and shifts 18:30 -> 20:00 (today still has 20:00 pending => real streak stays 1)
         vm.onIntent(HomeIntent.TakeDoseCard(activeId))
         advanceUntilIdle()
 
         assertEquals(5, vm.state.value.primaryMedication?.scheduledOrNull?.remainingDoses)
-        assertEquals(4, vm.state.value.streakDays)
+        assertEquals(1, vm.state.value.streakDays)
         assertEquals(1, alarmScheduler.rescheduledAlarms.size)
         assertEquals(EpochMinute(20 * 60L), alarmScheduler.rescheduledAlarms.first().second) // shifted to 20:00
         val eff = vm.effect.first()
@@ -754,5 +754,64 @@ class HomeViewModelTest {
         val title = vm.state.value.doseCards.single().bagTitle
         assertTrue(!title.startsWith(" + "), "Unexpected leading separator: $title")
         assertEquals("처방 약봉투 + 감기약", title)
+    }
+
+    @Test
+    fun weeklyCalendarSyncsDaySelectionEmptyNoticeWeekShiftAndOpensMonthlyCalendar() = runTest(dispatcher) {
+        val medRepo = FakeMedicationRepository()
+        val todayDay = zero.friends.pilllight.core.model.civilDateToEpochDay(2026, 12, 27) // Sunday
+        val todayStart = EpochMinute(todayDay * 1440L)
+        val day0Slot = todayStart + 8 * 60L
+        val day2Slot = todayStart + 2 * 1440L + 8 * 60L
+        val nextWeekSlot = todayStart + 10 * 1440L + 8 * 60L
+
+        medRepo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("rx-sync"),
+                    prescriptionId = PrescriptionId("rx-sync"),
+                    drug = DrugSummary(ItemSeq("1"), "주간약"),
+                    schedule = DosageSchedule.Scheduled(1, 3, 3, day0Slot),
+                ),
+            ),
+            alarmEpochMinutes = listOf(day0Slot, day2Slot, nextWeekSlot),
+        )
+
+        val vm = HomeViewModel(
+            medicationRepository = medRepo,
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(epochMinutes = todayStart + 7 * 60L, hour = 7, minute = 0),
+        )
+        advanceUntilIdle()
+
+        assertEquals(7, vm.state.value.weeklyDays.size)
+        assertEquals("2026년 12월", vm.state.value.calendarMonthLabel)
+        assertEquals(todayDay, vm.state.value.selectedEpochDay)
+
+        // Selecting a day with a dose card in window focuses that card
+        vm.onIntent(HomeIntent.SelectCalendarDay(todayDay + 2L))
+        advanceUntilIdle()
+        assertEquals(DoseCardId("slot-$day2Slot"), vm.state.value.focusTargetCardId)
+        assertEquals(null, vm.state.value.calendarNotice)
+
+        // Selecting a day without any schedule shows a notice
+        vm.onIntent(HomeIntent.SelectCalendarDay(todayDay + 1L))
+        advanceUntilIdle()
+        assertTrue(vm.state.value.calendarNotice?.contains("예정된 복용 일정이 없어요") == true)
+
+        // Dismiss notice
+        vm.onIntent(HomeIntent.DismissCalendarNotice)
+        assertEquals(null, vm.state.value.calendarNotice)
+
+        // Swiping pager to next week's card shifts weeklyDays to that week
+        vm.onIntent(HomeIntent.OnPagerCardVisible(DoseCardId("slot-$nextWeekSlot")))
+        advanceUntilIdle()
+        assertEquals(todayDay + 10L, vm.state.value.selectedEpochDay)
+        assertEquals("2027년 1월", vm.state.value.calendarMonthLabel)
+        assertTrue(vm.state.value.weeklyDays.any { it.epochDay == todayDay + 10L })
+
+        // OpenMonthlyCalendar passes selectedEpochDay
+        vm.onIntent(HomeIntent.OpenMonthlyCalendar)
+        assertEquals(HomeEffect.NavigateToMonthlyCalendar(initialEpochDay = todayDay + 10L), vm.effect.first())
     }
 }
