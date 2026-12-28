@@ -249,7 +249,7 @@ fun OnboardingScreen(
             Spacer(Modifier.height(10.dp))
 
             Text(
-                text = "약봉투 원본 사진은 서버에 저장되지 않으며 광고·마케팅 알림은 보내지 않아요",
+                text = "꼭 필요한 알림 권한만 받으며 광고·마케팅 알림은 보내지 않아요",
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Medium,
                 lineHeight = 1.48.em,
@@ -324,14 +324,14 @@ fun OnboardingScreen(
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                         ) {
                             Text(
-                                text = "🔒 약봉투 원본 사진과 복약 기록은 기기 밖 서버에 보관되지 않아요",
+                                text = "🔒 약봉투 원본 사진과 복약 기록은 서버에 저장되지 않아요",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 lineHeight = 1.38.em,
                                 color = YakColors.OnSafeGreenTint,
                                 letterSpacing = (-0.2).sp,
                                 modifier = Modifier.clearAndSetSemantics {
-                                    text = AnnotatedString("약봉투 원본 사진과 복약 기록은 기기 밖 서버에 보관되지 않아요")
+                                    text = AnnotatedString("약봉투 원본 사진과 복약 기록은 서버에 저장되지 않아요")
                                 },
                             )
                         }

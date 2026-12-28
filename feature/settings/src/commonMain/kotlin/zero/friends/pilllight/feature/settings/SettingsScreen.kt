@@ -314,7 +314,12 @@ private fun PermissionsCheckCard(
     onClickBattery: () -> Unit,
     onClickCamera: () -> Unit,
 ) {
-    val showCameraRow = permissions.cameraPermission !is CameraPermissionStatus.NotApplicable
+    val cameraBadge = when (permissions.cameraPermission) {
+        CameraPermissionStatus.Granted -> StatusBadgeSpec.Safe("허용됨")
+        CameraPermissionStatus.NotDetermined -> StatusBadgeSpec.Neutral("촬영 시 요청")
+        CameraPermissionStatus.Denied -> StatusBadgeSpec.Caution("꺼짐")
+        CameraPermissionStatus.NotApplicable -> null
+    }
     SettingsCard {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
@@ -325,7 +330,7 @@ private fun PermissionsCheckCard(
                 modifier = Modifier.semantics { heading() },
             )
             Text(
-                text = if (showCameraRow) {
+                text = if (cameraBadge != null) {
                     "제시간에 알림을 받고 약봉투를 찍기 위해 필요한 설정이에요"
                 } else {
                     "제시간에 복약 알림을 받기 위해 필요한 설정이에요"
@@ -366,15 +371,8 @@ private fun PermissionsCheckCard(
             )
         }
 
-        if (showCameraRow) {
+        if (cameraBadge != null) {
             SettingsDivider()
-
-            val cameraBadge = when (permissions.cameraPermission) {
-                CameraPermissionStatus.Granted -> StatusBadgeSpec.Safe("허용됨")
-                CameraPermissionStatus.NotDetermined -> StatusBadgeSpec.Neutral("촬영 시 요청")
-                CameraPermissionStatus.Denied -> StatusBadgeSpec.Caution("꺼짐")
-                CameraPermissionStatus.NotApplicable -> StatusBadgeSpec.Neutral("")
-            }
             SettingsStatusRow(
                 title = "카메라 촬영",
                 subtitle = null,
@@ -681,6 +679,13 @@ private fun SettingsStatusRow(
             modifier = Modifier
                 .clip(StatusBadgeShape)
                 .background(badgeBg)
+                .then(
+                    if (badge is StatusBadgeSpec.Neutral) {
+                        Modifier.border(1.dp, YakColors.BorderSubtle, StatusBadgeShape)
+                    } else {
+                        Modifier
+                    },
+                )
                 .padding(horizontal = 10.dp, vertical = 5.dp),
             contentAlignment = Alignment.Center,
         ) {

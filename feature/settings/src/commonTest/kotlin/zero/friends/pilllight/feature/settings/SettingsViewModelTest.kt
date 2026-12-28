@@ -132,6 +132,42 @@ class SettingsViewModelTest {
         )
         vm.onIntent(SettingsIntent.ClickCameraPermission)
         assertEquals(SettingsEffect.RequestCameraPermission, vm.effect.first())
+
+        vm.onIntent(
+            SettingsIntent.SyncPlatformEnvironment(
+                permissions = DeviceSettingsPermissions(
+                    notificationGranted = true,
+                    cameraPermission = CameraPermissionStatus.Granted,
+                    batteryOptimization = BatteryOptimizationStatus.NotApplicable,
+                ),
+                appVersionName = "1.2.3",
+                privacyPolicyUrl = "",
+            ),
+        )
+        vm.onIntent(SettingsIntent.ClickCameraPermission)
+        assertEquals(
+            SettingsEffect.OpenSystemSettings(SystemSettingsDestination.APP_DETAILS_SETTINGS),
+            vm.effect.first(),
+        )
+
+        // NotApplicable (Android) ignores ClickCameraPermission without emitting any effect
+        vm.onIntent(
+            SettingsIntent.SyncPlatformEnvironment(
+                permissions = DeviceSettingsPermissions(
+                    notificationGranted = true,
+                    cameraPermission = CameraPermissionStatus.NotApplicable,
+                    batteryOptimization = BatteryOptimizationStatus.Restricted,
+                ),
+                appVersionName = "1.2.3",
+                privacyPolicyUrl = "",
+            ),
+        )
+        vm.onIntent(SettingsIntent.ClickCameraPermission)
+        vm.onIntent(SettingsIntent.ClickNotificationPermission)
+        assertEquals(
+            SettingsEffect.OpenSystemSettings(SystemSettingsDestination.NOTIFICATION_SETTINGS),
+            vm.effect.first(),
+        )
     }
 
     @Test

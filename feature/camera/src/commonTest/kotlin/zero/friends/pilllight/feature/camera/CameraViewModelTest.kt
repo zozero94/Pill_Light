@@ -262,8 +262,13 @@ class CameraViewModelTest {
     }
 
     @Test
-    fun `initial error message from scanner fallback shows recoverable error banner`() = runTest(dispatcher) {
+    fun `initial error message from scanner fallback survives denied permission sync`() = runTest(dispatcher) {
         val vm = CameraViewModel(initialErrorMessage = "스캐너 오류")
+        assertEquals("스캐너 오류", vm.state.value.errorMessage)
+        assertFalse(vm.state.value.cameraPermissionGranted)
+
+        // PillLightApp immediately syncs camera permission on fallback entry; error banner must persist
+        vm.onIntent(CameraIntent.SyncCameraPermission(granted = false, requiresSettingsRedirect = false))
         assertEquals("스캐너 오류", vm.state.value.errorMessage)
         assertFalse(vm.state.value.cameraPermissionGranted)
 

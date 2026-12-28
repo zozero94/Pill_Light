@@ -63,6 +63,8 @@ fun MainViewController(): UIViewController {
         var notificationGranted by remember { mutableStateOf(false) }
         var notificationPermissionResultSeq by remember { mutableIntStateOf(0) }
         var cameraPermissionResultSeq by remember { mutableIntStateOf(0) }
+        var isRequestingNotificationPermission by remember { mutableStateOf(false) }
+        var isRequestingCameraPermission by remember { mutableStateOf(false) }
 
         val refreshPermissions: () -> Unit = remember {
             {
@@ -114,18 +116,30 @@ fun MainViewController(): UIViewController {
             notificationPermissionResultSeq = notificationPermissionResultSeq,
             cameraPermissionResultSeq = cameraPermissionResultSeq,
             onRequestNotificationPermission = {
+                if (isRequestingNotificationPermission) return@PillLightApp
+                isRequestingNotificationPermission = true
                 val center = UNUserNotificationCenter.currentNotificationCenter()
                 val options = UNAuthorizationOptionAlert or UNAuthorizationOptionSound or UNAuthorizationOptionBadge
                 center.requestAuthorizationWithOptions(options) { notifOk, _ ->
                     dispatch_async(dispatch_get_main_queue()) {
+                        isRequestingNotificationPermission = false
                         notificationGranted = notifOk
                         notificationPermissionResultSeq += 1
                     }
                 }
             },
             onRequestCameraPermission = {
+                if (isRequestingCameraPermission) return@PillLightApp
+                val latestStatus = readIosCameraPermissionStatus()
+                if (latestStatus == CameraPermissionStatus.Denied || latestStatus == CameraPermissionStatus.Granted) {
+                    cameraSettingsStatus = latestStatus
+                    cameraPermissionResultSeq += 1
+                    return@PillLightApp
+                }
+                isRequestingCameraPermission = true
                 AVCaptureDevice.requestAccessForMediaType(AVMediaTypeVideo) { camOk ->
                     dispatch_async(dispatch_get_main_queue()) {
+                        isRequestingCameraPermission = false
                         cameraSettingsStatus = if (camOk) {
                             CameraPermissionStatus.Granted
                         } else {

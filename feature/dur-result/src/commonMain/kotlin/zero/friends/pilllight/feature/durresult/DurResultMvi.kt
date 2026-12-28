@@ -332,7 +332,7 @@ sealed interface DurResultIntent : UiIntent {
 
 sealed interface DurResultEffect : UiEffect {
     data class AlarmsRegistered(val totalDoses: Int) : DurResultEffect
-    data object NavigateBackToCamera : DurResultEffect
+    data class NavigateBackToCamera(val leaveCurrentResult: Boolean = false) : DurResultEffect
     data object Dismissed : DurResultEffect
     data object NavigateToQuickAdd : DurResultEffect
     data class OpenAddDrugSearch(val existingDrugs: List<BagDrugRef>) : DurResultEffect
@@ -420,22 +420,22 @@ class DurResultViewModel(
                 if (currentState.phase is DurAnalysisPhase.RegisteringAlarms) return
                 analyzeJob?.cancel()
                 reevaluateJob?.cancel()
-                updateState {
-                    when (val p = phase) {
-                        DurAnalysisPhase.Idle,
-                        is DurAnalysisPhase.Scanning,
-                        -> copy(phase = DurAnalysisPhase.Exiting)
-                        is DurAnalysisPhase.Reevaluating ->
-                            copy(phase = DurAnalysisPhase.Settled(p.content, p.generation))
-                        is DurAnalysisPhase.SpinningToResult,
-                        is DurAnalysisPhase.Settled,
-                        is DurAnalysisPhase.Failed,
-                        is DurAnalysisPhase.RegisteringAlarms,
-                        DurAnalysisPhase.Exiting,
-                        -> this
-                    }
+                val shouldLeaveCurrent = when (currentState.phase) {
+                    DurAnalysisPhase.Idle,
+                    is DurAnalysisPhase.Scanning,
+                    is DurAnalysisPhase.Reevaluating,
+                    is DurAnalysisPhase.Exiting,
+                    -> true
+                    is DurAnalysisPhase.SpinningToResult,
+                    is DurAnalysisPhase.Settled,
+                    is DurAnalysisPhase.Failed,
+                    is DurAnalysisPhase.RegisteringAlarms,
+                    -> false
                 }
-                sendEffect(DurResultEffect.NavigateBackToCamera)
+                if (shouldLeaveCurrent) {
+                    updateState { copy(phase = DurAnalysisPhase.Exiting) }
+                }
+                sendEffect(DurResultEffect.NavigateBackToCamera(leaveCurrentResult = shouldLeaveCurrent))
             }
 
             DurResultIntent.DismissWithoutAlarms -> {
@@ -712,7 +712,7 @@ class DurResultViewModel(
                     resolvedConflict = hadConflictBefore,
                 ),
             )
-            sendEffect(DurResultEffect.NavigateBackToCamera)
+            sendEffect(DurResultEffect.NavigateBackToCamera(leaveCurrentResult = true))
             return
         }
 

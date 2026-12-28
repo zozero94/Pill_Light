@@ -50,7 +50,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -178,7 +180,11 @@ class CameraViewModel(
                                 requiresSettingsRedirect = intent.requiresSettingsRedirect,
                             ),
                             flashEnabled = false,
-                            captureState = CameraCaptureState.Idle,
+                            captureState = if (captureState is CameraCaptureState.Capturing) {
+                                CameraCaptureState.Idle
+                            } else {
+                                captureState
+                            },
                             captureTrigger = CaptureTriggerToken.NONE,
                         )
                     }
@@ -363,6 +369,9 @@ fun CameraScreen(
                         textAlign = TextAlign.Center,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.clearAndSetSemantics {
+                            contentDescription = "원본 사진은 서버에 저장되지 않아요"
+                        },
                     )
                 }
 
@@ -432,7 +441,7 @@ fun CameraScreen(
                         .padding(horizontal = 24.dp, vertical = 6.dp)
                         .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(999.dp))
-                        .background(YakColors.DangerRed.copy(alpha = 0.92f))
+                        .background(LightYakColors.dangerRed.copy(alpha = 0.94f))
                         .clickable(
                             role = Role.Button,
                             onClickLabel = "오류 알림 닫기",
@@ -553,6 +562,7 @@ private fun CameraPermissionPromptCard(
             text = "카메라 권한이 필요해요",
             color = Color.White,
             fontSize = 18.sp,
+            modifier = Modifier.semantics { heading() },
             fontWeight = FontWeight.Bold,
             textAlign = TextAlign.Center,
         )

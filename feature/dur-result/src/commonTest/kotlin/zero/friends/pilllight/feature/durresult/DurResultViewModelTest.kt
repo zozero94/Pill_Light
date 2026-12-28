@@ -140,7 +140,7 @@ class DurResultViewModelTest {
     }
 
     @Test
-    fun scanFailureStopsRouletteShowsErrorAndRetryResetsPhaseToIdle() = runTest(dispatcher) {
+    fun scanFailureStopsRouletteShowsErrorAndRetryKeepsFailedPhase() = runTest(dispatcher) {
         val failingScanner = object : BagScannerRepository {
             override suspend fun scanLatestCapturedBag(
                 onStageChanged: (BagScanStage) -> Unit,
@@ -171,7 +171,7 @@ class DurResultViewModelTest {
         advanceUntilIdle()
         assertTrue(vm.state.value.phase is DurAnalysisPhase.Failed)
         assertFalse(vm.state.value.isRouletteSpinning)
-        assertEquals(DurResultEffect.NavigateBackToCamera, vm.effect.first())
+        assertEquals(DurResultEffect.NavigateBackToCamera(leaveCurrentResult = false), vm.effect.first())
     }
 
     @Test
@@ -569,12 +569,12 @@ class DurResultViewModelTest {
         testScheduler.runCurrent()
         assertTrue(vm.state.value.phase is DurAnalysisPhase.Exiting)
         assertFalse(vm.state.value.isRouletteSpinning)
-        assertEquals(listOf<DurResultEffect>(DurResultEffect.NavigateBackToCamera), effects)
+        assertEquals(listOf<DurResultEffect>(DurResultEffect.NavigateBackToCamera(leaveCurrentResult = true)), effects)
 
         gate.complete(ScannedPrescription(listOf(DrugSummary(ItemSeq("1"), "약")), dailyCount = 3, totalDays = 3))
         advanceUntilIdle()
         assertTrue(vm.state.value.phase is DurAnalysisPhase.Exiting)
-        assertEquals(listOf<DurResultEffect>(DurResultEffect.NavigateBackToCamera), effects)
+        assertEquals(listOf<DurResultEffect>(DurResultEffect.NavigateBackToCamera(leaveCurrentResult = true)), effects)
     }
 
     @Test
@@ -606,7 +606,7 @@ class DurResultViewModelTest {
         advanceUntilIdle()
 
         assertTrue(vm.state.value.phase is DurAnalysisPhase.Exiting)
-        assertEquals(listOf<DurResultEffect>(DurResultEffect.NavigateBackToCamera), effects)
+        assertEquals(listOf<DurResultEffect>(DurResultEffect.NavigateBackToCamera(leaveCurrentResult = true)), effects)
     }
 
     @Test
@@ -1058,6 +1058,90 @@ class DurResultViewModelTest {
 
         assertTrue(vm.state.value.phase is DurAnalysisPhase.Settled)
         assertEquals(listOf(DrugSummary(ItemSeq("1"), "오티렌정")), vm.state.value.prescription?.drugs)
-        assertEquals(DurResultEffect.NavigateBackToCamera, vm.effect.first())
+        assertEquals(DurResultEffect.NavigateBackToCamera(leaveCurrentResult = false), vm.effect.first())
+    }
+
+    @Test
+    fun retryCaptureDuringReevaluatingExitsInsteadOfSettlingWithStaleDurResult() = runTest(dispatcher) {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var blockCatalog = false
+        val catalog = object : zero.friends.pilllight.domain.repository.DrugCatalogRepository {
+            override suspend fun getAllDrugs() = emptyList<DrugSummary>()
+            override suspend fun getContraindicationPairs(): Set<Pair<IngredientCode, IngredientCode>> {
+                if (blockCatalog) gate.await()
+                return emptySet()
+            }
+        }
+        val vm = DurResultViewModel(
+            bagScannerRepository = FakeBagScannerRepository(
+                ScannedPrescription(
+                    drugs = listOf(DrugSummary(ItemSeq("1"), "오티렌정")),
+                    dailyCount = 3,
+                    totalDays = 3,
+                ),
+            ),
+            medicationRepository = FakeMedicationRepository(),
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(catalog),
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(10 * 60L), hour = 10, minute = 0),
+        )
+        vm.onIntent(DurResultIntent.StartAnalysis)
+        advanceUntilIdle()
+        vm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+        advanceUntilIdle()
+
+        blockCatalog = true
+        vm.onIntent(DurResultIntent.AddRecognizedDrug(DrugSummary(ItemSeq("2"), "타이레놀정")))
+        testScheduler.runCurrent()
+        assertTrue(vm.state.value.phase is DurAnalysisPhase.Reevaluating)
+
+        vm.onIntent(DurResultIntent.RetryCapture)
+        testScheduler.runCurrent()
+        assertTrue(vm.state.value.phase is DurAnalysisPhase.Exiting)
+        assertEquals(DurResultEffect.NavigateBackToCamera(leaveCurrentResult = true), vm.effect.first())
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.phase is DurAnalysisPhase.Exiting)
+    }
+
+    @Test
+    fun removingLastDrugTransitionsToExitingAndRequestsCameraLeavingCurrentResult() = runTest(dispatcher) {
+        val vm = DurResultViewModel(
+            bagScannerRepository = FakeBagScannerRepository(
+                ScannedPrescription(
+                    drugs = listOf(DrugSummary(ItemSeq("1"), "오티렌정", IngredientCode("C1"), "애엽")),
+                    dailyCount = 3,
+                    totalDays = 3,
+                ),
+            ),
+            medicationRepository = FakeMedicationRepository(),
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(10 * 60L), hour = 10, minute = 0),
+        )
+        val effects = mutableListOf<DurResultEffect>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.effect.collect { effects += it }
+        }
+        vm.onIntent(DurResultIntent.StartAnalysis)
+        advanceUntilIdle()
+        vm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+        advanceUntilIdle()
+
+        vm.onIntent(DurResultIntent.RemoveRecognizedDrug(ItemSeq("1")))
+        advanceUntilIdle()
+
+        assertTrue(vm.state.value.phase is DurAnalysisPhase.Exiting)
+        assertEquals(
+            listOf(
+                DurResultEffect.WrongDrugRemoved(
+                    remainingCount = 0,
+                    wasMfdsMatched = true,
+                    resolvedConflict = false,
+                ),
+                DurResultEffect.NavigateBackToCamera(leaveCurrentResult = true),
+            ),
+            effects,
+        )
     }
 }

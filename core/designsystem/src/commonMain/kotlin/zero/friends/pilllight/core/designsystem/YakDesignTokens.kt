@@ -266,7 +266,6 @@ object YakTestTags {
     const val CAMERA_GALLERY_BTN = "camera_gallery_btn"
     const val CAMERA_PERMISSION_BTN = "camera_permission_btn"
     const val CAMERA_ERROR_BANNER = "camera_error_banner"
-    const val CAMERA_MANUAL_FALLBACK_BTN = "camera_manual_fallback_btn"
 
     const val DUR_ROULETTE_STAGE = "dur_roulette_stage"
     const val DUR_SIGNAL_HEADLINE = "dur_signal_headline"

@@ -55,7 +55,6 @@ import zero.friends.pilllight.feature.camera.CameraEffect
 import zero.friends.pilllight.feature.camera.CameraIntent
 import zero.friends.pilllight.feature.camera.CameraScreen
 import zero.friends.pilllight.feature.camera.CameraViewModel
-import zero.friends.pilllight.feature.durresult.DurAnalysisPhase
 import zero.friends.pilllight.feature.durresult.DurResultEffect
 import zero.friends.pilllight.feature.durresult.DurResultIntent
 import zero.friends.pilllight.feature.durresult.DurResultScreen
@@ -319,7 +318,7 @@ fun PillLightApp(
     val currentOnOpenAppSettings by rememberUpdatedState(onOpenAppSettings)
     val currentOnOpenExternalUrl by rememberUpdatedState(onOpenExternalUrl)
     val currentOnDarkSystemBarsChanged by rememberUpdatedState(onDarkSystemBarsChanged)
-    val cameraProvider = remember { CameraPreviewRegistry.current() }
+    val cameraProvider = CameraPreviewRegistry.current()
 
     val themeMode by remember(appComponent) {
         appComponent.observeThemeMode()
@@ -365,6 +364,7 @@ fun PillLightApp(
     val isQuickSearchOpen = quickSearchModal !is QuickSearchModalState.Hidden
 
     val openInAppFallbackCamera: (String?) -> Unit = { initialError ->
+        quickSearchModal = QuickSearchModalState.Hidden
         scannerCancelRouteName = null
         fallbackCameraInitialError = initialError
         fallbackAutoPromptedSessionId = -1
@@ -374,6 +374,7 @@ fun PillLightApp(
 
     val launchDocumentScanner = cameraProvider.rememberDocumentScannerLauncher(
         onScanned = { bytes ->
+            quickSearchModal = QuickSearchModalState.Hidden
             scannerCancelRouteName = null
             if (bytes.isEmpty()) {
                 AnalyticsRegistry.current().recordNonFatal("document_scanner", "empty_scan_bytes")
@@ -409,18 +410,21 @@ fun PillLightApp(
         },
     )
 
-    val startBagScan: (MainSubRoute, MainSubRoute?) -> Unit = { returnRouteOnFallback, navigateOnCancelTo ->
+    val startBagScan: (MainSubRoute, MainSubRoute?) -> Unit = { returnRouteOnFallback, backgroundRouteWhileScanning ->
         cameraReturnRouteName = returnRouteOnFallback.name
-        scannerCancelRouteName = navigateOnCancelTo?.name
+        scannerCancelRouteName = backgroundRouteWhileScanning?.name
         if (cameraProvider.supportsNativeDocumentScanner) {
-            if (navigateOnCancelTo != null) {
-                mainSubRouteName = navigateOnCancelTo.name
+            if (backgroundRouteWhileScanning != null) {
+                mainSubRouteName = backgroundRouteWhileScanning.name
             }
             launchDocumentScanner()
         } else {
             openInAppFallbackCamera(null)
         }
     }
+    val latestStartBagScan by rememberUpdatedState(startBagScan)
+    val latestCameraSettingsStatus by rememberUpdatedState(cameraSettingsStatus)
+    val latestCameraPermissionFlow by rememberUpdatedState(cameraPermissionFlow)
 
     LaunchedEffect(initialCameraGranted) {
         if (initialCameraGranted) {
@@ -623,7 +627,7 @@ fun PillLightApp(
                             when (eff) {
                                 HomeEffect.NavigateToCamera -> {
                                     AnalyticsRegistry.current().logEvent("home_open_camera")
-                                    startBagScan(MainSubRoute.HOME, null)
+                                    latestStartBagScan(MainSubRoute.HOME, null)
                                 }
 
                                 HomeEffect.NavigateToMyBags -> {
@@ -762,7 +766,7 @@ fun PillLightApp(
 
                                 MyBagsEffect.NavigateToCamera -> {
                                     AnalyticsRegistry.current().logEvent("my_bags_open_camera")
-                                    startBagScan(MainSubRoute.MY_BAGS, null)
+                                    latestStartBagScan(MainSubRoute.MY_BAGS, null)
                                 }
 
                                 is MyBagsEffect.NavigateToQuickAdd -> {
@@ -893,7 +897,9 @@ fun PillLightApp(
                     }
                     CompositionLocalProvider(LocalViewModelStoreOwner provides cameraScopedOwner) {
                     val cameraVm: CameraViewModel = viewModel(key = cameraStoreKey) {
-                        appComponent.cameraViewModelFactory(fallbackCameraInitialError)
+                        val initialError = fallbackCameraInitialError
+                        fallbackCameraInitialError = null
+                        appComponent.cameraViewModelFactory(initialError)
                     }
                     val cameraState by cameraVm.state.collectAsState()
                     val launchGallery = cameraProvider.rememberGalleryLauncher(
@@ -962,10 +968,14 @@ fun PillLightApp(
 
                                 CameraEffect.RequestCameraPermission -> {
                                     AnalyticsRegistry.current().logEvent("camera_permission_requested")
+                                    val liveFlow = latestCameraPermissionFlow
+                                    if (liveFlow == InAppCameraPermissionFlow.AWAITING_SYSTEM_RESULT) {
+                                        return@collect
+                                    }
                                     val requester = currentOnRequestCameraPermission
                                     val shouldOpenSettings =
-                                        cameraSettingsStatus == CameraPermissionStatus.Denied ||
-                                            cameraPermissionFlow == InAppCameraPermissionFlow.DENIED_REQUIRES_SETTINGS ||
+                                        latestCameraSettingsStatus == CameraPermissionStatus.Denied ||
+                                            liveFlow == InAppCameraPermissionFlow.DENIED_REQUIRES_SETTINGS ||
                                             requester == null
                                     if (shouldOpenSettings) {
                                         AnalyticsRegistry.current().logEvent(
@@ -1120,13 +1130,13 @@ fun PillLightApp(
                                     mainSubRouteName = MainSubRoute.HOME.name
                                 }
 
-                                DurResultEffect.NavigateBackToCamera -> {
-                                    val cancelRoute = if (durVm.state.value.phase is DurAnalysisPhase.Exiting) {
+                                is DurResultEffect.NavigateBackToCamera -> {
+                                    val backgroundRoute = if (eff.leaveCurrentResult) {
                                         latestCameraReturnRoute
                                     } else {
                                         null
                                     }
-                                    startBagScan(latestCameraReturnRoute, cancelRoute)
+                                    latestStartBagScan(latestCameraReturnRoute, backgroundRoute)
                                 }
 
                                 DurResultEffect.Dismissed -> {
