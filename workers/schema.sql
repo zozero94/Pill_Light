@@ -100,3 +100,11 @@ CREATE TABLE IF NOT EXISTS ocr_corrections (
 );
 
 CREATE INDEX IF NOT EXISTS idx_ocr_corrections_last_seen ON ocr_corrections(last_seen_at);
+
+CREATE TABLE IF NOT EXISTS drug_dur_info (
+  item_seq TEXT PRIMARY KEY,
+  ingr_codes TEXT NOT NULL DEFAULT '',
+  ingr_kor_name TEXT NOT NULL DEFAULT '',
+  efficacy_group TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL
+);

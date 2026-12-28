@@ -7,11 +7,13 @@ import {
   extractDosageFormCategory,
   extractDosageNumbers,
   extractHangulJungseongSkeleton,
+  extractIngredientLookupKeys,
   extractReleaseModifier,
   isExportOnlyDrugName,
   isLegacyBroadEfficacyGroup,
   isNonPillDosageForm,
   isSingleCharOcrTypoCandidate,
+  isVerifiedDurIngredientCode,
   isVerifiedProductNameMatch,
   normalizeDrugClassLabel,
   parsePrimaryMaterialName,
@@ -21,6 +23,7 @@ import {
   resolveRepresentativeBagDosage,
   sanitizeDrugName,
   sanitizeEfficacyGroup,
+  splitDurIngredientCodes,
   stripDosageSuffix,
   stripLeadingDrugClass,
   summarizeEasyDrugEfficacy,
@@ -793,4 +796,21 @@ test("square-bracket ingredients, underscore unit suffixes, inhalers, and export
   assert.equal(sanitizeDrugName("벤토린네뷸2.5mg_(2.5mg/2.5mL)"), "벤토린네뷸2.5mg");
   assert.equal(sanitizeDrugName("시네츄라시럽_(15㎖)"), "시네츄라시럽");
   assert.equal(sanitizeDrugName("삼아세트아미노펜정(0.3g)"), "삼아세트아미노펜정(0.3g)");
+
+  // 6) 복합제 DUR 성분코드 분리 및 영문·한글 염 정규화(무기염 보존)
+  assert.deepEqual(splitDurIngredientCodes("D000111|D000222|MFDS_123|DUR_NONE_456|D000111"), ["D000111", "D000222"]);
+  assert.equal(isVerifiedDurIngredientCode("DUR_NONE_201206163"), false);
+  assert.equal(isVerifiedDurIngredientCode("D000762"), true);
+  assert.deepEqual(extractIngredientLookupKeys("Amlodipine Besylate/Chlorthalidone"), {
+    exact: ["amlodipinebesylate", "chlorthalidone"],
+    base: ["amlodipine", "chlorthalidone"],
+  });
+  assert.deepEqual(extractIngredientLookupKeys("Sodium Chloride"), {
+    exact: ["sodiumchloride"],
+    base: ["sodiumchloride"],
+  });
+  assert.deepEqual(extractIngredientLookupKeys("에르도스테인·아세트아미노펜염산염"), {
+    exact: ["에르도스테인", "아세트아미노펜염산염"],
+    base: ["에르도스테인", "아세트아미노펜"],
+  });
 });

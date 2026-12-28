@@ -19,6 +19,26 @@ type FakeDrugRow = {
 
 type MockD1Options = {
   drugs?: FakeDrugRow[];
+  drugMaster?: Array<{
+    item_seq: string;
+    item_name: string;
+    stem: string;
+    stem_len: number;
+    form_cat: string;
+    is_er: number;
+    dosage_key: string;
+    ingr_name: string;
+    drug_class: string;
+    pill_image_url: string | null;
+    permit_date: string | null;
+  }>;
+  drugDurInfo?: Array<{
+    item_seq: string;
+    ingr_codes: string;
+    ingr_kor_name: string;
+    efficacy_group: string;
+  }>;
+  syncState?: Array<{ sync_key: string; cursor_page: number }>;
   durRules?: Array<{ ingr_code_a: string; ingr_code_b: string; reason: string }>;
   quotaCount?: number;
   failQuota?: boolean;
@@ -42,6 +62,9 @@ function createMockCtx() {
 
 function createMockD1(options: MockD1Options = {}) {
   const drugs = [...(options.drugs ?? [])];
+  const drugMaster = [...(options.drugMaster ?? [])];
+  const drugDurInfo = [...(options.drugDurInfo ?? [])];
+  const syncState = [...(options.syncState ?? [])];
   const durRules = [...(options.durRules ?? [])];
   const quotas = new Map<string, number>();
   const correctionWrites: unknown[][] = [];
@@ -67,9 +90,26 @@ function createMockD1(options: MockD1Options = {}) {
         const seq = String(bound[0] ?? "");
         return (drugs.find((d) => d.item_seq === seq) ?? null) as T | null;
       }
+      if (sql.includes("FROM drug_dur_info") && sql.includes("WHERE item_seq = ?1")) {
+        const seq = String(bound[0] ?? "");
+        return (drugDurInfo.find((d) => d.item_seq === seq) ?? null) as T | null;
+      }
       return null;
     },
     async all<T = Record<string, unknown>>(): Promise<{ results: T[] }> {
+      if (sql.includes("FROM sync_state")) {
+        const keys = new Set(bound.map(String));
+        return { results: syncState.filter((r) => keys.has(r.sync_key)) as T[] };
+      }
+      if (sql.includes("FROM drug_master")) {
+        if (sql.includes("WHERE stem = ?1")) {
+          const stem = String(bound[0] ?? "");
+          return { results: drugMaster.filter((r) => r.stem === stem) as T[] };
+        }
+        const start = String(bound[0] ?? "");
+        const end = String(bound[1] ?? "\uffff");
+        return { results: drugMaster.filter((r) => r.item_name >= start && r.item_name < end) as T[] };
+      }
       if (sql.includes("FROM drugs")) {
         const start = String(bound[0] ?? "");
         const end = String(bound[1] ?? "\uffff");
@@ -102,11 +142,11 @@ function createMockD1(options: MockD1Options = {}) {
       prepare(sql: string) {
         return makeStmt(sql);
       },
-      async batch(stmts: Array<{ run: () => Promise<unknown> }>) {
+      async batch(stmts: Array<{ all: () => Promise<unknown>; run: () => Promise<unknown> }>) {
         if (options.failBatch) {
           throw new Error("D1_ERROR: free tier daily row write limit exceeded");
         }
-        return Promise.all(stmts.map((s) => s.run()));
+        return Promise.all(stmts.map((s) => s.all()));
       },
     } as unknown as D1Database,
     correctionWrites,
@@ -550,6 +590,77 @@ test("scheduled() handles D1 quota outage gracefully without calling external AP
       ctx,
     );
     assert.equal(fetchCalls, 0);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("POST /v1/drugs/enrich resolves multi-ingredient DUR rules from D1 with zero MFDS calls when dur_master_ready", async () => {
+  const { db } = createMockD1({
+    syncState: [
+      { sync_key: "efcy_master_ready", cursor_page: 1 },
+      { sync_key: "dur_master_ready", cursor_page: 1 },
+    ],
+    drugMaster: [
+      {
+        item_seq: "201905956",
+        item_name: "트루셋정40/5/12.5밀리그램",
+        stem: "트루셋",
+        stem_len: 3,
+        form_cat: "TABLET",
+        is_er: 0,
+        dosage_key: "40/5/12.5",
+        ingr_name: "Amlodipine Besylate·Chlorthalidone·Telmisartan",
+        drug_class: "혈압강하제",
+        pill_image_url: null,
+        permit_date: "20190101",
+      },
+    ],
+    drugDurInfo: [
+      {
+        item_seq: "201905956",
+        ingr_codes: "D000111|D000222",
+        ingr_kor_name: "암로디핀·텔미사르탄",
+        efficacy_group: "혈압강하제",
+      },
+    ],
+    durRules: [
+      {
+        ingr_code_a: "D000222",
+        ingr_code_b: "D000999",
+        reason: "고칼륨혈증 위험",
+      },
+    ],
+  });
+  const { ctx, flush } = createMockCtx();
+  let fetchCalls = 0;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    fetchCalls += 1;
+    throw new Error("should not call external MFDS API when dur_master_ready is enabled");
+  };
+  try {
+    const res = await worker.fetch(
+      new Request("https://edge.test/v1/drugs/enrich", {
+        method: "POST",
+        headers: { "content-type": "application/json", "CF-Connecting-IP": "1.2.3.4" },
+        body: JSON.stringify({ itemSeq: "201905956", name: "트루셋정40/5/12.5밀리그램" }),
+      }),
+      createEnv(db),
+      ctx,
+    );
+    await flush();
+    assert.equal(res.status, 200);
+    assert.equal(fetchCalls, 0);
+    const body = (await res.json()) as {
+      drug: { ingredientCode: string; efficacyGroup: string };
+      contraindicationPairs: Array<{ codeA: string; codeB: string; reason: string }>;
+    };
+    assert.equal(body.drug.ingredientCode, "D000111|D000222");
+    assert.equal(body.drug.efficacyGroup, "혈압강하제");
+    assert.deepEqual(body.contraindicationPairs, [
+      { codeA: "D000222", codeB: "D000999", reason: "고칼륨혈증 위험" },
+    ]);
   } finally {
     globalThis.fetch = origFetch;
   }

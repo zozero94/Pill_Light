@@ -971,3 +971,124 @@ export function parsePrimaryMaterialName(materialName: string): string {
   }
   return names.join("·");
 }
+
+const SYNTHETIC_INGR_CODE_PREFIXES = ["MFDS_", "OCR_", "DUR_NONE_", "HTFS_"];
+
+export function isVerifiedDurIngredientCode(code: string | null | undefined): boolean {
+  const trimmed = (code ?? "").trim();
+  if (!trimmed) return false;
+  return !SYNTHETIC_INGR_CODE_PREFIXES.some((prefix) => trimmed.startsWith(prefix));
+}
+
+export function splitDurIngredientCodes(rawCode: string | null | undefined): string[] {
+  if (!rawCode) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of rawCode.split(/[|,;]+/)) {
+    const code = part.trim();
+    if (!code || !isVerifiedDurIngredientCode(code) || seen.has(code)) continue;
+    seen.add(code);
+    out.push(code);
+  }
+  return out;
+}
+
+const INORGANIC_SALT_EXACT_NAMES = new Set([
+  "sodiumchloride",
+  "potassiumchloride",
+  "calciumchloride",
+  "magnesiumchloride",
+  "magnesiumsulfate",
+  "sodiumbicarbonate",
+  "calciumcarbonate",
+  "magnesiumcarbonate",
+  "potassiumcitrate",
+  "sodiumcitrate",
+  "calciumphosphate",
+  "zincsulfate",
+  "ferroussulfate",
+  "염화나트륨",
+  "염화칼륨",
+  "염화칼슘",
+  "염화마그네슘",
+  "황산마그네슘",
+  "탄산수소나트륨",
+  "탄산칼슘",
+  "탄산마그네슘",
+  "시트르산칼륨",
+  "시트르산나트륨",
+  "인산칼슘",
+  "황산아연",
+  "황산철",
+]);
+
+const ENGLISH_SALT_SUFFIX_REGEX =
+  /(?:dihydrochloride|hydrochloride|hydrobromide|hemifumarate|fumarate|besylate|besilate|mesylate|mesilate|tosylate|maleate|tartrate|citrate|sulfate|sulphate|phosphate|succinate|acetate|benzoate|gluconate|lactate|oxalate|stearate|carbonate|bicarbonate|nitrate|chloride|bromide|iodide|trihydrate|dihydrate|monohydrate|hemihydrate|sesquihydrate|hydrate|anhydrous|sodium|potassium|calcium|magnesium|hcl)+$/i;
+
+const KOREAN_SALT_SUFFIX_REGEX =
+  /(?:브롬화수소산염|말레산염|염산염|황산염|인산염|시트르산염|푸마르산염|베실산염|베실레이트|메실산염|메실레이트|타르타르산염|아세트산염|숙시네이트|칼슘삼수화물|삼수화물|일수화물|이수화물|반수화물|수화물|무수물|나트륨|칼륨|칼슘|마그네슘)+$/;
+
+function normalizeSingleIngredientKey(raw: string): string {
+  return raw
+    .normalize("NFC")
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, "")
+    .replace(/\[[^\]]*\]/g, "")
+    .replace(/[\s·•.,;_'"\-]+/g, "")
+    .trim();
+}
+
+export function extractIngredientLookupKeys(raw: string): { exact: string[]; base: string[] } {
+  const exactSet = new Set<string>();
+  const baseSet = new Set<string>();
+  if (!raw) return { exact: [], base: [] };
+
+  const segments = raw
+    .split(/[·/+;,|]+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 2);
+
+  for (const seg of segments) {
+    const cleaned = normalizeSingleIngredientKey(seg);
+    if (cleaned.length < 2) continue;
+    exactSet.add(cleaned);
+
+    if (INORGANIC_SALT_EXACT_NAMES.has(cleaned)) {
+      baseSet.add(cleaned);
+      continue;
+    }
+
+    const stripped = cleaned
+      .replace(ENGLISH_SALT_SUFFIX_REGEX, "")
+      .replace(KOREAN_SALT_SUFFIX_REGEX, "");
+    if (stripped.length >= 3) {
+      baseSet.add(stripped);
+    } else {
+      baseSet.add(cleaned);
+    }
+  }
+
+  return {
+    exact: Array.from(exactSet),
+    base: Array.from(baseSet),
+  };
+}
+
+export function extractBracketIngredientTokens(itemName: string): string[] {
+  if (!itemName) return [];
+  const out: string[] = [];
+  const regex = /[(\[]([^()[\]]{2,})[)\]]/g;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(itemName)) !== null) {
+    const inner = (match[1] ?? "").trim();
+    if (!inner || /^(?:수출|군납|주|유|합)/.test(inner) || /^\d/.test(inner)) continue;
+    if (!/[가-힣]{2,}/.test(inner)) continue;
+    for (const part of inner.split(/[·/+;,]+/)) {
+      const token = part.replace(/\([^)]*\)/g, "").trim();
+      if (token.length >= 2 && /[가-힣]{2,}/.test(token)) {
+        out.push(token);
+      }
+    }
+  }
+  return out;
+}

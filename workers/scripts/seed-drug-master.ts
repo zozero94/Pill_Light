@@ -223,7 +223,7 @@ async function main(): Promise<void> {
         .split("/")
         .map((s) => s.trim())
         .filter(Boolean)
-        .slice(0, 2)
+        .slice(0, 6)
         .join("·");
       const drugClass = pill?.className || normalizeDrugClassLabel(str(item.PRDUCT_TYPE));
       const pillImageUrl = pill?.imageUrl || str(item.BIG_PRDT_IMG_URL) || null;
