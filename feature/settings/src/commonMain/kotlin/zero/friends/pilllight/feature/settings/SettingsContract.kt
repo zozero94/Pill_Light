@@ -78,5 +78,6 @@ sealed interface SettingsIntent : UiIntent {
 sealed interface SettingsEffect : UiEffect {
     data object NavigateBack : SettingsEffect
     data class OpenSystemSettings(val destination: SystemSettingsDestination) : SettingsEffect
+    data object RequestCameraPermission : SettingsEffect
     data class OpenExternalUrl(val url: String) : SettingsEffect
 }

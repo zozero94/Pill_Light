@@ -9,6 +9,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import zero.friends.pilllight.core.model.AppThemeMode
 import zero.friends.pilllight.core.model.BatteryOptimizationStatus
+import zero.friends.pilllight.core.model.CameraPermissionStatus
 import zero.friends.pilllight.core.model.SystemSettingsDestination
 import zero.friends.pilllight.core.model.isSafeExternalWebUrl
 import zero.friends.pilllight.core.mvi.MviViewModel
@@ -98,7 +99,14 @@ class SettingsViewModel(
             }
 
             SettingsIntent.ClickCameraPermission -> {
-                sendEffect(SettingsEffect.OpenSystemSettings(SystemSettingsDestination.APP_DETAILS_SETTINGS))
+                when (currentState.permissions.cameraPermission) {
+                    CameraPermissionStatus.NotApplicable -> Unit
+                    CameraPermissionStatus.NotDetermined ->
+                        sendEffect(SettingsEffect.RequestCameraPermission)
+                    CameraPermissionStatus.Granted,
+                    CameraPermissionStatus.Denied,
+                    -> sendEffect(SettingsEffect.OpenSystemSettings(SystemSettingsDestination.APP_DETAILS_SETTINGS))
+                }
             }
 
             is SettingsIntent.SelectThemeMode -> updateThemeMode(intent.mode)

@@ -58,7 +58,6 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
-import zero.friends.pilllight.core.designsystem.YakCameraIcon
 import zero.friends.pilllight.core.designsystem.YakColors
 import zero.friends.pilllight.core.designsystem.YakTestTags
 import zero.friends.pilllight.core.designsystem.YakTrafficLightEmblem
@@ -66,13 +65,6 @@ import zero.friends.pilllight.core.mvi.MviViewModel
 import zero.friends.pilllight.core.mvi.UiEffect
 import zero.friends.pilllight.core.mvi.UiIntent
 import zero.friends.pilllight.core.mvi.UiState
-
-data class PermissionGrantStatus(
-    val cameraGranted: Boolean = false,
-    val notificationGranted: Boolean = false,
-) {
-    val allRequiredGranted: Boolean get() = cameraGranted && notificationGranted
-}
 
 sealed interface PermissionPromptState {
     data object NotRequestedYet : PermissionPromptState
@@ -90,12 +82,10 @@ sealed interface OnboardingStep {
 
 data class OnboardingUiState(
     val step: OnboardingStep = OnboardingStep.Splash,
-    val permissions: PermissionGrantStatus = PermissionGrantStatus(),
+    val notificationGranted: Boolean = false,
 ) : UiState {
     val splashCompleted: Boolean get() = step !is OnboardingStep.Splash
-    val cameraGranted: Boolean get() = permissions.cameraGranted
-    val notificationGranted: Boolean get() = permissions.notificationGranted
-    val allRequiredGranted: Boolean get() = permissions.allRequiredGranted
+    val allRequiredGranted: Boolean get() = notificationGranted
     val hasRequestedPermissions: Boolean
         get() = when (val s = step) {
             is OnboardingStep.Permissions -> s.promptState != PermissionPromptState.NotRequestedYet
@@ -110,7 +100,6 @@ sealed interface OnboardingIntent : UiIntent {
     data object CompleteSplash : OnboardingIntent
 
     data class SyncInitialPermissions(
-        val cameraGranted: Boolean,
         val notificationGranted: Boolean,
     ) : OnboardingIntent
 
@@ -123,19 +112,13 @@ sealed interface OnboardingIntent : UiIntent {
     data object ConfirmOpenSettings : OnboardingIntent
 
     data class OnPermissionsResult(
-        val cameraGranted: Boolean,
         val notificationGranted: Boolean,
     ) : OnboardingIntent
 }
 
-enum class AppSettingsTarget {
-    APP_SETTINGS,
-    NOTIFICATION_SETTINGS,
-}
-
 sealed interface OnboardingEffect : UiEffect {
-    data object RequestSystemPermissions : OnboardingEffect
-    data class OpenAppSettings(val target: AppSettingsTarget) : OnboardingEffect
+    data object RequestNotificationPermission : OnboardingEffect
+    data object OpenNotificationSettings : OnboardingEffect
     data object ContinueToHome : OnboardingEffect
 }
 
@@ -156,17 +139,13 @@ class OnboardingViewModel : MviViewModel<OnboardingUiState, OnboardingIntent, On
             }
 
             is OnboardingIntent.SyncInitialPermissions -> {
-                val updated = PermissionGrantStatus(
-                    cameraGranted = intent.cameraGranted,
-                    notificationGranted = intent.notificationGranted,
-                )
                 updateState {
-                    val nextStep = if (step is OnboardingStep.Permissions && updated.allRequiredGranted) {
+                    val nextStep = if (step is OnboardingStep.Permissions && intent.notificationGranted) {
                         OnboardingStep.Completed
                     } else {
                         step
                     }
-                    copy(step = nextStep, permissions = updated)
+                    copy(step = nextStep, notificationGranted = intent.notificationGranted)
                 }
             }
 
@@ -175,7 +154,7 @@ class OnboardingViewModel : MviViewModel<OnboardingUiState, OnboardingIntent, On
                     updateState { copy(step = OnboardingStep.Completed) }
                     sendEffect(OnboardingEffect.ContinueToHome)
                 } else {
-                    sendEffect(OnboardingEffect.RequestSystemPermissions)
+                    sendEffect(OnboardingEffect.RequestNotificationPermission)
                 }
             }
 
@@ -187,26 +166,17 @@ class OnboardingViewModel : MviViewModel<OnboardingUiState, OnboardingIntent, On
             OnboardingIntent.DismissSettingsDialog -> dismissSettingsDialog()
 
             OnboardingIntent.ConfirmOpenSettings -> {
-                val target = if (currentState.cameraGranted && !currentState.notificationGranted) {
-                    AppSettingsTarget.NOTIFICATION_SETTINGS
-                } else {
-                    AppSettingsTarget.APP_SETTINGS
-                }
                 dismissSettingsDialog()
-                sendEffect(OnboardingEffect.OpenAppSettings(target))
+                sendEffect(OnboardingEffect.OpenNotificationSettings)
             }
 
             is OnboardingIntent.OnPermissionsResult -> {
-                val updated = PermissionGrantStatus(
-                    cameraGranted = intent.cameraGranted,
-                    notificationGranted = intent.notificationGranted,
-                )
                 var enteredMainNow = false
                 updateState {
                     val nextStep = when (step) {
                         is OnboardingStep.Splash, OnboardingStep.Completed -> step
                         is OnboardingStep.Permissions -> {
-                            if (updated.allRequiredGranted) {
+                            if (intent.notificationGranted) {
                                 enteredMainNow = true
                                 OnboardingStep.Completed
                             } else {
@@ -214,7 +184,7 @@ class OnboardingViewModel : MviViewModel<OnboardingUiState, OnboardingIntent, On
                             }
                         }
                     }
-                    copy(step = nextStep, permissions = updated)
+                    copy(step = nextStep, notificationGranted = intent.notificationGranted)
                 }
                 if (enteredMainNow) {
                     sendEffect(OnboardingEffect.ContinueToHome)
@@ -267,7 +237,7 @@ fun OnboardingScreen(
             Spacer(Modifier.height(20.dp))
 
             Text(
-                text = "약봉투 찍고 제시간에 알림 받으려면\n딱 2가지만 허용해 주세요",
+                text = "제시간에 복약 알림을 받으려면\n알림 권한을 허용해 주세요",
                 fontSize = 24.sp,
                 fontWeight = FontWeight.ExtraBold,
                 lineHeight = 1.38.em,
@@ -279,7 +249,7 @@ fun OnboardingScreen(
             Spacer(Modifier.height(10.dp))
 
             Text(
-                text = "꼭 필요한 권한만 받으며 광고·마케팅 용도로 쓰지 않아요",
+                text = "약봉투 원본 사진은 서버에 저장되지 않으며 광고·마케팅 알림은 보내지 않아요",
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Medium,
                 lineHeight = 1.48.em,
@@ -288,7 +258,7 @@ fun OnboardingScreen(
 
             Spacer(Modifier.height(28.dp))
 
-            // Permission White Card (2 rows + 1px full-width divider)
+            // Permission White Card (single notification permission card)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -296,87 +266,6 @@ fun OnboardingScreen(
                     .background(YakColors.CardWhite)
                     .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(20.dp)),
             ) {
-                // Row 1: Camera Access (optional per store policy; required only for bag scan)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .semantics(mergeDescendants = true) {}
-                        .padding(20.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    verticalAlignment = Alignment.Top,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .padding(top = 2.dp)
-                            .size(44.dp)
-                            .background(YakColors.SafeGreenTintSoft, CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        YakCameraIcon(tint = YakColors.OnSafeGreenTint, modifier = Modifier.size(22.dp))
-                    }
-
-                    Column(modifier = Modifier.weight(1f)) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text(
-                                text = "카메라 접근 (선택)",
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold,
-                                lineHeight = 1.35.em,
-                                color = YakColors.TextPrimary,
-                            )
-                            if (state.cameraGranted) {
-                                Text(
-                                    text = "✓ 허용됨",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    lineHeight = 1.35.em,
-                                    color = YakColors.OnSafeGreenTint,
-                                    modifier = Modifier.clearAndSetSemantics {
-                                        text = AnnotatedString("허용됨")
-                                    },
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "종이 약봉투를 찍어 약 이름과 복용 횟수를 자동으로 읽어요",
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            lineHeight = 1.48.em,
-                            color = YakColors.TextSecondary,
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        Box(
-                            modifier = Modifier
-                                .background(YakColors.SafeGreenTint, RoundedCornerShape(14.dp))
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                        ) {
-                            Text(
-                                text = "🔒 원본 사진은 서버에 저장되지 않아요",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                lineHeight = 1.38.em,
-                                color = YakColors.OnSafeGreenTint,
-                                letterSpacing = (-0.2).sp,
-                                modifier = Modifier.clearAndSetSemantics {
-                                    text = AnnotatedString("원본 사진은 서버에 저장되지 않아요")
-                                },
-                            )
-                        }
-                    }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(1.dp)
-                        .background(YakColors.DividerSubtle),
-                )
-
-                // Row 2: Medication Notifications (optional per store policy)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -428,6 +317,24 @@ fun OnboardingScreen(
                             lineHeight = 1.48.em,
                             color = YakColors.TextSecondary,
                         )
+                        Spacer(Modifier.height(12.dp))
+                        Box(
+                            modifier = Modifier
+                                .background(YakColors.SafeGreenTint, RoundedCornerShape(14.dp))
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = "🔒 약봉투 원본 사진과 복약 기록은 기기 밖 서버에 보관되지 않아요",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                lineHeight = 1.38.em,
+                                color = YakColors.OnSafeGreenTint,
+                                letterSpacing = (-0.2).sp,
+                                modifier = Modifier.clearAndSetSemantics {
+                                    text = AnnotatedString("약봉투 원본 사진과 복약 기록은 기기 밖 서버에 보관되지 않아요")
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -446,7 +353,7 @@ fun OnboardingScreen(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = "권한 없이 상비약 초성 검색 먼저 둘러보기",
+                    text = "알림 없이 먼저 둘러보기",
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
                     lineHeight = 1.45.em,
@@ -480,11 +387,10 @@ fun OnboardingScreen(
                 ),
             ) {
                 Text(
-                    text = when {
-                        state.allRequiredGranted -> "권한 허용 완료 · 시작하기"
-                        state.cameraGranted && !state.notificationGranted -> "복약 알림 허용하고 시작하기"
-                        !state.cameraGranted && state.notificationGranted -> "카메라 권한 허용하고 시작하기"
-                        else -> "한 번에 허용하고 시작하기"
+                    text = if (state.notificationGranted) {
+                        "알림 허용 완료 · 시작하기"
+                    } else {
+                        "복약 알림 허용하고 시작하기"
                     },
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
@@ -496,29 +402,11 @@ fun OnboardingScreen(
         }
 
         if (state.showSettingsDialog) {
-            val (dialogTitle, dialogBody, confirmLabel) = when {
-                state.cameraGranted && !state.notificationGranted -> Triple(
-                    "복약 알림을 켜 주세요",
-                    "제시간에 복약 알림을 받으려면 알림 권한이 필요해요. 알림 설정 화면으로 바로 이동할까요?",
-                    "알림 설정으로 이동",
-                )
-                !state.cameraGranted && state.notificationGranted -> Triple(
-                    "카메라 권한을 켜 주세요",
-                    "약봉투를 촬영해 자동으로 읽으려면 카메라 권한이 필요해요. 설정 화면에서 카메라 권한을 허용해 주세요.",
-                    "설정으로 이동",
-                )
-                else -> Triple(
-                    "카메라·알림 권한을 켜 주세요",
-                    "약봉투 촬영과 복약 알림을 사용하려면 설정에서 카메라와 알림 권한을 허용해야 해요. 설정 화면으로 이동할까요?",
-                    "설정으로 이동",
-                )
-            }
-
             AlertDialog(
                 onDismissRequest = { onIntent(OnboardingIntent.DismissSettingsDialog) },
                 title = {
                     Text(
-                        text = dialogTitle,
+                        text = "복약 알림을 켜 주세요",
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
                         color = YakColors.TextPrimary,
@@ -526,7 +414,7 @@ fun OnboardingScreen(
                 },
                 text = {
                     Text(
-                        text = dialogBody,
+                        text = "제시간에 복약 알림을 받으려면 알림 권한이 필요해요. 알림 설정 화면으로 바로 이동할까요?",
                         fontSize = 14.sp,
                         lineHeight = 1.5.em,
                         color = YakColors.TextSecondary,
@@ -537,7 +425,7 @@ fun OnboardingScreen(
                         onClick = { onIntent(OnboardingIntent.ConfirmOpenSettings) },
                     ) {
                         Text(
-                            text = confirmLabel,
+                            text = "알림 설정으로 이동",
                             fontWeight = FontWeight.Bold,
                             color = YakColors.OnSafeGreenTint,
                         )

@@ -20,6 +20,7 @@ import zero.friends.pilllight.core.model.ActiveMedication
 import zero.friends.pilllight.core.model.AppThemeMode
 import zero.friends.pilllight.core.model.BagFolder
 import zero.friends.pilllight.core.model.BatteryOptimizationStatus
+import zero.friends.pilllight.core.model.CameraPermissionStatus
 import zero.friends.pilllight.core.model.DeviceSettingsPermissions
 import zero.friends.pilllight.core.model.DosageSchedule
 import zero.friends.pilllight.core.model.DrugSummary
@@ -83,7 +84,7 @@ class SettingsViewModelTest {
             SettingsIntent.SyncPlatformEnvironment(
                 permissions = DeviceSettingsPermissions(
                     notificationGranted = true,
-                    cameraGranted = false,
+                    cameraPermission = CameraPermissionStatus.Denied,
                     batteryOptimization = BatteryOptimizationStatus.Restricted,
                 ),
                 appVersionName = "1.2.3",
@@ -92,7 +93,7 @@ class SettingsViewModelTest {
         )
 
         assertTrue(vm.state.value.permissions.notificationGranted)
-        assertFalse(vm.state.value.permissions.cameraGranted)
+        assertEquals(CameraPermissionStatus.Denied, vm.state.value.permissions.cameraPermission)
         assertEquals(BatteryOptimizationStatus.Restricted, vm.state.value.permissions.batteryOptimization)
         assertEquals("1.2.3", vm.state.value.appVersionName)
 
@@ -117,6 +118,20 @@ class SettingsViewModelTest {
             SettingsEffect.OpenSystemSettings(SystemSettingsDestination.APP_DETAILS_SETTINGS),
             vm.effect.first(),
         )
+
+        vm.onIntent(
+            SettingsIntent.SyncPlatformEnvironment(
+                permissions = DeviceSettingsPermissions(
+                    notificationGranted = true,
+                    cameraPermission = CameraPermissionStatus.NotDetermined,
+                    batteryOptimization = BatteryOptimizationStatus.NotApplicable,
+                ),
+                appVersionName = "1.2.3",
+                privacyPolicyUrl = "",
+            ),
+        )
+        vm.onIntent(SettingsIntent.ClickCameraPermission)
+        assertEquals(SettingsEffect.RequestCameraPermission, vm.effect.first())
     }
 
     @Test

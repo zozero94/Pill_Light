@@ -20,9 +20,16 @@ sealed interface BatteryOptimizationStatus {
     data object Restricted : BatteryOptimizationStatus
 }
 
+sealed interface CameraPermissionStatus {
+    data object NotApplicable : CameraPermissionStatus
+    data object NotDetermined : CameraPermissionStatus
+    data object Granted : CameraPermissionStatus
+    data object Denied : CameraPermissionStatus
+}
+
 data class DeviceSettingsPermissions(
     val notificationGranted: Boolean = false,
-    val cameraGranted: Boolean = false,
+    val cameraPermission: CameraPermissionStatus = CameraPermissionStatus.NotApplicable,
     val batteryOptimization: BatteryOptimizationStatus = BatteryOptimizationStatus.NotApplicable,
 )
 

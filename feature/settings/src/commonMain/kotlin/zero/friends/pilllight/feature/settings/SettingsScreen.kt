@@ -66,6 +66,7 @@ import zero.friends.pilllight.core.designsystem.YakColors
 import zero.friends.pilllight.core.designsystem.YakTestTags
 import zero.friends.pilllight.core.model.AppThemeMode
 import zero.friends.pilllight.core.model.BatteryOptimizationStatus
+import zero.friends.pilllight.core.model.CameraPermissionStatus
 import zero.friends.pilllight.core.model.DeviceSettingsPermissions
 
 private val SettingsCardShape = RoundedCornerShape(20.dp)
@@ -313,6 +314,7 @@ private fun PermissionsCheckCard(
     onClickBattery: () -> Unit,
     onClickCamera: () -> Unit,
 ) {
+    val showCameraRow = permissions.cameraPermission !is CameraPermissionStatus.NotApplicable
     SettingsCard {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
@@ -323,7 +325,11 @@ private fun PermissionsCheckCard(
                 modifier = Modifier.semantics { heading() },
             )
             Text(
-                text = "제시간에 알림을 받고 약봉투를 찍기 위해 필요한 설정이에요",
+                text = if (showCameraRow) {
+                    "제시간에 알림을 받고 약봉투를 찍기 위해 필요한 설정이에요"
+                } else {
+                    "제시간에 복약 알림을 받기 위해 필요한 설정이에요"
+                },
                 fontSize = 13.sp,
                 lineHeight = 1.42.em,
                 color = YakColors.TextMuted,
@@ -360,19 +366,23 @@ private fun PermissionsCheckCard(
             )
         }
 
-        SettingsDivider()
+        if (showCameraRow) {
+            SettingsDivider()
 
-        SettingsStatusRow(
-            title = "카메라 촬영",
-            subtitle = null,
-            badge = if (permissions.cameraGranted) {
-                StatusBadgeSpec.Safe("허용됨")
-            } else {
-                StatusBadgeSpec.Caution("꺼짐")
-            },
-            testTag = YakTestTags.SETTINGS_CAMERA_ROW,
-            onClick = onClickCamera,
-        )
+            val cameraBadge = when (permissions.cameraPermission) {
+                CameraPermissionStatus.Granted -> StatusBadgeSpec.Safe("허용됨")
+                CameraPermissionStatus.NotDetermined -> StatusBadgeSpec.Neutral("촬영 시 요청")
+                CameraPermissionStatus.Denied -> StatusBadgeSpec.Caution("꺼짐")
+                CameraPermissionStatus.NotApplicable -> StatusBadgeSpec.Neutral("")
+            }
+            SettingsStatusRow(
+                title = "카메라 촬영",
+                subtitle = null,
+                badge = cameraBadge,
+                testTag = YakTestTags.SETTINGS_CAMERA_ROW,
+                onClick = onClickCamera,
+            )
+        }
     }
 }
 
@@ -614,6 +624,7 @@ private sealed interface StatusBadgeSpec {
     val label: String
     data class Safe(override val label: String) : StatusBadgeSpec
     data class Caution(override val label: String) : StatusBadgeSpec
+    data class Neutral(override val label: String) : StatusBadgeSpec
 }
 
 @Composable
@@ -627,11 +638,13 @@ private fun SettingsStatusRow(
     val badgeBg = when (badge) {
         is StatusBadgeSpec.Safe -> YakColors.SafeGreenTint
         is StatusBadgeSpec.Caution -> YakColors.WarnYellowTint
+        is StatusBadgeSpec.Neutral -> YakColors.SoftSurfaceChip
     }
     val badgeTextColor = when (badge) {
         is StatusBadgeSpec.Safe -> YakColors.OnSafeGreenTint
         // Light mode: #1F2937 dark charcoal on #FEF9C3. Dark mode: #FACC15 on #332B10.
         is StatusBadgeSpec.Caution -> YakColors.OnWarnYellowTint
+        is StatusBadgeSpec.Neutral -> YakColors.TextSecondary
     }
     Row(
         modifier = Modifier

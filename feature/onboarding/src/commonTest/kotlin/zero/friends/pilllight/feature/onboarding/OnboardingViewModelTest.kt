@@ -32,7 +32,7 @@ class OnboardingViewModelTest {
     }
 
     @Test
-    fun deniedPermissionRoutesToNotificationOrAppSettingsBasedOnMissingPermission() = runTest(dispatcher) {
+    fun deniedNotificationPermissionPromptsDialogAndOpensNotificationSettings() = runTest(dispatcher) {
         val vm = OnboardingViewModel()
         assertEquals(OnboardingStep.Splash, vm.state.value.step)
         vm.onIntent(OnboardingIntent.CompleteSplash)
@@ -41,10 +41,9 @@ class OnboardingViewModelTest {
 
         vm.onIntent(OnboardingIntent.ClickAllowAll)
         advanceUntilIdle()
-        assertEquals(OnboardingEffect.RequestSystemPermissions, vm.effect.first())
+        assertEquals(OnboardingEffect.RequestNotificationPermission, vm.effect.first())
 
-        // Only notification missing -> NOTIFICATION_SETTINGS
-        vm.onIntent(OnboardingIntent.OnPermissionsResult(cameraGranted = true, notificationGranted = false))
+        vm.onIntent(OnboardingIntent.OnPermissionsResult(notificationGranted = false))
         assertFalse(vm.state.value.allRequiredGranted)
         assertTrue(vm.state.value.hasRequestedPermissions)
         assertEquals(OnboardingStep.Permissions(PermissionPromptState.DeniedDialogVisible), vm.state.value.step)
@@ -52,35 +51,21 @@ class OnboardingViewModelTest {
         vm.onIntent(OnboardingIntent.ConfirmOpenSettings)
         advanceUntilIdle()
         assertEquals(OnboardingStep.Permissions(PermissionPromptState.DeniedDialogDismissed), vm.state.value.step)
-        assertEquals(OnboardingEffect.OpenAppSettings(AppSettingsTarget.NOTIFICATION_SETTINGS), vm.effect.first())
+        assertEquals(OnboardingEffect.OpenNotificationSettings, vm.effect.first())
 
-        // Only camera missing -> APP_SETTINGS
-        vm.onIntent(OnboardingIntent.OnPermissionsResult(cameraGranted = false, notificationGranted = true))
-        assertTrue(vm.state.value.showSettingsDialog)
-        vm.onIntent(OnboardingIntent.ConfirmOpenSettings)
-        advanceUntilIdle()
-        assertEquals(OnboardingEffect.OpenAppSettings(AppSettingsTarget.APP_SETTINGS), vm.effect.first())
-
-        // Both missing -> APP_SETTINGS, then dismiss
-        vm.onIntent(OnboardingIntent.OnPermissionsResult(cameraGranted = false, notificationGranted = false))
-        assertTrue(vm.state.value.showSettingsDialog)
-        vm.onIntent(OnboardingIntent.ConfirmOpenSettings)
-        advanceUntilIdle()
-        assertEquals(OnboardingEffect.OpenAppSettings(AppSettingsTarget.APP_SETTINGS), vm.effect.first())
-
-        vm.onIntent(OnboardingIntent.OnPermissionsResult(cameraGranted = false, notificationGranted = false))
+        vm.onIntent(OnboardingIntent.OnPermissionsResult(notificationGranted = false))
         vm.onIntent(OnboardingIntent.DismissSettingsDialog)
         assertEquals(OnboardingStep.Permissions(PermissionPromptState.DeniedDialogDismissed), vm.state.value.step)
     }
 
     @Test
-    fun grantingBothPermissionsEntersCompletedAndRevokingLaterDoesNotEvictUser() = runTest(dispatcher) {
+    fun grantingNotificationEntersCompletedAndRevokingLaterDoesNotEvictUser() = runTest(dispatcher) {
         val vm = OnboardingViewModel()
         vm.onIntent(OnboardingIntent.CompleteSplash)
-        vm.onIntent(OnboardingIntent.OnPermissionsResult(cameraGranted = true, notificationGranted = false))
+        vm.onIntent(OnboardingIntent.OnPermissionsResult(notificationGranted = false))
         assertTrue(vm.state.value.showSettingsDialog)
 
-        vm.onIntent(OnboardingIntent.OnPermissionsResult(cameraGranted = true, notificationGranted = true))
+        vm.onIntent(OnboardingIntent.OnPermissionsResult(notificationGranted = true))
         advanceUntilIdle()
         assertEquals(OnboardingStep.Completed, vm.state.value.step)
         assertTrue(vm.state.value.canEnterMainApp)
@@ -88,7 +73,7 @@ class OnboardingViewModelTest {
         assertEquals(OnboardingEffect.ContinueToHome, vm.effect.first())
 
         // Revoking notification in OS settings must NOT push user back into Onboarding
-        vm.onIntent(OnboardingIntent.SyncInitialPermissions(cameraGranted = true, notificationGranted = false))
+        vm.onIntent(OnboardingIntent.SyncInitialPermissions(notificationGranted = false))
         assertEquals(OnboardingStep.Completed, vm.state.value.step)
         assertTrue(vm.state.value.canEnterMainApp)
         assertFalse(vm.state.value.allRequiredGranted)
@@ -97,12 +82,12 @@ class OnboardingViewModelTest {
     @Test
     fun permissionsResultDuringSplashDoesNotSkipSplashOrOpenDialog() = runTest(dispatcher) {
         val vm = OnboardingViewModel()
-        vm.onIntent(OnboardingIntent.OnPermissionsResult(cameraGranted = false, notificationGranted = false))
+        vm.onIntent(OnboardingIntent.OnPermissionsResult(notificationGranted = false))
         assertEquals(OnboardingStep.Splash, vm.state.value.step)
         assertFalse(vm.state.value.showSettingsDialog)
 
         // Pre-granted before splash finishes transitions directly to Completed
-        vm.onIntent(OnboardingIntent.SyncInitialPermissions(cameraGranted = true, notificationGranted = true))
+        vm.onIntent(OnboardingIntent.SyncInitialPermissions(notificationGranted = true))
         assertEquals(OnboardingStep.Splash, vm.state.value.step)
         vm.onIntent(OnboardingIntent.CompleteSplash)
         assertEquals(OnboardingStep.Completed, vm.state.value.step)
@@ -110,15 +95,14 @@ class OnboardingViewModelTest {
     }
 
     @Test
-    fun syncInitialPermissionsAndSkipTransitionsStayCompletedEvenAfterPermissionChanges() = runTest(dispatcher) {
+    fun skipTransitionsStayCompletedEvenAfterPermissionChanges() = runTest(dispatcher) {
         val vm = OnboardingViewModel()
         val effects = mutableListOf<OnboardingEffect>()
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             vm.effect.collect { effects += it }
         }
 
-        vm.onIntent(OnboardingIntent.SyncInitialPermissions(cameraGranted = true, notificationGranted = false))
-        assertTrue(vm.state.value.cameraGranted)
+        vm.onIntent(OnboardingIntent.SyncInitialPermissions(notificationGranted = false))
         assertFalse(vm.state.value.notificationGranted)
         assertFalse(vm.state.value.hasRequestedPermissions)
 
@@ -133,10 +117,10 @@ class OnboardingViewModelTest {
         assertEquals(listOf<OnboardingEffect>(OnboardingEffect.ContinueToHome), effects)
 
         // Later revoking or granting does not reopen onboarding dialog or emit duplicate ContinueToHome
-        vm.onIntent(OnboardingIntent.OnPermissionsResult(cameraGranted = true, notificationGranted = false))
+        vm.onIntent(OnboardingIntent.OnPermissionsResult(notificationGranted = false))
         assertEquals(OnboardingStep.Completed, vm.state.value.step)
         assertFalse(vm.state.value.showSettingsDialog)
-        vm.onIntent(OnboardingIntent.OnPermissionsResult(cameraGranted = true, notificationGranted = true))
+        vm.onIntent(OnboardingIntent.OnPermissionsResult(notificationGranted = true))
         advanceUntilIdle()
         assertEquals(listOf<OnboardingEffect>(OnboardingEffect.ContinueToHome), effects)
     }
@@ -152,13 +136,13 @@ class OnboardingViewModelTest {
         vm.onIntent(OnboardingIntent.CompleteSplash)
         assertEquals(OnboardingStep.Permissions(PermissionPromptState.NotRequestedYet), vm.state.value.step)
 
-        vm.onIntent(OnboardingIntent.SyncInitialPermissions(cameraGranted = true, notificationGranted = true))
+        vm.onIntent(OnboardingIntent.SyncInitialPermissions(notificationGranted = true))
         advanceUntilIdle()
         assertEquals(OnboardingStep.Completed, vm.state.value.step)
         assertTrue(vm.state.value.canEnterMainApp)
         assertTrue(effects.isEmpty())
 
-        vm.onIntent(OnboardingIntent.OnPermissionsResult(cameraGranted = true, notificationGranted = true))
+        vm.onIntent(OnboardingIntent.OnPermissionsResult(notificationGranted = true))
         advanceUntilIdle()
         assertTrue(effects.isEmpty())
     }
