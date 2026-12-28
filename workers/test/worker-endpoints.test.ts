@@ -666,13 +666,8 @@ test("POST /v1/drugs/enrich resolves multi-ingredient DUR rules from D1 with zer
   }
 });
 
-test("POST /v1/drugs/enrich never calls slow getUsjntTabooInfoList03 on unmatched fallback when dur_master_ready", async () => {
-  const { db } = createMockD1({
-    syncState: [
-      { sync_key: "efcy_master_ready", cursor_page: 1 },
-      { sync_key: "dur_master_ready", cursor_page: 1 },
-    ],
-  });
+test("POST /v1/drugs/enrich never calls retired getUsjntTabooInfoList03 on unmatched fallback even without dur_master_ready", async () => {
+  const { db } = createMockD1();
   const { ctx, flush } = createMockCtx();
   const requestedUrls: string[] = [];
   const origFetch = globalThis.fetch;

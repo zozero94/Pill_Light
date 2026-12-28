@@ -839,18 +839,6 @@ async function executeBagParsePipeline(params: {
     return entry.drug;
   });
   const pairMap = new Map<string, ContraindicationPairDto>();
-  const newPairsToCache: ContraindicationPairDto[] = [];
-
-  for (const r of enrichedResults) {
-    for (const pair of r.contraindications) {
-      const normalized = normalizePair(pair);
-      const key = `${normalized.codeA}|${normalized.codeB}`;
-      if (!pairMap.has(key)) {
-        pairMap.set(key, normalized);
-        newPairsToCache.push(normalized);
-      }
-    }
-  }
 
   const unmatchedEntries: UnmatchedDrugEntry[] = [];
   const ocrCorrections: OcrCorrectionEntry[] = [];
@@ -879,9 +867,6 @@ async function executeBagParsePipeline(params: {
 
   if (drugsToCache.length > 0) {
     runBackgroundD1Write(ctx, "upsert_drugs", () => upsertDrugsToD1(env.PILL_LIGHT_DB, drugsToCache));
-  }
-  if (newPairsToCache.length > 0) {
-    runBackgroundD1Write(ctx, "upsert_dur_rules", () => upsertDurRulesToD1(env.PILL_LIGHT_DB, newPairsToCache));
   }
   if (unmatchedEntries.length > 0) {
     runBackgroundD1Write(ctx, "record_unmatched_drugs", () =>
@@ -1265,11 +1250,6 @@ async function handleDrugEnrich(
       upsertDrugsToD1(env.PILL_LIGHT_DB, [enriched.drug]),
     );
   }
-  if (enriched.contraindications.length > 0) {
-    runBackgroundD1Write(ctx, "upsert_enriched_dur_rules", () =>
-      upsertDurRulesToD1(env.PILL_LIGHT_DB, enriched.contraindications),
-    );
-  }
   if (enriched.typoCorrection) {
     const correction = enriched.typoCorrection;
     runBackgroundD1Write(ctx, "record_ocr_corrections", () =>
@@ -1278,10 +1258,6 @@ async function handleDrugEnrich(
   }
 
   const pairMap = new Map<string, ContraindicationPairDto>();
-  for (const pair of enriched.contraindications) {
-    const normalized = normalizePair(pair);
-    pairMap.set(`${normalized.codeA}|${normalized.codeB}`, normalized);
-  }
   const enrichedCodes = splitDurIngredientCodes(enriched.drug.ingredientCode);
   if (enrichedCodes.length > 0) {
     try {
@@ -1752,7 +1728,6 @@ async function resolveAndEnrichDrug(
   isRetryAfterRecovery: boolean = false,
 ): Promise<{
   drug: DrugSummaryDto;
-  contraindications: ContraindicationPairDto[];
   brandMismatchBlocked: boolean;
   shouldCache: boolean;
   hadMfdsFailure: boolean;
@@ -1796,7 +1771,6 @@ async function resolveAndEnrichDrug(
   ) {
     return {
       drug: rowToDrugDto(cached),
-      contraindications: [],
       brandMismatchBlocked: false,
       shouldCache: false,
       hadMfdsFailure: false,
@@ -1866,7 +1840,6 @@ async function resolveAndEnrichDrug(
     };
     return {
       drug,
-      contraindications: [],
       brandMismatchBlocked: false,
       shouldCache: durReadyFlags.durMasterReady,
       hadMfdsFailure: false,
@@ -1885,7 +1858,6 @@ async function resolveAndEnrichDrug(
   if (!env.MFDS_SERVICE_KEY) {
     return {
       drug: buildFallbackDrug(rawName),
-      contraindications: [],
       brandMismatchBlocked: false,
       shouldCache: false,
       hadMfdsFailure: false,
@@ -1896,15 +1868,17 @@ async function resolveAndEnrichDrug(
 
   const svcKey = encodeServiceKey(env.MFDS_SERVICE_KEY);
   const queryTerm = encodeURIComponent(effectiveBaseQuery);
-  const mfdsTimeoutMs = durReadyFlags.durMasterReady ? 3500 : 6500;
+  const mfdsTimeoutMs = 3500;
   const needLivePill = !masterRow?.pill_image_url;
   const needLivePermit = !masterRow;
   const needLiveDurPrd = !masterRow;
-  const needLiveTaboo = !durReadyFlags.durMasterReady;
   const needLiveEfcy = !(durReadyFlags.efcyMasterReady && masterRow);
 
-  // Bounded to 3 drugs at a time; skips pill/permit/durPrd/taboo/efcy endpoints when D1 master already covers them
-  const [pillRes, durPrdRes, tabooRes, efcyRes, permitRes] = await Promise.allSettled([
+  // History (2026-12-28): DURPrdlstInfoService03/getUsjntTabooInfoList03 (789,788 rows, 9.7-14.2s)
+  // and live upsertDurRulesToD1 writes were retired. Contraindications are now served exclusively
+  // from D1 dur_rules (preloaded and weekly-synced from DURIrdntInfoService03/getUsjntTabooInfoList02, 1,507 pairs).
+  // Bounded to 3 drugs at a time; skips pill/permit/durPrd/efcy endpoints when D1 master already covers them.
+  const [pillRes, durPrdRes, efcyRes, permitRes] = await Promise.allSettled([
     needLivePill
       ? fetchMfdsItems(
           `https://apis.data.go.kr/1471000/MdcinGrnIdntfcInfoService03/getMdcinGrnIdntfcInfoList03?serviceKey=${svcKey}&pageNo=1&numOfRows=5&item_name=${queryTerm}&type=json`,
@@ -1917,13 +1891,6 @@ async function resolveAndEnrichDrug(
           `https://apis.data.go.kr/1471000/DURPrdlstInfoService03/getDurPrdlstInfoList03?serviceKey=${svcKey}&pageNo=1&numOfRows=5&itemName=${queryTerm}&type=json`,
           mfdsTimeoutMs,
           "dur_prdlst",
-        )
-      : Promise.resolve({ items: [], failed: false }),
-    needLiveTaboo
-      ? fetchMfdsItems(
-          `https://apis.data.go.kr/1471000/DURPrdlstInfoService03/getUsjntTabooInfoList03?serviceKey=${svcKey}&pageNo=1&numOfRows=20&itemName=${queryTerm}&type=json`,
-          mfdsTimeoutMs,
-          "dur_taboo",
         )
       : Promise.resolve({ items: [], failed: false }),
     needLiveEfcy
@@ -1946,7 +1913,6 @@ async function resolveAndEnrichDrug(
   const hadMfdsFailure =
     pillFetchFailed ||
     (needLiveDurPrd && isMfdsFailed(durPrdRes)) ||
-    (needLiveTaboo && isMfdsFailed(tabooRes)) ||
     (needLiveEfcy && isMfdsFailed(efcyRes)) ||
     (needLivePermit && isMfdsFailed(permitRes));
 
@@ -1963,18 +1929,12 @@ async function resolveAndEnrichDrug(
 
   const pillItem = findVerifiedMfdsItem(pillRes, effectiveRawName);
   const durPrdItem = findVerifiedMfdsItem(durPrdRes, effectiveRawName);
-  const tabooItems = allOf(tabooRes).filter((item) => {
-    const itemName = str(item.ITEM_NAME);
-    return !isExportOnlyDrugName(itemName) && isVerifiedProductNameMatch(effectiveRawName, itemName);
-  });
-  const tabooFirst = tabooItems[0];
   const efcyItem = findVerifiedMfdsItem(efcyRes, effectiveRawName);
   const permitItem = findVerifiedMfdsItem(activePermitRes, effectiveRawName);
 
   const itemSeq =
     str(pillItem?.ITEM_SEQ) ||
     str(durPrdItem?.ITEM_SEQ) ||
-    str(tabooFirst?.ITEM_SEQ) ||
     str(efcyItem?.ITEM_SEQ) ||
     str(permitItem?.ITEM_SEQ) ||
     masterRow?.item_seq ||
@@ -1999,7 +1959,6 @@ async function resolveAndEnrichDrug(
       allOf(pillRes).length > 0 || allOf(durPrdRes).length > 0 || activePermitItems.length > 0;
     return {
       drug: buildFallbackDrug(rawName),
-      contraindications: [],
       brandMismatchBlocked: hadUnverifiedCandidates,
       shouldCache: false,
       hadMfdsFailure,
@@ -2011,13 +1970,11 @@ async function resolveAndEnrichDrug(
   const itemName =
     str(pillItem?.ITEM_NAME) ||
     str(durPrdItem?.ITEM_NAME) ||
-    str(tabooFirst?.ITEM_NAME) ||
     str(permitItem?.ITEM_NAME) ||
     masterRow?.item_name ||
     effectiveRawName;
 
   const ingrCode =
-    str(tabooFirst?.INGR_CODE) ||
     str(efcyItem?.INGR_CODE) ||
     splitDurIngredientCodes(masterDurInfo?.ingr_codes).join("|") ||
     `MFDS_${itemSeq}`;
@@ -2030,7 +1987,6 @@ async function resolveAndEnrichDrug(
     .join("·");
 
   const ingrName =
-    str(tabooFirst?.INGR_KOR_NAME) ||
     str(efcyItem?.INGR_NAME) ||
     masterDurInfo?.ingr_kor_name ||
     parsePrimaryMaterialName(str(durPrdItem?.MATERIAL_NAME)) ||
@@ -2083,19 +2039,8 @@ async function resolveAndEnrichDrug(
     catalogRevision,
   };
 
-  const contraindications: ContraindicationPairDto[] = [];
-  for (const row of tabooItems) {
-    const codeA = str(row.INGR_CODE);
-    const codeB = str(row.MIXTURE_INGR_CODE);
-    const reason = str(row.PROHBT_CONTENT) || "병용금기 조합으로 함께 복용하면 안 돼요";
-    if (codeA && codeB && codeA !== codeB) {
-      contraindications.push({ codeA, codeB, reason });
-    }
-  }
-
   return {
     drug,
-    contraindications,
     brandMismatchBlocked: false,
     shouldCache: !pillFetchFailed && !isMfdsFailed(efcyRes),
     hadMfdsFailure,
@@ -2543,25 +2488,6 @@ async function upsertDrugsToD1(db: D1Database, drugs: DrugSummaryDto[]): Promise
         nowIso,
       ),
   );
-  await db.batch(statements);
-}
-
-async function upsertDurRulesToD1(
-  db: D1Database,
-  pairs: ContraindicationPairDto[],
-): Promise<void> {
-  if (pairs.length === 0) return;
-  const statements = pairs.slice(0, 40).map((rawPair) => {
-    const pair = normalizePair(rawPair);
-    return db
-      .prepare(
-        `INSERT INTO dur_rules (ingr_code_a, ingr_code_b, rule_type, severity, reason)
-         VALUES (?1, ?2, 'CONTRAINDICATION', 'DANGER', ?3)
-         ON CONFLICT(ingr_code_a, ingr_code_b, rule_type) DO UPDATE SET
-           reason = excluded.reason`,
-      )
-      .bind(pair.codeA, pair.codeB, pair.reason);
-  });
   await db.batch(statements);
 }
 
