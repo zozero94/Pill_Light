@@ -171,6 +171,17 @@ sealed interface DoseSubmissionState {
     data class Submitting(val cardId: DoseCardId) : DoseSubmissionState
 }
 
+sealed interface DoseActionNotice {
+    data object None : DoseActionNotice
+    data class ShiftedNextAlarm(
+        val message: String = "최소 복용 간격에 맞춰 다음 알람을 안전하게 뒤로 미뤘어요",
+    ) : DoseActionNotice
+    data class DoseUndone(
+        val cardId: DoseCardId,
+        val message: String = "복용 완료를 취소했어요",
+    ) : DoseActionNotice
+}
+
 data class HomeDrugItem(
     val name: String,
     val pillImageUrl: String? = null,
@@ -209,7 +220,7 @@ data class HomeUiState(
     val newerPageState: TimelinePageState = TimelinePageState.Exhausted,
     val submissionState: DoseSubmissionState = DoseSubmissionState.Idle,
     val streakDays: Int = 0,
-    val lastShiftNotice: String? = null,
+    val doseActionNotice: DoseActionNotice = DoseActionNotice.None,
     val weeklyDays: List<CalendarDaySummary> = emptyList(),
     val weeklyDaysByPage: Map<Int, List<CalendarDaySummary>> = emptyMap(),
     val todayEpochDay: EpochDay? = null,
@@ -223,6 +234,7 @@ data class HomeUiState(
     val hasMoreNewer: Boolean get() = newerPageState.hasMore
     val isLoadingOlder: Boolean get() = olderPageState.isLoading
     val isLoadingNewer: Boolean get() = newerPageState.isLoading
+    val lastShiftNotice: String? get() = (doseActionNotice as? DoseActionNotice.ShiftedNextAlarm)?.message
 }
 
 sealed interface HomeIntent : UiIntent {
@@ -281,7 +293,7 @@ class HomeViewModel(
     private var calendarWeekGeneration: Long = 0L
     private var lastStreakCacheKey: Pair<Long, EpochDay>? = null
     private var lastStreakValue: Int = 0
-    private var pendingPreserveFocusMinute: EpochMinute? = null
+    private var preservedFocusMinute: EpochMinute? = null
     private val attemptedImageBackfillIds = HashSet<MedicationId>()
 
     init {
@@ -298,6 +310,7 @@ class HomeViewModel(
     override fun onIntent(intent: HomeIntent) {
         when (intent) {
             HomeIntent.Load -> {
+                preservedFocusMinute = null
                 viewModelScope.launch {
                     val list = medicationRepository.getActiveMedications()
                     reloadInitialWindow(list, timelineVersion = null)
@@ -349,19 +362,26 @@ class HomeViewModel(
         windowGeneration += 1L
         val generation = windowGeneration
 
-        val preserveMinute = pendingPreserveFocusMinute
-        pendingPreserveFocusMinute = null
-        var window = medicationRepository.loadInitialTimelineWindow(pageSize = TIMELINE_PAGE_SIZE)
-        if (generation != windowGeneration) return
-        if (preserveMinute != null && window.slots.none { it.scheduledAt == preserveMinute }) {
+        val preserveMinute = preservedFocusMinute
+        val window = if (preserveMinute != null) {
             val aroundWindow = medicationRepository.loadTimelineWindowAround(
                 pivotMinute = preserveMinute,
                 pageSize = TIMELINE_PAGE_SIZE,
             )
             if (generation != windowGeneration) return
             if (aroundWindow.slots.any { it.scheduledAt == preserveMinute }) {
-                window = aroundWindow
+                aroundWindow
+            } else {
+                // Slot no longer exists in timeline; clear preservation and fall back to default window
+                preservedFocusMinute = null
+                val fallback = medicationRepository.loadInitialTimelineWindow(pageSize = TIMELINE_PAGE_SIZE)
+                if (generation != windowGeneration) return
+                fallback
             }
+        } else {
+            val initial = medicationRepository.loadInitialTimelineWindow(pageSize = TIMELINE_PAGE_SIZE)
+            if (generation != windowGeneration) return
+            initial
         }
         val firstPending = medicationRepository.getFirstPendingSlotMinute()
             ?: window.slots.firstOrNull { !it.isAllTaken }?.scheduledAt
@@ -375,7 +395,7 @@ class HomeViewModel(
             todayEpochDay = todayEpochDay,
             todayStart = todayStart,
         )
-        val preservedIdx = preserveMinute
+        val preservedIdx = preservedFocusMinute
             ?.let { target -> cards.indexOfFirst { it.scheduledAt == target } }
             ?.takeIf { it >= 0 }
         val defaultIdx = preservedIdx ?: resolveDefaultCardIndex(cards)
@@ -500,6 +520,7 @@ class HomeViewModel(
             it.localEpochDay == nextSelected && it.status == DoseCardStatus.ACTIVE
         } ?: currentState.doseCards.firstOrNull { it.localEpochDay == nextSelected }
 
+        preservedFocusMinute = null
         calendarSelectJob?.cancel()
         calendarSelectJob = null
 
@@ -508,6 +529,11 @@ class HomeViewModel(
                 selectedEpochDay = nextSelected,
                 calendarMonthLabel = "${targetDate.year}년 ${targetDate.month}월",
                 calendarNotice = null,
+                doseActionNotice = if (doseActionNotice is DoseActionNotice.DoseUndone) {
+                    DoseActionNotice.None
+                } else {
+                    doseActionNotice
+                },
                 focusTargetCardId = inWindowCard?.id ?: focusTargetCardId,
                 focusRequestSeq = if (inWindowCard != null) focusRequestSeq + 1L else focusRequestSeq,
             )
@@ -517,6 +543,7 @@ class HomeViewModel(
 
     private fun handleSelectCalendarDay(epochDay: EpochDay) {
         // Cancel any in-flight out-of-window fetch before inspecting in-window cards
+        preservedFocusMinute = null
         calendarSelectJob?.cancel()
         calendarSelectJob = null
 
@@ -536,6 +563,11 @@ class HomeViewModel(
             copy(
                 selectedEpochDay = epochDay,
                 calendarMonthLabel = "${targetDate.year}년 ${targetDate.month}월",
+                doseActionNotice = if (doseActionNotice is DoseActionNotice.DoseUndone) {
+                    DoseActionNotice.None
+                } else {
+                    doseActionNotice
+                },
                 calendarNotice = if (inWindowCard == null && knownEmptyDay) {
                     "${formatMonthDayShortKorean(epochDay.value)}에는 예정된 복용 일정이 없어요"
                 } else {
@@ -601,6 +633,13 @@ class HomeViewModel(
 
     private fun handlePagerCardVisible(cardId: DoseCardId) {
         val card = currentState.doseCards.firstOrNull { it.id == cardId } ?: return
+        val movedOffPreserved = preservedFocusMinute != null && card.scheduledAt != preservedFocusMinute
+        if (movedOffPreserved) {
+            preservedFocusMinute = null
+            if (currentState.doseActionNotice is DoseActionNotice.DoseUndone) {
+                updateState { copy(doseActionNotice = DoseActionNotice.None) }
+            }
+        }
         val cardDay = card.localEpochDay ?: return
         if (cardDay == currentState.selectedEpochDay) return
         calendarSelectJob?.cancel()
@@ -796,6 +835,7 @@ class HomeViewModel(
         } ?: return
         if (activeCard.remainingDoses <= 0) return
 
+        preservedFocusMinute = null
         updateState { copy(submissionState = DoseSubmissionState.Submitting(activeCard.id)) }
         viewModelScope.launch {
             try {
@@ -817,10 +857,10 @@ class HomeViewModel(
                 if (outcome.takenScheduleCount == 0) return@launch
                 updateState {
                     copy(
-                        lastShiftNotice = if (outcome.shiftedAlarm) {
-                            "최소 복용 간격에 맞춰 다음 알람을 안전하게 뒤로 미뤘어요"
+                        doseActionNotice = if (outcome.shiftedAlarm) {
+                            DoseActionNotice.ShiftedNextAlarm()
                         } else {
-                            null
+                            DoseActionNotice.None
                         },
                     )
                 }
@@ -835,7 +875,7 @@ class HomeViewModel(
 
     private fun handleUndoDoseCard(pastCard: HomeDoseCard) {
         if (currentState.submissionState !is DoseSubmissionState.Idle) return
-        pendingPreserveFocusMinute = pastCard.scheduledAt
+        preservedFocusMinute = pastCard.scheduledAt
         updateState { copy(submissionState = DoseSubmissionState.Submitting(pastCard.id)) }
         viewModelScope.launch {
             try {
@@ -843,10 +883,13 @@ class HomeViewModel(
                 val outcome = withContext(NonCancellable) {
                     val result = medicationRepository.untakeTimelineSlot(
                         scheduledAt = pastCard.scheduledAt,
+                        now = nowMin,
                     )
                     if (result.didRevert) {
                         result.restoredNextAlarms.forEach { (rxId, restoredMinute) ->
-                            alarmScheduler.rescheduleNextAlarm(rxId, restoredMinute)
+                            if (restoredMinute >= nowMin) {
+                                alarmScheduler.rescheduleNextAlarm(rxId, restoredMinute)
+                            }
                         }
                         val upcomingSlots = medicationRepository.getUpcomingPendingAlarmMinutes(nowMin)
                         alarmScheduler.syncUnifiedSlotAlarms(upcomingSlots)
@@ -854,16 +897,18 @@ class HomeViewModel(
                     result
                 }
                 if (!outcome.didRevert) {
-                    if (pendingPreserveFocusMinute == pastCard.scheduledAt) {
-                        pendingPreserveFocusMinute = null
+                    if (preservedFocusMinute == pastCard.scheduledAt) {
+                        preservedFocusMinute = null
                     }
                     return@launch
                 }
-                updateState { copy(lastShiftNotice = null) }
+                updateState {
+                    copy(doseActionNotice = DoseActionNotice.DoseUndone(cardId = pastCard.id))
+                }
                 sendEffect(HomeEffect.ShowDoseUndoneFeedback)
             } catch (ce: CancellationException) {
-                if (pendingPreserveFocusMinute == pastCard.scheduledAt) {
-                    pendingPreserveFocusMinute = null
+                if (preservedFocusMinute == pastCard.scheduledAt) {
+                    preservedFocusMinute = null
                 }
                 throw ce
             } finally {
@@ -1214,7 +1259,7 @@ fun HomeScreen(
                         isLoadingOlder = state.isLoadingOlder,
                         isLoadingNewer = state.isLoadingNewer,
                         isSubmittingDose = state.submissionState is DoseSubmissionState.Submitting,
-                        shiftNotice = state.lastShiftNotice,
+                        doseActionNotice = state.doseActionNotice,
                         onTakeCard = { cardId -> onIntent(HomeIntent.TakeDoseCard(cardId)) },
                         onUndoCard = { cardId -> onIntent(HomeIntent.UndoDoseCard(cardId)) },
                         onOpenBagDetail = { target -> onIntent(HomeIntent.OpenBagDetail(target)) },
@@ -1264,7 +1309,7 @@ private fun DoseCardsPager(
     isLoadingOlder: Boolean,
     isLoadingNewer: Boolean,
     isSubmittingDose: Boolean,
-    shiftNotice: String?,
+    doseActionNotice: DoseActionNotice,
     onTakeCard: (DoseCardId) -> Unit,
     onUndoCard: (DoseCardId) -> Unit,
     onOpenBagDetail: (BagDetailTarget) -> Unit,
@@ -1345,11 +1390,18 @@ private fun DoseCardsPager(
             modifier = Modifier.fillMaxWidth(),
         ) { page ->
             val card = cards.getOrNull(page) ?: return@HorizontalPager
+            val cardNotice = when (doseActionNotice) {
+                DoseActionNotice.None -> null
+                is DoseActionNotice.ShiftedNextAlarm ->
+                    doseActionNotice.message.takeIf { card.status == DoseCardStatus.ACTIVE }
+                is DoseActionNotice.DoseUndone ->
+                    doseActionNotice.message.takeIf { card.id == doseActionNotice.cardId && card.status != DoseCardStatus.PAST }
+            }
             DoseSchedulePagerCard(
                 card = card,
                 isCurrentSettledPage = page == pagerState.settledPage,
                 isSubmittingDose = isSubmittingDose,
-                shiftNotice = if (card.status == DoseCardStatus.ACTIVE) shiftNotice else null,
+                actionNotice = cardNotice,
                 onTakeClick = { onTakeCard(card.id) },
                 onUndoClick = { onUndoCard(card.id) },
                 onOpenBagDetail = onOpenBagDetail,
@@ -1377,7 +1429,7 @@ private fun DoseSchedulePagerCard(
     card: HomeDoseCard,
     isCurrentSettledPage: Boolean,
     isSubmittingDose: Boolean,
-    shiftNotice: String?,
+    actionNotice: String?,
     onTakeClick: () -> Unit,
     onUndoClick: () -> Unit,
     onOpenBagDetail: (BagDetailTarget) -> Unit,
@@ -1585,7 +1637,7 @@ private fun DoseSchedulePagerCard(
             }
         }
 
-        shiftNotice?.let { notice ->
+        actionNotice?.let { notice ->
             Text(
                 text = notice,
                 fontSize = 12.sp,

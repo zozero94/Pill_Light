@@ -129,6 +129,7 @@ interface MedicationRepository {
 
     suspend fun untakeTimelineSlot(
         scheduledAt: EpochMinute,
+        now: EpochMinute = scheduledAt,
     ): UntakeDoseOutcome = UntakeDoseOutcome()
 
     suspend fun updateMedication(medication: ActiveMedication)

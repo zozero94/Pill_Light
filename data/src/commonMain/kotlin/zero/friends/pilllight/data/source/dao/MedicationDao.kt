@@ -286,6 +286,7 @@ interface MedicationDao {
     @Transaction
     suspend fun untakeTimelineSlotAtomic(
         scheduledEpochMinute: Long,
+        nowEpochMinute: Long = scheduledEpochMinute,
     ): UntakeDoseOutcome {
         val takenAtSlot = getTakenSchedulesAt(scheduledEpochMinute)
         if (takenAtSlot.isEmpty()) {
@@ -318,27 +319,59 @@ interface MedicationDao {
 
         val validFolderIds = getFolders().map { it.id }.toSet()
         val restoredNextAlarms = LinkedHashMap<PrescriptionId, EpochMinute>()
+        val renumberedScheduleUpdates = mutableListOf<DoseScheduleEntity>()
         val updatedMedications = mutableListOf<ActiveMedicationEntity>()
 
         for (rxId in affectedRxIds) {
             val remainingPending = pendingByRx[rxId].orEmpty()
             val exactRemainingCount = remainingPending.size
             val earliestPendingMinute = remainingPending.firstOrNull()?.scheduledEpochMinute ?: scheduledEpochMinute
+            val nextFuturePendingMinute = remainingPending
+                .firstOrNull { it.scheduledEpochMinute >= nowEpochMinute }
+                ?.scheduledEpochMinute
             val remainingTaken = takenByRx[rxId].orEmpty()
             val latestTakenMinute = remainingTaken.maxOfOrNull { it.takenAtEpochMinute ?: it.scheduledEpochMinute }
-            val minTotalDoses = remainingTaken.size + exactRemainingCount
-            restoredNextAlarms[PrescriptionId(rxId)] = EpochMinute(earliestPendingMinute)
+            val exactTotalDoses = remainingTaken.size + exactRemainingCount
+            if (nextFuturePendingMinute != null) {
+                restoredNextAlarms[PrescriptionId(rxId)] = EpochMinute(nextFuturePendingMinute)
+            }
+
+            // Reconcile doseNumber/totalDoses when prior schedule truncation (early complete / alarm off) shrank rows
+            if (exactTotalDoses > 0) {
+                val orderedAll = (remainingTaken + remainingPending)
+                    .sortedWith(compareBy({ it.scheduledEpochMinute }, { it.doseNumber }, { it.id }))
+                orderedAll.forEachIndexed { idx, row ->
+                    val expectedDoseNumber = idx + 1
+                    if (row.totalDoses != exactTotalDoses || row.doseNumber != expectedDoseNumber) {
+                        renumberedScheduleUpdates += row.copy(
+                            doseNumber = expectedDoseNumber,
+                            totalDoses = exactTotalDoses,
+                        )
+                    }
+                }
+            }
+
+            val restoredMealRelation = (remainingPending.firstOrNull() ?: remainingTaken.lastOrNull())
+                ?.mealRelation
+                ?.takeIf { it.isNotBlank() && it != "필요시 복용" }
+                ?: "식후 30분"
 
             for (med in medsByRx[rxId].orEmpty()) {
                 val wasCompleted = med.completedAtEpochMinute != null ||
                     (med.alarmEnabled && med.totalDoses > 0 && med.remainingDoses <= 0)
+                val nextMealRelation = if (!med.alarmEnabled && med.mealRelation == "필요시 복용") {
+                    restoredMealRelation
+                } else {
+                    med.mealRelation
+                }
                 updatedMedications += med.copy(
                     alarmEnabled = true,
                     remainingDoses = exactRemainingCount,
-                    totalDoses = maxOf(med.totalDoses, minTotalDoses),
+                    totalDoses = exactTotalDoses,
                     nextAlarmEpochMinute = earliestPendingMinute,
                     lastTakenAtEpochMinute = latestTakenMinute,
                     completedAtEpochMinute = null,
+                    mealRelation = nextMealRelation,
                     folderId = if (wasCompleted && med.originalFolderId != null) {
                         med.originalFolderId.takeIf { it in validFolderIds }
                     } else {
@@ -349,6 +382,9 @@ interface MedicationDao {
             }
         }
 
+        if (renumberedScheduleUpdates.isNotEmpty()) {
+            updateSchedules(renumberedScheduleUpdates)
+        }
         if (updatedMedications.isNotEmpty()) {
             updateMedications(updatedMedications)
         }

@@ -1042,4 +1042,124 @@ class HomeViewModelTest {
         advanceUntilIdle()
         assertTrue(vm.state.value.primaryMedication?.isCompleted == true)
     }
+
+    @Test
+    fun undoPastMorningSlotInEveningNeverReschedulesPastAlarmAndKeepsFocusAcrossExtraEmission() = runTest(dispatcher) {
+        val base = EpochMinute(20_700L * 1440L)
+        val slotMorning = base + 8 * 60L
+        val slotTomorrow = base + (24 + 8) * 60L
+        val eveningNow = base + 20 * 60L
+        val med = ActiveMedication(
+            id = MedicationId("rx-past-0"),
+            prescriptionId = PrescriptionId("rx-past"),
+            drug = DrugSummary(ItemSeq("3"), "오티렌정", IngredientCode("C3"), "애엽"),
+            schedule = DosageSchedule.Scheduled(
+                dailyCount = 1,
+                remainingDoses = 2,
+                totalDoses = 2,
+                nextAlarmAt = slotMorning,
+            ),
+        )
+        val medRepo = FakeMedicationRepository()
+        medRepo.registerPrescriptionSchedule(listOf(med), listOf(slotMorning, slotTomorrow))
+        val scheduler = FakeAlarmScheduler()
+        val clock = FakeClockProvider(epochMinutes = slotMorning, hour = 8, minute = 0)
+        val vm = HomeViewModel(
+            medicationRepository = medRepo,
+            alarmScheduler = scheduler,
+            clockProvider = clock,
+            calendarDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+
+        val morningCardId = DoseCardId("slot-$slotMorning")
+        vm.onIntent(HomeIntent.TakeDoseCard(morningCardId))
+        advanceUntilIdle()
+        scheduler.rescheduledAlarms.clear()
+
+        // Advance clock to evening (20:00), then undo morning (08:00) card
+        clock.epochMinutes = eveningNow
+        clock.hour = 20
+        vm.onIntent(HomeIntent.UndoDoseCard(morningCardId))
+        advanceUntilIdle()
+
+        // Must NOT reschedule an OS alarm in the past (08:00); only future slot (tomorrow 08:00) is allowed
+        assertTrue(scheduler.rescheduledAlarms.none { it.second < eveningNow })
+        assertEquals(slotTomorrow, scheduler.rescheduledAlarms.lastOrNull()?.second)
+        assertEquals(morningCardId, vm.state.value.focusTargetCardId)
+        assertEquals(
+            DoseActionNotice.DoseUndone(cardId = morningCardId),
+            vm.state.value.doseActionNotice,
+        )
+
+        // Simulate a second DB emission (like Room firing active_medication + dose_schedule separately)
+        val currentMed = medRepo.getActiveMedications().single()
+        medRepo.updateMedication(currentMed.copy(bagTitle = "위장약"))
+        advanceUntilIdle()
+
+        // Focus must remain preserved on the undone card across subsequent emissions
+        assertEquals(morningCardId, vm.state.value.focusTargetCardId)
+        assertEquals(0, vm.state.value.defaultCardIndex)
+    }
+
+    @Test
+    fun undoLaterCompletedSlotShowsUndoneNoticeEvenWhenCardBecomesUpcoming() = runTest(dispatcher) {
+        val base = EpochMinute(20_700L * 1440L)
+        val slot1 = base + 8 * 60L
+        val slot2 = base + 12 * 60L
+        val medA = ActiveMedication(
+            id = MedicationId("rx-first-0"),
+            prescriptionId = PrescriptionId("rx-first"),
+            drug = DrugSummary(ItemSeq("4"), "시네츄라시럽", IngredientCode("C4"), "아이비엽"),
+            schedule = DosageSchedule.Scheduled(
+                dailyCount = 1,
+                remainingDoses = 1,
+                totalDoses = 1,
+                nextAlarmAt = slot1,
+            ),
+        )
+        val medB = ActiveMedication(
+            id = MedicationId("rx-second-0"),
+            prescriptionId = PrescriptionId("rx-second"),
+            drug = DrugSummary(ItemSeq("5"), "오티렌정", IngredientCode("C5"), "애엽"),
+            schedule = DosageSchedule.Scheduled(
+                dailyCount = 1,
+                remainingDoses = 1,
+                totalDoses = 1,
+                nextAlarmAt = slot2,
+            ),
+        )
+        val medRepo = FakeMedicationRepository()
+        medRepo.registerPrescriptionSchedule(listOf(medA), listOf(slot1))
+        medRepo.registerPrescriptionSchedule(listOf(medB), listOf(slot2))
+        val vm = HomeViewModel(
+            medicationRepository = medRepo,
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(epochMinutes = slot1, hour = 8, minute = 0),
+            calendarDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+
+        // Take rxB at slot2 while rxA at slot1 is still PENDING -> slot2 becomes PAST, slot1 stays ACTIVE
+        val slot2CardId = DoseCardId("slot-$slot2")
+        medRepo.takeTimelineSlot(slot2, slot2)
+        advanceUntilIdle()
+        assertEquals(DoseCardStatus.ACTIVE, vm.state.value.doseCards[0].status)
+        assertEquals(DoseCardStatus.PAST, vm.state.value.doseCards[1].status)
+
+        vm.onIntent(HomeIntent.UndoDoseCard(slot2CardId))
+        advanceUntilIdle()
+
+        assertEquals(DoseCardStatus.UPCOMING, vm.state.value.doseCards[1].status)
+        assertEquals(slot2CardId, vm.state.value.focusTargetCardId)
+        assertEquals(
+            DoseActionNotice.DoseUndone(cardId = slot2CardId),
+            vm.state.value.doseActionNotice,
+        )
+
+        // Swiping away to slot1 clears the undone notice and releases preserved focus
+        vm.onIntent(HomeIntent.OnPagerCardVisible(DoseCardId("slot-$slot1")))
+        advanceUntilIdle()
+        assertEquals(DoseActionNotice.None, vm.state.value.doseActionNotice)
+    }
 }

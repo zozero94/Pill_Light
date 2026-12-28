@@ -853,8 +853,10 @@ class RoomMedicationRepository(
 
     override suspend fun untakeTimelineSlot(
         scheduledAt: EpochMinute,
+        now: EpochMinute,
     ): UntakeDoseOutcome = dao.untakeTimelineSlotAtomic(
         scheduledEpochMinute = scheduledAt.value,
+        nowEpochMinute = now.value,
     )
 
     override suspend fun updateMedication(medication: ActiveMedication) {

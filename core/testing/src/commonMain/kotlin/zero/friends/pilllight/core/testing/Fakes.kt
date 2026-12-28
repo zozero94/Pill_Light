@@ -883,6 +883,7 @@ class FakeMedicationRepository(
 
     override suspend fun untakeTimelineSlot(
         scheduledAt: EpochMinute,
+        now: EpochMinute,
     ): UntakeDoseOutcome {
         val takenAtSlot = schedulesFlow.value.filter {
             it.scheduledAt == scheduledAt && it.status == DoseScheduleStatus.TAKEN
@@ -892,20 +893,22 @@ class FakeMedicationRepository(
         }
         val takenIds = takenAtSlot.map { it.id }.toSet()
         val affectedRxIds = takenAtSlot.map { it.prescriptionId }.distinct()
-        val updatedSchedules = schedulesFlow.value.map { row ->
+        var updatedSchedules = schedulesFlow.value.map { row ->
             if (row.id in takenIds) {
                 row.copy(status = DoseScheduleStatus.PENDING, takenAt = null)
             } else {
                 row
             }
         }
-        schedulesFlow.value = updatedSchedules
 
         val validFolderIds = foldersFlow.value.map { it.id }.toSet()
         val restoredNextAlarms = LinkedHashMap<PrescriptionId, EpochMinute>()
         val pendingCountByRx = HashMap<PrescriptionId, Int>()
         val totalCountByRx = HashMap<PrescriptionId, Int>()
+        val earliestPendingByRx = HashMap<PrescriptionId, EpochMinute>()
         val latestTakenByRx = HashMap<PrescriptionId, EpochMinute?>()
+        val restoredMealByRx = HashMap<PrescriptionId, String>()
+        val scheduleFixMap = HashMap<ScheduleId, DoseScheduleRecord>()
 
         for (rxId in affectedRxIds) {
             val pendingRows = updatedSchedules
@@ -913,11 +916,39 @@ class FakeMedicationRepository(
                 .sortedWith(compareBy({ it.scheduledAt }, { it.doseNumber }, { it.id.value }))
             val takenRows = updatedSchedules
                 .filter { it.prescriptionId == rxId && it.status == DoseScheduleStatus.TAKEN }
+            val exactTotalDoses = pendingRows.size + takenRows.size
             pendingCountByRx[rxId] = pendingRows.size
-            totalCountByRx[rxId] = pendingRows.size + takenRows.size
-            restoredNextAlarms[rxId] = pendingRows.firstOrNull()?.scheduledAt ?: scheduledAt
+            totalCountByRx[rxId] = exactTotalDoses
+            earliestPendingByRx[rxId] = pendingRows.firstOrNull()?.scheduledAt ?: scheduledAt
+            pendingRows.firstOrNull { it.scheduledAt >= now }?.scheduledAt?.let { futureMinute ->
+                restoredNextAlarms[rxId] = futureMinute
+            }
             latestTakenByRx[rxId] = takenRows.maxOfOrNull { it.takenAt ?: it.scheduledAt }
+
+            if (exactTotalDoses > 0) {
+                val orderedAll = (takenRows + pendingRows)
+                    .sortedWith(compareBy({ it.scheduledAt }, { it.doseNumber }, { it.id.value }))
+                orderedAll.forEachIndexed { idx, row ->
+                    val expectedDoseNumber = idx + 1
+                    if (row.totalDoses != exactTotalDoses || row.doseNumber != expectedDoseNumber) {
+                        scheduleFixMap[row.id] = row.copy(
+                            doseNumber = expectedDoseNumber,
+                            totalDoses = exactTotalDoses,
+                        )
+                    }
+                }
+            }
+
+            restoredMealByRx[rxId] = (pendingRows.firstOrNull() ?: takenRows.lastOrNull())
+                ?.mealRelation
+                ?.takeIf { it.isNotBlank() && it != "필요시 복용" }
+                ?: "식후 30분"
         }
+
+        if (scheduleFixMap.isNotEmpty()) {
+            updatedSchedules = updatedSchedules.map { row -> scheduleFixMap[row.id] ?: row }
+        }
+        schedulesFlow.value = updatedSchedules
 
         flow.update { list ->
             list.map { med ->
@@ -925,17 +956,22 @@ class FakeMedicationRepository(
                 if (rxId in affectedRxIds) {
                     val wasCompleted = med.isCompleted
                     val rem = pendingCountByRx[rxId] ?: 0
-                    val minTotal = totalCountByRx[rxId] ?: rem
-                    val nextAlarm = restoredNextAlarms[rxId] ?: scheduledAt
+                    val exactTotal = totalCountByRx[rxId] ?: rem
+                    val nextAlarm = earliestPendingByRx[rxId] ?: scheduledAt
                     val priorDaily = med.scheduledOrNull?.dailyCount ?: med.customScheduleSpec?.dailyCount ?: 1
-                    val priorTotal = med.scheduledOrNull?.totalDoses ?: minTotal
+                    val nextMealRelation = if (!med.isScheduled && med.mealRelation == "필요시 복용") {
+                        restoredMealByRx[rxId] ?: med.mealRelation
+                    } else {
+                        med.mealRelation
+                    }
                     med.copy(
                         schedule = DosageSchedule.Scheduled(
                             dailyCount = priorDaily,
                             remainingDoses = rem,
-                            totalDoses = maxOf(priorTotal, minTotal),
+                            totalDoses = exactTotal,
                             nextAlarmAt = nextAlarm,
                         ),
+                        mealRelation = nextMealRelation,
                         lastTakenAt = latestTakenByRx[rxId],
                         completedAt = null,
                         folderId = if (wasCompleted && med.originalFolderId != null) {

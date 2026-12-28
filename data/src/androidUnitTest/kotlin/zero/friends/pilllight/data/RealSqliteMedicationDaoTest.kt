@@ -482,4 +482,92 @@ class RealSqliteMedicationDaoTest {
         assertEquals(slot1, fullyReverted.scheduledOrNull?.nextAlarmAt)
         assertNull(fullyReverted.lastTakenAt)
     }
+
+    @Test
+    fun untakeTimelineSlotRestoresFolderAndRevertsMergedSlotAtomically() = runTest {
+        val folder = repo.createFolder(name = "소화기약", assignCardGroupIds = emptyList(), now = kstDayStart)
+        val slot1 = kstDayStart + 8.hours
+        val rxA = PrescriptionId("rx-folder-a")
+        val rxB = PrescriptionId("rx-folder-b")
+        val medA = ActiveMedication(
+            id = MedicationId("undo-a"),
+            prescriptionId = rxA,
+            drug = DrugSummary(ItemSeq("401"), "오티렌정"),
+            schedule = DosageSchedule.Scheduled(1, 1, 1, slot1),
+            folderId = folder.id,
+        )
+        val medB = ActiveMedication(
+            id = MedicationId("undo-b"),
+            prescriptionId = rxB,
+            drug = DrugSummary(ItemSeq("402"), "시네츄라시럽"),
+            schedule = DosageSchedule.Scheduled(1, 1, 1, slot1),
+            originalFolderId = folder.id,
+        )
+        repo.registerPrescriptionSchedule(listOf(medA), listOf(slot1))
+        repo.registerPrescriptionSchedule(listOf(medB), listOf(slot1))
+        // Simulate merged folder metadata retained on medA before completion
+        repo.updateMedication(medA.copy(originalFolderId = folder.id, folderId = null))
+
+        repo.takeTimelineSlot(slot1, slot1)
+        assertTrue(repo.getActiveMedications().all { it.isCompleted })
+
+        // Delete nothing first -> medA restores to folderA
+        val eveningNow = kstDayStart + 20.hours
+        val undoOutcome = repo.untakeTimelineSlot(slot1, now = eveningNow)
+        assertEquals(2, undoOutcome.revertedScheduleCount)
+        assertTrue(undoOutcome.restoredNextAlarms.isEmpty())
+        val afterUndo = repo.getActiveMedications().associateBy { it.effectivePrescriptionId }
+        assertEquals(false, afterUndo.getValue(rxA).isCompleted)
+        assertEquals(false, afterUndo.getValue(rxB).isCompleted)
+        assertEquals(folder.id, afterUndo.getValue(rxA).folderId)
+        assertEquals(folder.id, afterUndo.getValue(rxB).folderId)
+
+        // Delete folder -> retaking & undoing safely restores folderId = null
+        repo.deleteFolder(folder.id)
+        repo.takeTimelineSlot(slot1, slot1)
+        repo.untakeTimelineSlot(slot1, now = eveningNow)
+        val afterDeletedFolderUndo = repo.getActiveMedications().associateBy { it.effectivePrescriptionId }
+        assertNull(afterDeletedFolderUndo.getValue(rxA).folderId)
+        assertNull(afterDeletedFolderUndo.getValue(rxB).folderId)
+    }
+
+    @Test
+    fun untakeTimelineSlotReconcilesTotalDosesAndMealRelationAfterEarlyCompleteOrAlarmOff() = runTest {
+        val slot1 = kstDayStart + 8.hours
+        val slot2 = kstDayStart + 14.hours
+        val slot3 = kstDayStart + 20.hours
+        val rxId = PrescriptionId("rx-truncate")
+        val med = ActiveMedication(
+            id = MedicationId("trunc-0"),
+            prescriptionId = rxId,
+            drug = DrugSummary(ItemSeq("403"), "타이레놀정"),
+            schedule = DosageSchedule.Scheduled(3, 3, 3, slot1),
+            mealRelation = "식후 30분",
+        )
+        repo.registerPrescriptionSchedule(listOf(med), listOf(slot1, slot2, slot3), mealRelation = "식후 30분")
+        repo.takeTimelineSlot(slot1, slot1)
+
+        // Turn alarm off (deletes pending slot2 & slot3, sets alarmEnabled=false and mealRelation="필요시 복용")
+        repo.updateCardGroupAlarmSchedule(
+            cardGroupId = CardGroupId(rxId.value),
+            alarmEnabled = false,
+            alarmEpochMinutes = emptyList(),
+            dailyCount = 3,
+            totalDoses = 3,
+            mealRelation = "필요시 복용",
+        )
+        val alarmOffMed = repo.getActiveMedications().single()
+        assertEquals(false, alarmOffMed.isScheduled)
+
+        // Undo slot1 -> totalDoses reconciles from stale 3 to exact remaining schedule count 1, mealRelation restores
+        repo.untakeTimelineSlot(slot1, now = slot1)
+        val reverted = repo.getActiveMedications().single()
+        assertEquals(true, reverted.isScheduled)
+        assertEquals(1, reverted.scheduledOrNull?.remainingDoses)
+        assertEquals(1, reverted.scheduledOrNull?.totalDoses)
+        assertEquals("식후 30분", reverted.mealRelation)
+        val row = repo.getSchedulesInRange(kstDayStart, kstDayStart + 1.days).single()
+        assertEquals(1, row.doseNumber)
+        assertEquals(1, row.totalDoses)
+    }
 }
