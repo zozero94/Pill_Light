@@ -3098,8 +3098,15 @@ async function fetchMfdsPageWithTotal(
       };
     };
     const rawItems = data?.body?.items;
+    const unwrapped = Array.isArray(rawItems)
+      ? rawItems.map((entry) =>
+          entry && typeof entry.item === "object" && entry.item !== null
+            ? (entry.item as Record<string, unknown>)
+            : entry,
+        )
+      : [];
     return {
-      items: Array.isArray(rawItems) ? rawItems : [],
+      items: unwrapped,
       totalCount: Number(data?.body?.totalCount ?? 0),
       failed: false,
     };
@@ -3466,7 +3473,12 @@ async function syncDurContraindicationRules(env: WorkerEnv): Promise<void> {
   const totalPages = Math.ceil(totalCount / 100);
   if (totalPages <= 0) return;
 
-  const allItems: Array<Record<string, unknown>> = [...(Array.isArray(firstData?.body?.items) ? firstData.body.items : [])];
+  const firstRawItems = Array.isArray(firstData?.body?.items) ? firstData.body.items : [];
+  const allItems: Array<Record<string, unknown>> = firstRawItems.map((entry) =>
+    entry && typeof entry.item === "object" && entry.item !== null
+      ? (entry.item as Record<string, unknown>)
+      : entry,
+  );
   for (let start = 2; start <= totalPages; start += 6) {
     const batchPages = Array.from({ length: Math.min(6, totalPages - start + 1) }, (_, idx) => start + idx);
     const batchRes = await Promise.all(

@@ -132,10 +132,16 @@ async function fetchPageWithRetry(
       if (code && code !== "00") {
         throw new Error(`MFDS resultCode=${code} msg=${data?.header?.resultMsg ?? ""}`);
       }
+      const rawItems = Array.isArray(data?.body?.items) ? data.body.items : [];
+      const unwrappedItems = rawItems.map((entry: Record<string, unknown>) =>
+        entry && typeof entry.item === "object" && entry.item !== null
+          ? (entry.item as Record<string, unknown>)
+          : entry,
+      );
       return {
         status: resp.status,
         totalCount: Number(data?.body?.totalCount ?? 0),
-        items: Array.isArray(data?.body?.items) ? data.body.items : [],
+        items: unwrappedItems,
       };
     } catch (err) {
       lastError = err;
