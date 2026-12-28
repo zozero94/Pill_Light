@@ -262,64 +262,10 @@ class CameraViewModelTest {
     }
 
     @Test
-    fun `document scanned in native scanner mode navigates without requiring app camera permission`() = runTest(dispatcher) {
-        val vm = CameraViewModel(initialScannerMode = CameraScannerMode.NativeDocumentScanner)
-        val bytes = byteArrayOf(7, 8, 9, 10)
-
-        assertEquals(CameraScannerMode.NativeDocumentScanner, vm.state.value.scannerMode)
+    fun `initial error message from scanner fallback shows recoverable error banner`() = runTest(dispatcher) {
+        val vm = CameraViewModel(initialErrorMessage = "스캐너 오류")
+        assertEquals("스캐너 오류", vm.state.value.errorMessage)
         assertFalse(vm.state.value.cameraPermissionGranted)
-
-        vm.onIntent(CameraIntent.OnDocumentScanned(bytes))
-        advanceUntilIdle()
-
-        assertEquals(CameraCaptureState.Idle, vm.state.value.captureState)
-        assertEquals(CameraEffect.NavigateToDurResult(bytes), vm.effect.first())
-    }
-
-    @Test
-    fun `empty document scan or error falls back to in-app camera with recoverable error`() = runTest(dispatcher) {
-        val vm = CameraViewModel(initialScannerMode = CameraScannerMode.NativeDocumentScanner)
-        val effects = mutableListOf<CameraEffect>()
-        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
-            vm.effect.collect { effects += it }
-        }
-
-        vm.onIntent(CameraIntent.OnDocumentScanned(byteArrayOf()))
-        advanceUntilIdle()
-
-        assertEquals(CameraScannerMode.InAppFallback, vm.state.value.scannerMode)
-        assertEquals(
-            "스캔한 사진을 불러오지 못했어요. 직접 촬영하거나 앨범에서 선택해 주세요.",
-            vm.state.value.errorMessage,
-        )
-        assertTrue(effects.isEmpty())
-
-        val vm2 = CameraViewModel(initialScannerMode = CameraScannerMode.NativeDocumentScanner)
-        vm2.onIntent(CameraIntent.OnCaptureError("스캐너 오류"))
-        assertEquals(CameraScannerMode.InAppFallback, vm2.state.value.scannerMode)
-        assertEquals("스캐너 오류", vm2.state.value.errorMessage)
-    }
-
-    @Test
-    fun `fallback intent switches native document scanner mode to in-app camera`() {
-        val vm = CameraViewModel(initialScannerMode = CameraScannerMode.NativeDocumentScanner)
-        assertEquals(CameraScannerMode.NativeDocumentScanner, vm.state.value.scannerMode)
-
-        vm.onIntent(CameraIntent.FallbackToInAppCamera)
-        assertEquals(CameraScannerMode.InAppFallback, vm.state.value.scannerMode)
-    }
-
-    @Test
-    fun `native scanner close and error recovery into fallback capture work`() = runTest(dispatcher) {
-        val closeVm = CameraViewModel(initialScannerMode = CameraScannerMode.NativeDocumentScanner)
-        closeVm.onIntent(CameraIntent.Close)
-        advanceUntilIdle()
-        assertEquals(CameraEffect.NavigateBack, closeVm.effect.first())
-
-        val vm = CameraViewModel(initialScannerMode = CameraScannerMode.NativeDocumentScanner)
-        vm.onIntent(CameraIntent.OnCaptureError("스캔 오류"))
-        assertEquals(CameraScannerMode.InAppFallback, vm.state.value.scannerMode)
-        assertEquals("스캔 오류", vm.state.value.errorMessage)
 
         vm.onIntent(CameraIntent.DismissError)
         assertNull(vm.state.value.errorMessage)

@@ -420,8 +420,20 @@ class DurResultViewModel(
                 if (currentState.phase is DurAnalysisPhase.RegisteringAlarms) return
                 analyzeJob?.cancel()
                 reevaluateJob?.cancel()
-                if (currentState.phase !is DurAnalysisPhase.Failed) {
-                    updateState { copy(phase = DurAnalysisPhase.Exiting) }
+                updateState {
+                    when (val p = phase) {
+                        DurAnalysisPhase.Idle,
+                        is DurAnalysisPhase.Scanning,
+                        -> copy(phase = DurAnalysisPhase.Exiting)
+                        is DurAnalysisPhase.Reevaluating ->
+                            copy(phase = DurAnalysisPhase.Settled(p.content, p.generation))
+                        is DurAnalysisPhase.SpinningToResult,
+                        is DurAnalysisPhase.Settled,
+                        is DurAnalysisPhase.Failed,
+                        is DurAnalysisPhase.RegisteringAlarms,
+                        DurAnalysisPhase.Exiting,
+                        -> this
+                    }
                 }
                 sendEffect(DurResultEffect.NavigateBackToCamera)
             }

@@ -40,6 +40,7 @@ import zero.friends.pilllight.core.model.AppThemeMode
 import zero.friends.pilllight.core.model.BagDetailTarget
 import zero.friends.pilllight.core.model.BagDrugRef
 import zero.friends.pilllight.core.model.BatteryOptimizationStatus
+import zero.friends.pilllight.core.model.CameraPermissionStatus
 import zero.friends.pilllight.core.model.CardGroupId
 import zero.friends.pilllight.core.model.DEFAULT_APP_VERSION_NAME
 import zero.friends.pilllight.core.model.DeviceSettingsPermissions
@@ -52,9 +53,9 @@ import zero.friends.pilllight.core.model.PrescriptionId
 import zero.friends.pilllight.core.model.SystemSettingsDestination
 import zero.friends.pilllight.feature.camera.CameraEffect
 import zero.friends.pilllight.feature.camera.CameraIntent
-import zero.friends.pilllight.feature.camera.CameraScannerMode
 import zero.friends.pilllight.feature.camera.CameraScreen
 import zero.friends.pilllight.feature.camera.CameraViewModel
+import zero.friends.pilllight.feature.durresult.DurAnalysisPhase
 import zero.friends.pilllight.feature.durresult.DurResultEffect
 import zero.friends.pilllight.feature.durresult.DurResultIntent
 import zero.friends.pilllight.feature.durresult.DurResultScreen
@@ -83,7 +84,6 @@ import zero.friends.pilllight.feature.mybags.MyBagsIntent
 import zero.friends.pilllight.feature.mybags.MyBagsScreen
 import zero.friends.pilllight.feature.mybags.MyBagsSheetState
 import zero.friends.pilllight.feature.mybags.MyBagsViewModel
-import zero.friends.pilllight.feature.onboarding.AppSettingsTarget
 import zero.friends.pilllight.feature.onboarding.OnboardingEffect
 import zero.friends.pilllight.feature.onboarding.OnboardingIntent
 import zero.friends.pilllight.feature.onboarding.OnboardingScreen
@@ -275,31 +275,6 @@ private sealed interface PendingDurDrugMutation {
     data class Add(val drug: DrugSummary) : PendingDurDrugMutation
 }
 
-internal sealed interface NativeScannerSessionState {
-    data object Idle : NativeScannerSessionState
-    data class Launched(val sessionId: Int) : NativeScannerSessionState
-    data class Fallback(val sessionId: Int) : NativeScannerSessionState
-}
-
-internal val NativeScannerSessionStateSaver: Saver<NativeScannerSessionState, Any> = listSaver(
-    save = { state ->
-        when (state) {
-            NativeScannerSessionState.Idle -> listOf("idle")
-            is NativeScannerSessionState.Launched -> listOf("launched", state.sessionId)
-            is NativeScannerSessionState.Fallback -> listOf("fallback", state.sessionId)
-        }
-    },
-    restore = { saved ->
-        when (saved.firstOrNull()) {
-            "launched" -> (saved.getOrNull(1) as? Int)?.let(NativeScannerSessionState::Launched)
-                ?: NativeScannerSessionState.Idle
-            "fallback" -> (saved.getOrNull(1) as? Int)?.let(NativeScannerSessionState::Fallback)
-                ?: NativeScannerSessionState.Idle
-            else -> NativeScannerSessionState.Idle
-        }
-    },
-)
-
 private enum class InAppCameraPermissionFlow {
     IDLE,
     AWAITING_SYSTEM_RESULT,
@@ -316,12 +291,15 @@ private enum class DurResultLogStage {
 fun PillLightApp(
     appComponent: AppComponent,
     initialCameraGranted: Boolean = false,
+    cameraSettingsStatus: CameraPermissionStatus = CameraPermissionStatus.NotApplicable,
     initialNotificationGranted: Boolean = false,
     batteryOptimizationStatus: BatteryOptimizationStatus = BatteryOptimizationStatus.NotApplicable,
     appVersionName: String = DEFAULT_APP_VERSION_NAME,
     privacyPolicyUrl: String = "",
-    permissionResultSeq: Int = 0,
-    onRequestPermissions: (() -> Unit)? = null,
+    notificationPermissionResultSeq: Int = 0,
+    cameraPermissionResultSeq: Int = 0,
+    onRequestNotificationPermission: (() -> Unit)? = null,
+    onRequestCameraPermission: (() -> Unit)? = null,
     onOpenAppSettings: ((openNotificationSettings: Boolean) -> Unit)? = null,
     onOpenExternalUrl: ((String) -> Unit)? = null,
     backHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit = { _, _ -> },
@@ -336,10 +314,12 @@ fun PillLightApp(
     val routeStores: RouteViewModelStoreHolder = viewModel { RouteViewModelStoreHolder() }
     val onboardingVm: OnboardingViewModel = viewModel { appComponent.onboardingViewModelFactory() }
     val onboardingState by onboardingVm.state.collectAsState()
-    val currentOnRequestPermissions by rememberUpdatedState(onRequestPermissions)
+    val currentOnRequestNotificationPermission by rememberUpdatedState(onRequestNotificationPermission)
+    val currentOnRequestCameraPermission by rememberUpdatedState(onRequestCameraPermission)
     val currentOnOpenAppSettings by rememberUpdatedState(onOpenAppSettings)
     val currentOnOpenExternalUrl by rememberUpdatedState(onOpenExternalUrl)
     val currentOnDarkSystemBarsChanged by rememberUpdatedState(onDarkSystemBarsChanged)
+    val cameraProvider = remember { CameraPreviewRegistry.current() }
 
     val themeMode by remember(appComponent) {
         appComponent.observeThemeMode()
@@ -348,9 +328,9 @@ fun PillLightApp(
     var mainSubRouteName by rememberSaveable { mutableStateOf(MainSubRoute.HOME.name) }
     var settingsReturnRouteName by rememberSaveable { mutableStateOf(MainSubRoute.HOME.name) }
     var cameraReturnRouteName by rememberSaveable { mutableStateOf(MainSubRoute.HOME.name) }
-    var nativeScannerSession by rememberSaveable(stateSaver = NativeScannerSessionStateSaver) {
-        mutableStateOf<NativeScannerSessionState>(NativeScannerSessionState.Idle)
-    }
+    var scannerCancelRouteName by rememberSaveable { mutableStateOf<String?>(null) }
+    var fallbackCameraInitialError by rememberSaveable { mutableStateOf<String?>(null) }
+    var fallbackAutoPromptedSessionId by rememberSaveable { mutableIntStateOf(-1) }
     var selectedBagDetailTargetKey by rememberSaveable { mutableStateOf("") }
     var bagDetailReturnRouteName by rememberSaveable { mutableStateOf(MainSubRoute.MY_BAGS.name) }
     var calendarInitialEpochDay by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -384,73 +364,128 @@ fun PillLightApp(
         ?: InAppCameraPermissionFlow.IDLE
     val isQuickSearchOpen = quickSearchModal !is QuickSearchModalState.Hidden
 
-    LaunchedEffect(initialCameraGranted, initialNotificationGranted) {
+    val openInAppFallbackCamera: (String?) -> Unit = { initialError ->
+        scannerCancelRouteName = null
+        fallbackCameraInitialError = initialError
+        fallbackAutoPromptedSessionId = -1
+        scanSessionId += 1
+        mainSubRouteName = MainSubRoute.CAMERA.name
+    }
+
+    val launchDocumentScanner = cameraProvider.rememberDocumentScannerLauncher(
+        onScanned = { bytes ->
+            scannerCancelRouteName = null
+            if (bytes.isEmpty()) {
+                AnalyticsRegistry.current().recordNonFatal("document_scanner", "empty_scan_bytes")
+                openInAppFallbackCamera("스캔한 사진을 불러오지 못했어요. 직접 촬영하거나 앨범에서 선택해 주세요.")
+            } else {
+                AnalyticsRegistry.current().logEvent("camera_capture_success")
+                appComponent.dataComponent.bagScannerRepository.stageCapturedBag(bytes)
+                scanSessionId += 1
+                mainSubRouteName = MainSubRoute.DUR_RESULT.name
+            }
+        },
+        onCancelled = {
+            AnalyticsRegistry.current().logEvent("document_scanner_cancelled")
+            val cancelTarget = scannerCancelRouteName
+            scannerCancelRouteName = null
+            if (cancelTarget != null) {
+                mainSubRouteName = cancelTarget
+            }
+        },
+        onUnavailable = { reason ->
+            AnalyticsRegistry.current().logEvent(
+                name = "document_scanner_fallback_in_app",
+                params = mapOf("reason" to reason),
+            )
+            openInAppFallbackCamera(null)
+        },
+        onError = { errorCode, msg ->
+            AnalyticsRegistry.current().recordNonFatal("document_scanner", errorCode)
+            openInAppFallbackCamera(msg)
+        },
+        onLaunched = {
+            AnalyticsRegistry.current().logEvent("document_scanner_launched")
+        },
+    )
+
+    val startBagScan: (MainSubRoute, MainSubRoute?) -> Unit = { returnRouteOnFallback, navigateOnCancelTo ->
+        cameraReturnRouteName = returnRouteOnFallback.name
+        scannerCancelRouteName = navigateOnCancelTo?.name
+        if (cameraProvider.supportsNativeDocumentScanner) {
+            if (navigateOnCancelTo != null) {
+                mainSubRouteName = navigateOnCancelTo.name
+            }
+            launchDocumentScanner()
+        } else {
+            openInAppFallbackCamera(null)
+        }
+    }
+
+    LaunchedEffect(initialCameraGranted) {
         if (initialCameraGranted) {
             cameraPermissionFlowName = InAppCameraPermissionFlow.IDLE.name
         }
+    }
+
+    LaunchedEffect(initialNotificationGranted) {
         onboardingVm.onIntent(
             OnboardingIntent.SyncInitialPermissions(
-                cameraGranted = initialCameraGranted,
                 notificationGranted = initialNotificationGranted,
             ),
         )
     }
 
-    LaunchedEffect(permissionResultSeq) {
-        if (permissionResultSeq > 0) {
+    LaunchedEffect(notificationPermissionResultSeq) {
+        if (notificationPermissionResultSeq > 0) {
             AnalyticsRegistry.current().logEvent(
                 name = "permission_result",
-                params = mapOf(
-                    "camera_granted" to initialCameraGranted,
-                    "notification_granted" to initialNotificationGranted,
-                ),
+                params = mapOf("notification_granted" to initialNotificationGranted),
             )
-            if (cameraPermissionFlow == InAppCameraPermissionFlow.AWAITING_SYSTEM_RESULT) {
-                cameraPermissionFlowName = if (!initialCameraGranted) {
-                    AnalyticsRegistry.current().logEvent(
-                        name = "permission_settings_opened",
-                        params = mapOf("target" to "camera_settings"),
-                    )
-                    currentOnOpenAppSettings?.invoke(false)
-                    InAppCameraPermissionFlow.DENIED_REQUIRES_SETTINGS.name
-                } else {
-                    InAppCameraPermissionFlow.IDLE.name
-                }
-            }
             onboardingVm.onIntent(
                 OnboardingIntent.OnPermissionsResult(
-                    cameraGranted = initialCameraGranted,
                     notificationGranted = initialNotificationGranted,
                 ),
             )
         }
     }
 
+    LaunchedEffect(cameraPermissionResultSeq) {
+        if (cameraPermissionResultSeq > 0) {
+            AnalyticsRegistry.current().logEvent(
+                name = "camera_permission_result",
+                params = mapOf("camera_granted" to initialCameraGranted),
+            )
+            if (cameraPermissionFlow == InAppCameraPermissionFlow.AWAITING_SYSTEM_RESULT) {
+                cameraPermissionFlowName = if (initialCameraGranted) {
+                    InAppCameraPermissionFlow.IDLE.name
+                } else {
+                    InAppCameraPermissionFlow.DENIED_REQUIRES_SETTINGS.name
+                }
+            }
+        }
+    }
+
     LaunchedEffect(onboardingVm) {
         onboardingVm.effect.collect { eff ->
             when (eff) {
-                OnboardingEffect.RequestSystemPermissions -> {
-                    val requester = currentOnRequestPermissions
+                OnboardingEffect.RequestNotificationPermission -> {
+                    val requester = currentOnRequestNotificationPermission
                     if (requester != null) {
                         requester()
                     } else {
                         onboardingVm.onIntent(
-                            OnboardingIntent.OnPermissionsResult(
-                                cameraGranted = true,
-                                notificationGranted = true,
-                            ),
+                            OnboardingIntent.OnPermissionsResult(notificationGranted = true),
                         )
                     }
                 }
 
-                is OnboardingEffect.OpenAppSettings -> {
+                OnboardingEffect.OpenNotificationSettings -> {
                     AnalyticsRegistry.current().logEvent(
                         name = "permission_settings_opened",
-                        params = mapOf("target" to eff.target.name.lowercase()),
+                        params = mapOf("target" to "notification_settings"),
                     )
-                    currentOnOpenAppSettings?.invoke(
-                        eff.target == AppSettingsTarget.NOTIFICATION_SETTINGS,
-                    )
+                    currentOnOpenAppSettings?.invoke(true)
                 }
 
                 OnboardingEffect.ContinueToHome -> {
@@ -588,9 +623,7 @@ fun PillLightApp(
                             when (eff) {
                                 HomeEffect.NavigateToCamera -> {
                                     AnalyticsRegistry.current().logEvent("home_open_camera")
-                                    cameraReturnRouteName = MainSubRoute.HOME.name
-                                    scanSessionId += 1
-                                    mainSubRouteName = MainSubRoute.CAMERA.name
+                                    startBagScan(MainSubRoute.HOME, null)
                                 }
 
                                 HomeEffect.NavigateToMyBags -> {
@@ -729,9 +762,7 @@ fun PillLightApp(
 
                                 MyBagsEffect.NavigateToCamera -> {
                                     AnalyticsRegistry.current().logEvent("my_bags_open_camera")
-                                    cameraReturnRouteName = MainSubRoute.MY_BAGS.name
-                                    scanSessionId += 1
-                                    mainSubRouteName = MainSubRoute.CAMERA.name
+                                    startBagScan(MainSubRoute.MY_BAGS, null)
                                 }
 
                                 is MyBagsEffect.NavigateToQuickAdd -> {
@@ -861,47 +892,10 @@ fun PillLightApp(
                         }
                     }
                     CompositionLocalProvider(LocalViewModelStoreOwner provides cameraScopedOwner) {
-                    val cameraProvider = CameraPreviewRegistry.current()
-                    val isSessionFallback =
-                        (nativeScannerSession as? NativeScannerSessionState.Fallback)?.sessionId == sessionAtEntry
-                    val initialScannerMode = remember(cameraStoreKey, cameraProvider, isSessionFallback) {
-                        if (cameraProvider.supportsNativeDocumentScanner && !isSessionFallback) {
-                            CameraScannerMode.NativeDocumentScanner
-                        } else {
-                            CameraScannerMode.InAppFallback
-                        }
-                    }
                     val cameraVm: CameraViewModel = viewModel(key = cameraStoreKey) {
-                        appComponent.cameraViewModelFactory(initialScannerMode)
+                        appComponent.cameraViewModelFactory(fallbackCameraInitialError)
                     }
                     val cameraState by cameraVm.state.collectAsState()
-                    val launchDocumentScanner = cameraProvider.rememberDocumentScannerLauncher(
-                        onScanned = { bytes ->
-                            AnalyticsRegistry.current().logEvent("document_scanner_captured")
-                            cameraVm.onIntent(CameraIntent.OnDocumentScanned(bytes))
-                        },
-                        onCancelled = {
-                            AnalyticsRegistry.current().logEvent("document_scanner_cancelled")
-                            cameraVm.onIntent(CameraIntent.Close)
-                        },
-                        onUnavailable = { reason ->
-                            nativeScannerSession = NativeScannerSessionState.Fallback(sessionAtEntry)
-                            AnalyticsRegistry.current().logEvent(
-                                name = "document_scanner_fallback_in_app",
-                                params = mapOf("reason" to reason),
-                            )
-                            cameraVm.onIntent(CameraIntent.FallbackToInAppCamera)
-                        },
-                        onError = { errorCode, msg ->
-                            nativeScannerSession = NativeScannerSessionState.Fallback(sessionAtEntry)
-                            AnalyticsRegistry.current().recordNonFatal("document_scanner", errorCode)
-                            cameraVm.onIntent(CameraIntent.OnCaptureError(msg))
-                        },
-                        onLaunched = {
-                            nativeScannerSession = NativeScannerSessionState.Launched(sessionAtEntry)
-                            AnalyticsRegistry.current().logEvent("document_scanner_launched")
-                        },
-                    )
                     val launchGallery = cameraProvider.rememberGalleryLauncher(
                         onPicked = { bytes ->
                             AnalyticsRegistry.current().logEvent("camera_gallery_picked")
@@ -913,19 +907,18 @@ fun PillLightApp(
                         },
                     )
 
-                    LaunchedEffect(sessionAtEntry, cameraState.scannerMode, cameraProvider) {
-                        when (cameraState.scannerMode) {
-                            CameraScannerMode.InAppFallback -> {
-                                nativeScannerSession = NativeScannerSessionState.Fallback(sessionAtEntry)
-                            }
-                            CameraScannerMode.NativeDocumentScanner -> {
-                                val alreadyHandled = when (val s = nativeScannerSession) {
-                                    NativeScannerSessionState.Idle -> false
-                                    is NativeScannerSessionState.Launched -> s.sessionId == sessionAtEntry
-                                    is NativeScannerSessionState.Fallback -> s.sessionId == sessionAtEntry
-                                }
-                                if (!alreadyHandled) {
-                                    launchDocumentScanner()
+                    LaunchedEffect(sessionAtEntry) {
+                        if (!initialCameraGranted && fallbackAutoPromptedSessionId != sessionAtEntry) {
+                            fallbackAutoPromptedSessionId = sessionAtEntry
+                            if (cameraSettingsStatus == CameraPermissionStatus.Denied ||
+                                cameraPermissionFlow == InAppCameraPermissionFlow.DENIED_REQUIRES_SETTINGS
+                            ) {
+                                cameraPermissionFlowName = InAppCameraPermissionFlow.DENIED_REQUIRES_SETTINGS.name
+                            } else {
+                                val requester = currentOnRequestCameraPermission
+                                if (requester != null) {
+                                    cameraPermissionFlowName = InAppCameraPermissionFlow.AWAITING_SYSTEM_RESULT.name
+                                    requester()
                                 }
                             }
                         }
@@ -935,12 +928,12 @@ fun PillLightApp(
                         cameraVm.onIntent(CameraIntent.Close)
                     }
 
-                    LaunchedEffect(initialCameraGranted, cameraPermissionFlow) {
+                    LaunchedEffect(initialCameraGranted, cameraPermissionFlow, cameraSettingsStatus) {
                         cameraVm.onIntent(
                             CameraIntent.SyncCameraPermission(
                                 granted = initialCameraGranted,
-                                requiresSettingsRedirect = cameraPermissionFlow ==
-                                    InAppCameraPermissionFlow.DENIED_REQUIRES_SETTINGS,
+                                requiresSettingsRedirect = cameraSettingsStatus == CameraPermissionStatus.Denied ||
+                                    cameraPermissionFlow == InAppCameraPermissionFlow.DENIED_REQUIRES_SETTINGS,
                             ),
                         )
                     }
@@ -958,6 +951,7 @@ fun PillLightApp(
                                     eff.capturedImageBytes?.let { bytes ->
                                         appComponent.dataComponent.bagScannerRepository.stageCapturedBag(bytes)
                                     }
+                                    scanSessionId += 1
                                     mainSubRouteName = MainSubRoute.DUR_RESULT.name
                                 }
 
@@ -968,8 +962,12 @@ fun PillLightApp(
 
                                 CameraEffect.RequestCameraPermission -> {
                                     AnalyticsRegistry.current().logEvent("camera_permission_requested")
-                                    val requester = currentOnRequestPermissions
-                                    if (cameraPermissionFlow == InAppCameraPermissionFlow.DENIED_REQUIRES_SETTINGS || requester == null) {
+                                    val requester = currentOnRequestCameraPermission
+                                    val shouldOpenSettings =
+                                        cameraSettingsStatus == CameraPermissionStatus.Denied ||
+                                            cameraPermissionFlow == InAppCameraPermissionFlow.DENIED_REQUIRES_SETTINGS ||
+                                            requester == null
+                                    if (shouldOpenSettings) {
                                         AnalyticsRegistry.current().logEvent(
                                             name = "permission_settings_opened",
                                             params = mapOf("target" to "camera_settings"),
@@ -1123,8 +1121,12 @@ fun PillLightApp(
                                 }
 
                                 DurResultEffect.NavigateBackToCamera -> {
-                                    scanSessionId += 1
-                                    mainSubRouteName = MainSubRoute.CAMERA.name
+                                    val cancelRoute = if (durVm.state.value.phase is DurAnalysisPhase.Exiting) {
+                                        latestCameraReturnRoute
+                                    } else {
+                                        null
+                                    }
+                                    startBagScan(latestCameraReturnRoute, cancelRoute)
                                 }
 
                                 DurResultEffect.Dismissed -> {
@@ -1248,7 +1250,7 @@ fun PillLightApp(
                         LaunchedEffect(
                             settingsVm,
                             initialNotificationGranted,
-                            initialCameraGranted,
+                            cameraSettingsStatus,
                             batteryOptimizationStatus,
                             appVersionName,
                             privacyPolicyUrl,
@@ -1257,7 +1259,7 @@ fun PillLightApp(
                                 SettingsIntent.SyncPlatformEnvironment(
                                     permissions = DeviceSettingsPermissions(
                                         notificationGranted = initialNotificationGranted,
-                                        cameraGranted = initialCameraGranted,
+                                        cameraPermission = cameraSettingsStatus,
                                         batteryOptimization = batteryOptimizationStatus,
                                     ),
                                     appVersionName = appVersionName,
@@ -1292,6 +1294,10 @@ fun PillLightApp(
                                             params = mapOf("target" to eff.destination.name.lowercase()),
                                         )
                                         currentOnOpenAppSettings?.invoke(isNotif)
+                                    }
+                                    SettingsEffect.RequestCameraPermission -> {
+                                        AnalyticsRegistry.current().logEvent("settings_camera_permission_requested")
+                                        currentOnRequestCameraPermission?.invoke()
                                     }
                                     is SettingsEffect.OpenExternalUrl -> {
                                         currentOnOpenExternalUrl?.invoke(eff.url)

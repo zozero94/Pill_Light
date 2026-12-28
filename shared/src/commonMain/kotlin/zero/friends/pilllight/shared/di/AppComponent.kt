@@ -15,7 +15,6 @@ import zero.friends.pilllight.domain.repository.DrugCatalogRepository
 import zero.friends.pilllight.domain.repository.MedicationRepository
 import zero.friends.pilllight.domain.usecase.EvaluateDurSignalUseCase
 import zero.friends.pilllight.domain.usecase.SearchDrugsByChoseongUseCase
-import zero.friends.pilllight.feature.camera.CameraScannerMode
 import zero.friends.pilllight.feature.camera.CameraViewModel
 import zero.friends.pilllight.feature.durresult.DurResultViewModel
 import zero.friends.pilllight.feature.home.HomeViewModel
@@ -62,8 +61,8 @@ abstract class AppComponent(
     fun provideOnboardingViewModel(): OnboardingViewModel = OnboardingViewModel()
 
     @Provides
-    fun provideCameraViewModelFactory(): (CameraScannerMode) -> CameraViewModel = { initialScannerMode ->
-        CameraViewModel(initialScannerMode = initialScannerMode)
+    fun provideCameraViewModelFactory(): (String?) -> CameraViewModel = { initialErrorMessage ->
+        CameraViewModel(initialErrorMessage = initialErrorMessage)
     }
 
     @Provides
@@ -170,7 +169,7 @@ abstract class AppComponent(
     abstract val monthlyCalendarViewModelFactory: (MonthlyCalendarLaunch) -> MonthlyCalendarViewModel
     abstract val myBagsViewModelFactory: () -> MyBagsViewModel
     abstract val bagDetailViewModelFactory: (BagDetailTarget) -> BagDetailViewModel
-    abstract val cameraViewModelFactory: (CameraScannerMode) -> CameraViewModel
+    abstract val cameraViewModelFactory: (String?) -> CameraViewModel
     abstract val durResultViewModelFactory: () -> DurResultViewModel
     abstract val medicineSearchViewModelFactory: (Int, SearchPurpose) -> MedicineSearchViewModel
     abstract val settingsViewModelFactory: () -> SettingsViewModel

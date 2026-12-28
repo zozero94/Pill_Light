@@ -9,6 +9,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.window.ComposeUIViewController
 import platform.AVFoundation.AVAuthorizationStatusAuthorized
+import platform.AVFoundation.AVAuthorizationStatusDenied
+import platform.AVFoundation.AVAuthorizationStatusNotDetermined
+import platform.AVFoundation.AVAuthorizationStatusRestricted
 import platform.AVFoundation.AVCaptureDevice
 import platform.AVFoundation.AVMediaTypeVideo
 import platform.AVFoundation.authorizationStatusForMediaType
@@ -32,6 +35,7 @@ import platform.UserNotifications.UNUserNotificationCenter
 import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
 import zero.friends.pilllight.core.model.BatteryOptimizationStatus
+import zero.friends.pilllight.core.model.CameraPermissionStatus
 import zero.friends.pilllight.core.model.DEFAULT_APP_VERSION_NAME
 import zero.friends.pilllight.core.model.isSafeExternalWebUrl
 import zero.friends.pilllight.shared.bridge.CameraPreviewRegistry
@@ -52,18 +56,17 @@ fun MainViewController(): UIViewController {
             enforceStrictPlistSanityCheck = false
         },
     ) {
-        var cameraGranted by remember {
-            mutableStateOf(
-                AVCaptureDevice.authorizationStatusForMediaType(AVMediaTypeVideo) == AVAuthorizationStatusAuthorized,
-            )
+        var cameraSettingsStatus by remember {
+            mutableStateOf(readIosCameraPermissionStatus())
         }
+        val cameraGranted = cameraSettingsStatus == CameraPermissionStatus.Granted
         var notificationGranted by remember { mutableStateOf(false) }
-        var permissionResultSeq by remember { mutableIntStateOf(0) }
+        var notificationPermissionResultSeq by remember { mutableIntStateOf(0) }
+        var cameraPermissionResultSeq by remember { mutableIntStateOf(0) }
 
         val refreshPermissions: () -> Unit = remember {
             {
-                cameraGranted =
-                    AVCaptureDevice.authorizationStatusForMediaType(AVMediaTypeVideo) == AVAuthorizationStatusAuthorized
+                cameraSettingsStatus = readIosCameraPermissionStatus()
                 UNUserNotificationCenter.currentNotificationCenter()
                     .getNotificationSettingsWithCompletionHandler { settings ->
                         val granted = settings?.authorizationStatus in setOf(
@@ -104,20 +107,31 @@ fun MainViewController(): UIViewController {
         PillLightApp(
             appComponent = sharedAppComponent,
             initialCameraGranted = cameraGranted,
+            cameraSettingsStatus = cameraSettingsStatus,
             initialNotificationGranted = notificationGranted,
             batteryOptimizationStatus = BatteryOptimizationStatus.NotApplicable,
             appVersionName = appVersionName,
-            permissionResultSeq = permissionResultSeq,
-            onRequestPermissions = {
+            notificationPermissionResultSeq = notificationPermissionResultSeq,
+            cameraPermissionResultSeq = cameraPermissionResultSeq,
+            onRequestNotificationPermission = {
                 val center = UNUserNotificationCenter.currentNotificationCenter()
                 val options = UNAuthorizationOptionAlert or UNAuthorizationOptionSound or UNAuthorizationOptionBadge
                 center.requestAuthorizationWithOptions(options) { notifOk, _ ->
-                    AVCaptureDevice.requestAccessForMediaType(AVMediaTypeVideo) { camOk ->
-                        dispatch_async(dispatch_get_main_queue()) {
-                            cameraGranted = camOk
-                            notificationGranted = notifOk
-                            permissionResultSeq += 1
+                    dispatch_async(dispatch_get_main_queue()) {
+                        notificationGranted = notifOk
+                        notificationPermissionResultSeq += 1
+                    }
+                }
+            },
+            onRequestCameraPermission = {
+                AVCaptureDevice.requestAccessForMediaType(AVMediaTypeVideo) { camOk ->
+                    dispatch_async(dispatch_get_main_queue()) {
+                        cameraSettingsStatus = if (camOk) {
+                            CameraPermissionStatus.Granted
+                        } else {
+                            readIosCameraPermissionStatus()
                         }
+                        cameraPermissionResultSeq += 1
                     }
                 }
             },
@@ -153,3 +167,13 @@ fun MainViewController(): UIViewController {
         )
     }
 }
+
+private fun readIosCameraPermissionStatus(): CameraPermissionStatus =
+    when (AVCaptureDevice.authorizationStatusForMediaType(AVMediaTypeVideo)) {
+        AVAuthorizationStatusAuthorized -> CameraPermissionStatus.Granted
+        AVAuthorizationStatusNotDetermined -> CameraPermissionStatus.NotDetermined
+        AVAuthorizationStatusDenied,
+        AVAuthorizationStatusRestricted,
+        -> CameraPermissionStatus.Denied
+        else -> CameraPermissionStatus.Denied
+    }

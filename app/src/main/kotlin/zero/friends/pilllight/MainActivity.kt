@@ -31,6 +31,7 @@ import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import zero.friends.pilllight.core.model.BatteryOptimizationStatus
+import zero.friends.pilllight.core.model.CameraPermissionStatus
 import zero.friends.pilllight.core.model.isSafeExternalWebUrl
 import zero.friends.pilllight.shared.PillLightApp
 
@@ -40,7 +41,8 @@ class MainActivity : ComponentActivity() {
     private var batteryOptimizationState by mutableStateOf<BatteryOptimizationStatus>(
         BatteryOptimizationStatus.Restricted,
     )
-    private var permissionResultSeq by mutableIntStateOf(0)
+    private var notificationPermissionResultSeq by mutableIntStateOf(0)
+    private var cameraPermissionResultSeq by mutableIntStateOf(0)
 
     @OptIn(ExperimentalComposeUiApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -68,19 +70,21 @@ class MainActivity : ComponentActivity() {
         refreshPermissionStates()
 
         setContent {
-            val permissionLauncher = rememberLauncherForActivityResult(
-                contract = ActivityResultContracts.RequestMultiplePermissions(),
-            ) { result ->
-                val cameraGranted = result[Manifest.permission.CAMERA] ?: hasCameraPermission()
-                val notifGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    (result[Manifest.permission.POST_NOTIFICATIONS] ?: hasNotificationPermission()) &&
-                        NotificationManagerCompat.from(this).areNotificationsEnabled()
+            val notificationPermissionLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestPermission(),
+            ) { granted ->
+                notificationGrantedState = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    granted && NotificationManagerCompat.from(this).areNotificationsEnabled()
                 } else {
                     NotificationManagerCompat.from(this).areNotificationsEnabled()
                 }
-                cameraGrantedState = cameraGranted
-                notificationGrantedState = notifGranted
-                permissionResultSeq += 1
+                notificationPermissionResultSeq += 1
+            }
+            val cameraPermissionLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestPermission(),
+            ) { granted ->
+                cameraGrantedState = granted || hasCameraPermission()
+                cameraPermissionResultSeq += 1
             }
 
             Box(
@@ -91,18 +95,22 @@ class MainActivity : ComponentActivity() {
                 PillLightApp(
                     appComponent = (application as PillLightApplication).appComponent,
                     initialCameraGranted = cameraGrantedState,
+                    cameraSettingsStatus = CameraPermissionStatus.NotApplicable,
                     initialNotificationGranted = notificationGrantedState,
                     batteryOptimizationStatus = batteryOptimizationState,
                     appVersionName = BuildConfig.VERSION_NAME,
-                    permissionResultSeq = permissionResultSeq,
-                    onRequestPermissions = {
-                        val perms = buildList {
-                            add(Manifest.permission.CAMERA)
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                add(Manifest.permission.POST_NOTIFICATIONS)
-                            }
+                    notificationPermissionResultSeq = notificationPermissionResultSeq,
+                    cameraPermissionResultSeq = cameraPermissionResultSeq,
+                    onRequestNotificationPermission = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            notificationGrantedState = NotificationManagerCompat.from(this@MainActivity).areNotificationsEnabled()
+                            notificationPermissionResultSeq += 1
                         }
-                        permissionLauncher.launch(perms.toTypedArray())
+                    },
+                    onRequestCameraPermission = {
+                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
                     },
                     onOpenAppSettings = { openNotificationSettings ->
                         val fallbackIntent = Intent(

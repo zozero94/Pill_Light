@@ -84,30 +84,4 @@ class QuickSearchModalStateSaverTest {
             QuickSearchModalStateSaver.restore(listOf<Any?>("add_to_dur", 8, 21)),
         )
     }
-
-    @Test
-    fun nativeScannerSessionStateSaverRoundTripsAndHandlesCorruptedPayloads() {
-        val cases = listOf(
-            NativeScannerSessionState.Idle,
-            NativeScannerSessionState.Launched(sessionId = 3),
-            NativeScannerSessionState.Fallback(sessionId = 7),
-        )
-        for (original in cases) {
-            val saved = with(NativeScannerSessionStateSaver) { saverScope.save(original) }
-            val restored = NativeScannerSessionStateSaver.restore(saved!!)
-            assertEquals(original, restored)
-        }
-        assertEquals(
-            NativeScannerSessionState.Idle,
-            NativeScannerSessionStateSaver.restore(emptyList<Any>()),
-        )
-        assertEquals(
-            NativeScannerSessionState.Idle,
-            NativeScannerSessionStateSaver.restore(listOf("launched", "bad")),
-        )
-        assertEquals(
-            NativeScannerSessionState.Idle,
-            NativeScannerSessionStateSaver.restore(listOf("fallback")),
-        )
-    }
 }

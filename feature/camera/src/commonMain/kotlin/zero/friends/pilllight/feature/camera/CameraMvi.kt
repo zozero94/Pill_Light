@@ -76,11 +76,6 @@ private val CameraScrimBrush = Brush.verticalGradient(
     ),
 )
 
-sealed interface CameraScannerMode {
-    data object NativeDocumentScanner : CameraScannerMode
-    data object InAppFallback : CameraScannerMode
-}
-
 sealed interface CameraPermissionState {
     data object Granted : CameraPermissionState
     data class Denied(val requiresSettingsRedirect: Boolean = false) : CameraPermissionState
@@ -102,7 +97,6 @@ value class CaptureTriggerToken(val sequence: Int = 0) {
 }
 
 data class CameraUiState(
-    val scannerMode: CameraScannerMode = CameraScannerMode.InAppFallback,
     val permissionState: CameraPermissionState = CameraPermissionState.Denied(),
     val captureState: CameraCaptureState = CameraCaptureState.Idle,
     val flashEnabled: Boolean = false,
@@ -136,15 +130,6 @@ sealed interface CameraIntent : UiIntent {
         override fun hashCode(): Int = imageBytes.contentHashCode()
     }
 
-    data class OnDocumentScanned(val imageBytes: ByteArray) : CameraIntent {
-        override fun equals(other: Any?): Boolean =
-            other is OnDocumentScanned && imageBytes.contentEquals(other.imageBytes)
-
-        override fun hashCode(): Int = imageBytes.contentHashCode()
-    }
-
-    data object FallbackToInAppCamera : CameraIntent
-
     data class OnCaptureError(val message: String) : CameraIntent
     data object DismissError : CameraIntent
     data object ToggleFlash : CameraIntent
@@ -171,9 +156,15 @@ sealed interface CameraEffect : UiEffect {
 }
 
 class CameraViewModel(
-    initialScannerMode: CameraScannerMode = CameraScannerMode.InAppFallback,
+    initialErrorMessage: String? = null,
 ) : MviViewModel<CameraUiState, CameraIntent, CameraEffect>(
-    CameraUiState(scannerMode = initialScannerMode),
+    CameraUiState(
+        captureState = if (initialErrorMessage.isNullOrBlank()) {
+            CameraCaptureState.Idle
+        } else {
+            CameraCaptureState.Error(initialErrorMessage)
+        },
+    ),
 ) {
     override fun onIntent(intent: CameraIntent) {
         when (intent) {
@@ -239,32 +230,9 @@ class CameraViewModel(
                 }
             }
 
-            is CameraIntent.OnDocumentScanned -> {
-                if (intent.imageBytes.isEmpty()) {
-                    updateState {
-                        copy(
-                            scannerMode = CameraScannerMode.InAppFallback,
-                            captureState = CameraCaptureState.Error(
-                                "스캔한 사진을 불러오지 못했어요. 직접 촬영하거나 앨범에서 선택해 주세요.",
-                            ),
-                        )
-                    }
-                } else {
-                    updateState { copy(captureState = CameraCaptureState.Idle) }
-                    sendEffect(CameraEffect.NavigateToDurResult(intent.imageBytes))
-                }
-            }
-
-            CameraIntent.FallbackToInAppCamera -> {
-                updateState { copy(scannerMode = CameraScannerMode.InAppFallback) }
-            }
-
             is CameraIntent.OnCaptureError -> {
                 updateState {
-                    copy(
-                        scannerMode = CameraScannerMode.InAppFallback,
-                        captureState = CameraCaptureState.Error(intent.message),
-                    )
+                    copy(captureState = CameraCaptureState.Error(intent.message))
                 }
             }
 
@@ -333,73 +301,7 @@ fun CameraScreen(
             .fillMaxSize()
             .background(LightYakColors.textPrimary),
     ) {
-        if (state.scannerMode is CameraScannerMode.NativeDocumentScanner) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                    .statusBarsPadding()
-                    .navigationBarsPadding(),
-                verticalArrangement = Arrangement.SpaceBetween,
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.Start,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    YakCloseIconButton(
-                        onClick = { onIntent(CameraIntent.Close) },
-                        tint = Color.White,
-                        iconSize = 22.dp,
-                        modifier = Modifier.testTag(YakTestTags.CAMERA_CLOSE_BTN),
-                    )
-                }
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    Text(
-                        text = "문서 스캐너를 여는 중이에요...",
-                        color = Color.White.copy(alpha = 0.88f),
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                    )
-                    Box(
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag(YakTestTags.CAMERA_MANUAL_FALLBACK_BTN)
-                            .clip(RoundedCornerShape(14.dp))
-                            .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
-                            .clickable(role = Role.Button) {
-                                onIntent(CameraIntent.FallbackToInAppCamera)
-                            }
-                            .padding(horizontal = 20.dp, vertical = 12.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "직접 촬영으로 전환",
-                            color = Color.White,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(48.dp))
-            }
-            return@Box
-        }
-
-        // Layer 1: Live platform camera preview (CameraX on Android, fallback on iOS/tests)
+        // Layer 1: Live platform camera preview (CameraX on Android, AVFoundation on iOS)
         if (state.cameraPermissionGranted) {
             previewSlot(
                 state.flashEnabled,

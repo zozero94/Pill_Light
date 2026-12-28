@@ -1031,4 +1031,33 @@ class DurResultViewModelTest {
         assertEquals(DurScheduleSelection.Custom(customSpec), customVm.state.value.scheduleSelection)
         assertEquals(customAlarms, customVm.state.value.alarmPlan?.alarmEpochMinutes)
     }
+
+    @Test
+    fun retryCaptureFromSettledKeepsCurrentResultVisibleUntilNewScanArrives() = runTest(dispatcher) {
+        val vm = DurResultViewModel(
+            bagScannerRepository = FakeBagScannerRepository(
+                ScannedPrescription(
+                    drugs = listOf(DrugSummary(ItemSeq("1"), "오티렌정")),
+                    dailyCount = 3,
+                    totalDays = 3,
+                ),
+            ),
+            medicationRepository = FakeMedicationRepository(),
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(10 * 60L), hour = 10, minute = 0),
+        )
+        vm.onIntent(DurResultIntent.StartAnalysis)
+        advanceUntilIdle()
+        vm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.phase is DurAnalysisPhase.Settled)
+
+        vm.onIntent(DurResultIntent.RetryCapture)
+        advanceUntilIdle()
+
+        assertTrue(vm.state.value.phase is DurAnalysisPhase.Settled)
+        assertEquals(listOf(DrugSummary(ItemSeq("1"), "오티렌정")), vm.state.value.prescription?.drugs)
+        assertEquals(DurResultEffect.NavigateBackToCamera, vm.effect.first())
+    }
 }
