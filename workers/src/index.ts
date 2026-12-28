@@ -715,9 +715,14 @@ async function executeBagParsePipeline(params: {
       const pass2Names = pass2Verification.acceptedNames.slice(0, MAX_DRUGS_PER_BAG);
       if (pass2Names.length > 0) {
         const matchedByStem = new Map<string, (typeof enrichedResults)[number]>();
+        const failedByRawName = new Map<string, (typeof enrichedResults)[number]>();
         for (let i = 0; i < enrichedResults.length; i += 1) {
           const r = enrichedResults[i];
-          if (r.drug.itemSeq.startsWith("ocr_")) continue;
+          const rawKey = (uniqueNames[i] ?? "").replace(/\s+/g, "").toUpperCase();
+          if (r.drug.itemSeq.startsWith("ocr_")) {
+            if (rawKey && !failedByRawName.has(rawKey)) failedByRawName.set(rawKey, r);
+            continue;
+          }
           const rawStem = extractCoreProductStem(uniqueNames[i] ?? "");
           const drugStem = extractCoreProductStem(r.drug.name);
           if (rawStem.length >= 2 && !matchedByStem.has(rawStem)) matchedByStem.set(rawStem, r);
@@ -731,6 +736,9 @@ async function executeBagParsePipeline(params: {
             const stem = extractCoreProductStem(name);
             const reused = stem.length >= 2 ? matchedByStem.get(stem) : undefined;
             if (reused) return reused;
+            const rawKey = name.replace(/\s+/g, "").toUpperCase();
+            const failedReused = rawKey ? failedByRawName.get(rawKey) : undefined;
+            if (failedReused) return failedReused;
             return resolveAndEnrichDrug(name, env, typoBudget);
           },
         );
@@ -1888,43 +1896,47 @@ async function resolveAndEnrichDrug(
 
   const svcKey = encodeServiceKey(env.MFDS_SERVICE_KEY);
   const queryTerm = encodeURIComponent(effectiveBaseQuery);
+  const mfdsTimeoutMs = durReadyFlags.durMasterReady ? 3500 : 6500;
   const needLivePill = !masterRow?.pill_image_url;
   const needLivePermit = !masterRow;
   const needLiveDurPrd = !masterRow;
+  const needLiveTaboo = !durReadyFlags.durMasterReady;
   const needLiveEfcy = !(durReadyFlags.efcyMasterReady && masterRow);
 
-  // Bounded to 3 drugs at a time; skips pill/permit/durPrd/efcy endpoints when D1 master already covers them
+  // Bounded to 3 drugs at a time; skips pill/permit/durPrd/taboo/efcy endpoints when D1 master already covers them
   const [pillRes, durPrdRes, tabooRes, efcyRes, permitRes] = await Promise.allSettled([
     needLivePill
       ? fetchMfdsItems(
           `https://apis.data.go.kr/1471000/MdcinGrnIdntfcInfoService03/getMdcinGrnIdntfcInfoList03?serviceKey=${svcKey}&pageNo=1&numOfRows=5&item_name=${queryTerm}&type=json`,
-          6500,
+          mfdsTimeoutMs,
           "pill_id",
         )
       : Promise.resolve({ items: [], failed: false }),
     needLiveDurPrd
       ? fetchMfdsItems(
           `https://apis.data.go.kr/1471000/DURPrdlstInfoService03/getDurPrdlstInfoList03?serviceKey=${svcKey}&pageNo=1&numOfRows=5&itemName=${queryTerm}&type=json`,
-          6500,
+          mfdsTimeoutMs,
           "dur_prdlst",
         )
       : Promise.resolve({ items: [], failed: false }),
-    fetchMfdsItems(
-      `https://apis.data.go.kr/1471000/DURPrdlstInfoService03/getUsjntTabooInfoList03?serviceKey=${svcKey}&pageNo=1&numOfRows=20&itemName=${queryTerm}&type=json`,
-      6500,
-      "dur_taboo",
-    ),
+    needLiveTaboo
+      ? fetchMfdsItems(
+          `https://apis.data.go.kr/1471000/DURPrdlstInfoService03/getUsjntTabooInfoList03?serviceKey=${svcKey}&pageNo=1&numOfRows=20&itemName=${queryTerm}&type=json`,
+          mfdsTimeoutMs,
+          "dur_taboo",
+        )
+      : Promise.resolve({ items: [], failed: false }),
     needLiveEfcy
       ? fetchMfdsItems(
           `https://apis.data.go.kr/1471000/DURPrdlstInfoService03/getEfcyDplctInfoList03?serviceKey=${svcKey}&pageNo=1&numOfRows=5&itemName=${queryTerm}&type=json`,
-          6500,
+          mfdsTimeoutMs,
           "dur_efcy",
         )
       : Promise.resolve({ items: [], failed: false }),
     needLivePermit
       ? fetchMfdsItems(
           `https://apis.data.go.kr/1471000/DrugPrdtPrmsnInfoService08/getDrugPrdtPrmsnInq08?serviceKey=${svcKey}&pageNo=1&numOfRows=5&item_name=${queryTerm}&type=json`,
-          6500,
+          mfdsTimeoutMs,
           "permit_id",
         )
       : Promise.resolve({ items: [], failed: false }),
@@ -1934,7 +1946,7 @@ async function resolveAndEnrichDrug(
   const hadMfdsFailure =
     pillFetchFailed ||
     (needLiveDurPrd && isMfdsFailed(durPrdRes)) ||
-    isMfdsFailed(tabooRes) ||
+    (needLiveTaboo && isMfdsFailed(tabooRes)) ||
     (needLiveEfcy && isMfdsFailed(efcyRes)) ||
     (needLivePermit && isMfdsFailed(permitRes));
 

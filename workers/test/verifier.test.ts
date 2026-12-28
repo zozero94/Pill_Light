@@ -813,4 +813,15 @@ test("square-bracket ingredients, underscore unit suffixes, inhalers, and export
     exact: ["에르도스테인", "아세트아미노펜염산염"],
     base: ["에르도스테인", "아세트아미노펜"],
   });
+
+  // 7) 비급여/급여 접두사 및 제형 뒤 공백 성분명 정리(기존 품목 보존)
+  assert.equal(sanitizeDrugName("비)판크레아정"), "판크레아정");
+  assert.equal(extractCoreProductStem("비)판크레아정"), "판크레아");
+  assert.equal(sanitizeDrugName("급)오티렌정"), "오티렌정");
+  assert.equal(sanitizeDrugName("프레졸(비)액(탄산수소나트륨)"), "프레졸(비)액(탄산수소나트륨)");
+  assert.equal(sanitizeDrugName("펠루비서방정 펠루비프로펜 45mg"), "펠루비서방정");
+  assert.equal(extractCoreProductStem("펠루비서방정 펠루비프로펜 45mg"), "펠루비");
+  assert.equal(sanitizeDrugName("이모튼캡슐 아보카도소야불검화정량추출물 300mg"), "이모튼캡슐");
+  assert.equal(extractCoreProductStem("이모튼캡슐 아보카도소야불검화정량추출물 300mg"), "이모튼");
+  assert.equal(sanitizeDrugName("글리원정 4밀리그램(글리메피리드)"), "글리원정 4밀리그램(글리메피리드)");
 });

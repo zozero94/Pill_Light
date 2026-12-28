@@ -665,3 +665,40 @@ test("POST /v1/drugs/enrich resolves multi-ingredient DUR rules from D1 with zer
     globalThis.fetch = origFetch;
   }
 });
+
+test("POST /v1/drugs/enrich never calls slow getUsjntTabooInfoList03 on unmatched fallback when dur_master_ready", async () => {
+  const { db } = createMockD1({
+    syncState: [
+      { sync_key: "efcy_master_ready", cursor_page: 1 },
+      { sync_key: "dur_master_ready", cursor_page: 1 },
+    ],
+  });
+  const { ctx, flush } = createMockCtx();
+  const requestedUrls: string[] = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    requestedUrls.push(url);
+    return new Response(JSON.stringify({ body: { items: [] } }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  };
+  try {
+    const res = await worker.fetch(
+      new Request("https://edge.test/v1/drugs/enrich", {
+        method: "POST",
+        headers: { "content-type": "application/json", "CF-Connecting-IP": "1.2.3.4" },
+        body: JSON.stringify({ itemSeq: "999999999", name: "미등재테스트정" }),
+      }),
+      createEnv(db),
+      ctx,
+    );
+    await flush();
+    assert.equal(res.status, 200);
+    assert.ok(requestedUrls.length > 0);
+    assert.ok(requestedUrls.every((u) => !u.includes("getUsjntTabooInfoList03")));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

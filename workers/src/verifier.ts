@@ -345,8 +345,25 @@ function normalizeCompatibilityUnits(text: string): string {
     .replace(/ｇ/g, "g");
 }
 
+function stripLeadingReimbursementPrefix(raw: string): string {
+  return raw.replace(
+    /^\s*(?:\(?\s*(?:비급여|급여|비|급|대|본|전액|100\/100)\s*\)|\[(?:비급여|급여|비|급|대|본)\])\s*/,
+    "",
+  );
+}
+
+function stripSpacedTrailingIngredient(raw: string): string {
+  return raw.replace(
+    /(이알서방정|서방성정|서방정|장용정|필름코팅정|츄어블정|구강붕해정|연질캡슐|경질캡슐|서방캡슐|캡슐|캅셀|건조시럽|시럽|정)\s+(?=[가-힣]{3,})[가-힣·,\-]+(?:\s+\d+(?:\.\d+)?\s*(?:mg|mcg|g|ml|mL|iu|%|㎎|㎖|㎍|㎏|ｇ|밀리그램|밀리그람|그램|밀리리터))?.*$/i,
+    "$1",
+  );
+}
+
 function extractProductPrefixBeforeBracket(name: string): string {
-  const withoutCorp = normalizeCompatibilityUnits(name).replace(/^\s*\((?:주|유|합)\)\s*/, "");
+  const withoutPrefix = stripSpacedTrailingIngredient(
+    stripLeadingReimbursementPrefix(normalizeCompatibilityUnits(name)),
+  );
+  const withoutCorp = withoutPrefix.replace(/^\s*\((?:주|유|합)\)\s*/, "");
   return withoutCorp.split(/[(\[]/)[0] ?? withoutCorp;
 }
 
@@ -843,8 +860,10 @@ export function isSingleCharOcrTypoCandidate(scannedRawName: string, candidateIt
 }
 
 export function sanitizeDrugName(raw: string): string {
-  return raw
-    .replace(/\s+/g, " ")
+  const normalized = stripSpacedTrailingIngredient(
+    stripLeadingReimbursementPrefix(raw.replace(/\s+/g, " ")),
+  );
+  return normalized
     .replace(
       /_?\(\s*\d+(?:\.\d+)?\s*(?:mg|mcg|g|ml|iu|%|㎎|㎖|㎍|㎏|ｇ|밀리그램|밀리그람|그램|밀리리터)\s*\/\s*\d*(?:\.\d+)?\s*(?:mg|mcg|g|ml|mL|iu|㎎|㎖|㎍|㎏|ｇ|밀리그램|밀리그람|그램|밀리리터|정|캡슐|캅셀|포|관|병|앰플|바이알|튜브|패취|패치|매|회|개)\s*\)/gi,
       "",
