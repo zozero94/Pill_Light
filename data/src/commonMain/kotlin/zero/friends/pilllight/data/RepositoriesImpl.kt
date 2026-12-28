@@ -11,8 +11,6 @@ import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import zero.friends.pilllight.core.model.ActiveMedication
 import zero.friends.pilllight.core.model.AddDrugToBagOutcome
@@ -42,8 +40,10 @@ import zero.friends.pilllight.core.model.ScheduleId
 import zero.friends.pilllight.core.model.TakeDoseOutcome
 import zero.friends.pilllight.core.model.UntakeDoseOutcome
 import zero.friends.pilllight.core.model.UtcOffsetMinutes
+import zero.friends.pilllight.data.local.DrugCatalogLocalDataSource
 import zero.friends.pilllight.data.remote.BagScanException
-import zero.friends.pilllight.data.remote.PillLightEdgeApi
+import zero.friends.pilllight.data.remote.BagScannerRemoteDataSource
+import zero.friends.pilllight.data.remote.DrugCatalogRemoteDataSource
 import zero.friends.pilllight.data.source.dao.MedicationDao
 import zero.friends.pilllight.data.source.entity.ActiveMedicationEntity
 import zero.friends.pilllight.data.source.entity.DoseScheduleEntity
@@ -78,69 +78,23 @@ class SeededDrugCatalogRepository : DrugCatalogRepository {
 }
 
 class HybridDrugCatalogRepository(
-    private val edgeApi: PillLightEdgeApi,
-    private val seeded: SeededDrugCatalogRepository = SeededDrugCatalogRepository(),
+    private val localDataSource: DrugCatalogLocalDataSource,
+    private val remoteDataSource: DrugCatalogRemoteDataSource,
 ) : DrugCatalogRepository {
 
-    private val cacheMutex = Mutex()
-
-    @Volatile
-    private var dynamicContraindications: Set<Pair<IngredientCode, IngredientCode>> = emptySet()
-
-    @Volatile
-    private var dynamicContraindicationReasons: Map<Pair<IngredientCode, IngredientCode>, String> = emptyMap()
-
-    @Volatile
-    private var dynamicDrugs: Map<ItemSeq, DrugSummary> = emptyMap()
-
-    @Volatile
-    private var enrichedByItemSeq: Map<ItemSeq, DrugSummary> = emptyMap()
-
-    private fun <K, V> putWithLimit(
-        current: Map<K, V>,
-        entries: Map<K, V>,
-        maxSize: Int,
-    ): Map<K, V> {
-        val next = LinkedHashMap<K, V>(current.size + entries.size)
-        next.putAll(current)
-        entries.forEach { (k, v) ->
-            next.remove(k)
-            next[k] = v
-        }
-        val iterator = next.entries.iterator()
-        while (next.size > maxSize && iterator.hasNext()) {
-            iterator.next()
-            iterator.remove()
-        }
-        return next
-    }
-
-    override suspend fun getAllDrugs(): List<DrugSummary> {
-        val base = seeded.getAllDrugs()
-        val extra = dynamicDrugs
-        if (extra.isEmpty()) return base
-        val merged = LinkedHashMap<ItemSeq, DrugSummary>(base.size + extra.size)
-        base.forEach { merged[it.itemSeq] = it }
-        extra.values.forEach { merged[it.itemSeq] = it }
-        return merged.values.toList()
-    }
+    override suspend fun getAllDrugs(): List<DrugSummary> =
+        localDataSource.getSeededAndCachedDrugs()
 
     override suspend fun getContraindicationPairs(): Set<Pair<IngredientCode, IngredientCode>> =
-        seeded.getContraindicationPairs() + dynamicContraindications
+        localDataSource.getContraindicationPairs()
 
     override suspend fun getContraindicationReasons(): Map<Pair<IngredientCode, IngredientCode>, String> =
-        dynamicContraindicationReasons
+        localDataSource.getContraindicationReasons()
 
     override suspend fun searchRemoteDrugs(query: String): List<DrugSummary> {
-        val remote = edgeApi.searchDrugs(query)
+        val remote = remoteDataSource.searchDrugs(query)
         if (remote.isNotEmpty()) {
-            cacheMutex.withLock {
-                dynamicDrugs = putWithLimit(
-                    current = dynamicDrugs,
-                    entries = remote.associateBy { it.itemSeq },
-                    maxSize = MAX_DYNAMIC_DRUGS_CACHE,
-                )
-            }
+            localDataSource.cacheSearchedDrugs(remote)
         }
         return remote
     }
@@ -149,12 +103,10 @@ class HybridDrugCatalogRepository(
         if (!drug.isMfdsVerified) {
             return drug
         }
-        cacheMutex.withLock {
-            enrichedByItemSeq[drug.itemSeq]?.let { return it }
-        }
+        localDataSource.getCachedEnrichedDrug(drug.itemSeq)?.let { return it }
 
         val enriched = withTimeoutOrNull(ENRICH_TIMEOUT) {
-            edgeApi.enrichDrug(itemSeq = drug.itemSeq, name = drug.name)
+            remoteDataSource.enrichDrug(itemSeq = drug.itemSeq, name = drug.name)
         } ?: return drug
         val nextDrug = enriched.drug
         if (!nextDrug.isMfdsVerified) {
@@ -166,48 +118,15 @@ class HybridDrugCatalogRepository(
             val reasons = buildNormalizedReasons(validDtos.map { Triple(it.codeA, it.codeB, it.reason) })
             recordContraindicationPairs(pairs, reasons)
         }
-        cacheMutex.withLock {
-            dynamicDrugs = putWithLimit(
-                current = dynamicDrugs,
-                entries = mapOf(nextDrug.itemSeq to nextDrug),
-                maxSize = MAX_DYNAMIC_DRUGS_CACHE,
-            )
-            enrichedByItemSeq = putWithLimit(
-                current = enrichedByItemSeq,
-                entries = mapOf(drug.itemSeq to nextDrug, nextDrug.itemSeq to nextDrug),
-                maxSize = MAX_ENRICHED_CACHE,
-            )
-        }
+        localDataSource.cacheEnrichedDrug(requestedItemSeq = drug.itemSeq, enrichedDrug = nextDrug)
         return nextDrug
     }
 
-    override fun recordContraindicationPairs(
+    override suspend fun recordContraindicationPairs(
         pairs: Set<Pair<IngredientCode, IngredientCode>>,
         reasons: Map<Pair<IngredientCode, IngredientCode>, String>,
     ) {
-        if (pairs.isNotEmpty()) {
-            dynamicContraindications = (dynamicContraindications + pairs).let { combined ->
-                if (combined.size > MAX_CONTRAINDICATION_CACHE) {
-                    combined.drop(combined.size - MAX_CONTRAINDICATION_CACHE).toSet()
-                } else {
-                    combined
-                }
-            }
-        }
-        if (reasons.isNotEmpty()) {
-            dynamicContraindicationReasons = putWithLimit(
-                current = dynamicContraindicationReasons,
-                entries = reasons,
-                maxSize = MAX_CONTRAINDICATION_REASON_CACHE,
-            )
-        }
-    }
-
-    private companion object {
-        const val MAX_DYNAMIC_DRUGS_CACHE = 200
-        const val MAX_ENRICHED_CACHE = 100
-        const val MAX_CONTRAINDICATION_CACHE = 500
-        const val MAX_CONTRAINDICATION_REASON_CACHE = 2_000
+        localDataSource.saveContraindicationRules(pairs = pairs, reasons = reasons)
     }
 }
 
@@ -1058,7 +977,7 @@ class LocalDemoBagScannerRepository(
 }
 
 class EdgeBagScannerRepository(
-    private val edgeApi: PillLightEdgeApi,
+    private val remoteDataSource: BagScannerRemoteDataSource,
     private val catalogRepository: DrugCatalogRepository,
     private val demoFallback: LocalDemoBagScannerRepository,
 ) : BagScannerRepository {
@@ -1093,7 +1012,7 @@ class EdgeBagScannerRepository(
             return demoFallback.scanLatestCapturedBag(onStageChanged)
         }
 
-        val parsed = edgeApi.parseBagImage(
+        val parsed = remoteDataSource.parseBagImage(
             imageBytes = capture.bytes,
             mimeType = capture.mimeType,
             onStageChanged = onStageChanged,
@@ -1169,7 +1088,7 @@ class EdgeBagScannerRepository(
     ) {
         if (!correctedDrug.isCatalogVerified) return
         withTimeoutOrNull(CORRECTION_REPORT_TIMEOUT) {
-            edgeApi.reportOcrCorrection(
+            remoteDataSource.reportOcrCorrection(
                 rawName = rawName,
                 matchedItemSeq = correctedDrug.itemSeq,
                 matchedName = correctedDrug.name,

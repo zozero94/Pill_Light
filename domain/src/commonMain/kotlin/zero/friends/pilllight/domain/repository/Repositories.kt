@@ -34,7 +34,7 @@ interface DrugCatalogRepository {
     suspend fun getContraindicationReasons(): Map<Pair<IngredientCode, IngredientCode>, String> = emptyMap()
     suspend fun searchRemoteDrugs(query: String): List<DrugSummary> = emptyList()
     suspend fun enrichDrugForRegistration(drug: DrugSummary): DrugSummary = drug
-    fun recordContraindicationPairs(
+    suspend fun recordContraindicationPairs(
         pairs: Set<Pair<IngredientCode, IngredientCode>>,
         reasons: Map<Pair<IngredientCode, IngredientCode>, String> = emptyMap(),
     ) = Unit

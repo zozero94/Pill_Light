@@ -16,6 +16,8 @@ import zero.friends.pilllight.core.model.BagDetailTarget
 import zero.friends.pilllight.core.model.CardGroupId
 import zero.friends.pilllight.core.model.DosageSchedule
 import zero.friends.pilllight.core.model.DrugSummary
+import zero.friends.pilllight.core.model.DurAlertType
+import zero.friends.pilllight.core.model.DurSignal
 import zero.friends.pilllight.core.model.EpochMinute
 import zero.friends.pilllight.core.model.IngredientCode
 import zero.friends.pilllight.core.model.ItemSeq
@@ -23,9 +25,17 @@ import zero.friends.pilllight.core.model.MedicationId
 import zero.friends.pilllight.core.model.PrescriptionId
 import zero.friends.pilllight.core.model.RestoreBagSchedule
 import zero.friends.pilllight.core.model.UtcOffsetMinutes
+import zero.friends.pilllight.data.local.RoomDrugCatalogLocalDataSource
+import zero.friends.pilllight.data.remote.BagScannerRemoteDataSource
+import zero.friends.pilllight.data.remote.DrugCatalogRemoteDataSource
+import zero.friends.pilllight.data.remote.EdgeBagParseResponse
+import zero.friends.pilllight.data.remote.EdgeContraindicationDto
+import zero.friends.pilllight.data.remote.EdgeDrugEnrichResponse
 import zero.friends.pilllight.data.source.MIGRATION_3_4
 import zero.friends.pilllight.data.source.MIGRATION_4_5
+import zero.friends.pilllight.data.source.MIGRATION_5_6
 import zero.friends.pilllight.data.source.PillLightDatabase
+import zero.friends.pilllight.domain.usecase.EvaluateDurSignalUseCase
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -57,7 +67,7 @@ class RealSqliteMedicationDaoTest {
         val context = RuntimeEnvironment.getApplication()
         db = Room.inMemoryDatabaseBuilder(context, PillLightDatabase::class.java)
             .allowMainThreadQueries()
-            .addMigrations(MIGRATION_3_4, MIGRATION_4_5)
+            .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
             .build()
         repo = RoomMedicationRepository(db.medicationDao())
     }
@@ -351,10 +361,10 @@ class RealSqliteMedicationDaoTest {
                 rawDb.version = 3
             }
 
-            // Reopen with Room v5 + MIGRATION_3_4 -> MIGRATION_4_5 (validates full schema hash + preserved row)
+            // Reopen with Room v6 + MIGRATION_3_4 -> MIGRATION_4_5 -> MIGRATION_5_6 (validates full schema hash + preserved row)
             val migratedDb = Room.databaseBuilder(context, PillLightDatabase::class.java, tempFile.absolutePath)
                 .allowMainThreadQueries()
-                .addMigrations(MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .build()
             try {
                 val migratedRepo = RoomMedicationRepository(migratedDb.medicationDao())
@@ -403,7 +413,7 @@ class RealSqliteMedicationDaoTest {
 
             val migratedDb = Room.databaseBuilder(context, PillLightDatabase::class.java, tempFile.absolutePath)
                 .allowMainThreadQueries()
-                .addMigrations(MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .build()
             try {
                 val migratedRepo = RoomMedicationRepository(migratedDb.medicationDao())
@@ -569,5 +579,142 @@ class RealSqliteMedicationDaoTest {
         val row = repo.getSchedulesInRange(kstDayStart, kstDayStart + 1.days).single()
         assertEquals(1, row.doseNumber)
         assertEquals(1, row.totalDoses)
+    }
+
+    @Test
+    fun migration5To6AddsDurContraindicationRuleTableAndPreservesExistingRows() = runTest {
+        val context = RuntimeEnvironment.getApplication()
+        val tempFile = File.createTempFile("pilllight_mig_5_6_", ".db", context.cacheDir)
+        try {
+            SQLiteDatabase.openOrCreateDatabase(tempFile, null).use { rawDb ->
+                rawDb.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `active_medication` (`id` TEXT NOT NULL, `itemSeq` TEXT NOT NULL, `name` TEXT NOT NULL, `ingredientCode` TEXT NOT NULL, `ingredientName` TEXT NOT NULL, `efficacyGroup` TEXT NOT NULL, `oneLineEfficacy` TEXT NOT NULL, `cautionTag` TEXT, `isExtendedRelease` INTEGER NOT NULL, `pillImageUrl` TEXT, `catalogRevision` TEXT, `drugClass` TEXT NOT NULL, `remainingDoses` INTEGER NOT NULL, `totalDoses` INTEGER NOT NULL, `dailyCount` INTEGER NOT NULL, `nextAlarmEpochMinute` INTEGER NOT NULL, `syncedAtEpochMinute` INTEGER NOT NULL, `prescriptionId` TEXT NOT NULL, `mealRelation` TEXT NOT NULL, `bagTitle` TEXT NOT NULL, `cardGroupId` TEXT NOT NULL, `folderId` TEXT, `originalFolderId` TEXT, `sortOrder` INTEGER NOT NULL, `alarmEnabled` INTEGER NOT NULL, `lastTakenAtEpochMinute` INTEGER, `completedAtEpochMinute` INTEGER, `scheduleSpecJson` TEXT NOT NULL, PRIMARY KEY(`id`))",
+                )
+                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_active_medication_nextAlarmEpochMinute` ON `active_medication` (`nextAlarmEpochMinute`)")
+                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_active_medication_prescriptionId` ON `active_medication` (`prescriptionId`)")
+                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_active_medication_cardGroupId` ON `active_medication` (`cardGroupId`)")
+                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_active_medication_folderId` ON `active_medication` (`folderId`)")
+                rawDb.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `dose_schedule` (`id` TEXT NOT NULL, `prescriptionId` TEXT NOT NULL, `doseNumber` INTEGER NOT NULL, `totalDoses` INTEGER NOT NULL, `dailyCount` INTEGER NOT NULL, `mealRelation` TEXT NOT NULL, `scheduledEpochMinute` INTEGER NOT NULL, `status` TEXT NOT NULL, `takenAtEpochMinute` INTEGER, PRIMARY KEY(`id`))",
+                )
+                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_dose_schedule_scheduledEpochMinute` ON `dose_schedule` (`scheduledEpochMinute`)")
+                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_dose_schedule_status_scheduledEpochMinute` ON `dose_schedule` (`status`, `scheduledEpochMinute`)")
+                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_dose_schedule_prescriptionId_status_scheduledEpochMinute` ON `dose_schedule` (`prescriptionId`, `status`, `scheduledEpochMinute`)")
+                rawDb.execSQL("CREATE TABLE IF NOT EXISTS `app_meta` (`key` TEXT NOT NULL, `streakDays` INTEGER NOT NULL, `themeMode` TEXT NOT NULL, PRIMARY KEY(`key`))")
+                rawDb.execSQL("CREATE TABLE IF NOT EXISTS `bag_folder` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `sortOrder` INTEGER NOT NULL, `createdAtEpochMinute` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                rawDb.execSQL("CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY, identity_hash TEXT)")
+                rawDb.execSQL("INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES(42, '2778b2aadf9abeea01b7ab808ccd2ff3')")
+                rawDb.execSQL("INSERT INTO app_meta (`key`, streakDays, themeMode) VALUES ('singleton', 9, 'DARK')")
+                rawDb.version = 5
+            }
+
+            val migratedDb = Room.databaseBuilder(context, PillLightDatabase::class.java, tempFile.absolutePath)
+                .allowMainThreadQueries()
+                .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .build()
+            try {
+                val migratedRepo = RoomMedicationRepository(migratedDb.medicationDao())
+                assertEquals(9, migratedRepo.getStreakDays())
+                assertEquals(AppThemeMode.DARK, migratedRepo.getThemeMode())
+                assertTrue(migratedDb.durRuleDao().getAll().isEmpty())
+            } finally {
+                migratedDb.close()
+            }
+        } finally {
+            tempFile.delete()
+            File("${tempFile.absolutePath}-wal").delete()
+            File("${tempFile.absolutePath}-shm").delete()
+        }
+    }
+
+    @Test
+    fun durContraindicationRulesSurviveAppRestartAndPreserveDetailedReasons() = runTest {
+        val session1Local = RoomDrugCatalogLocalDataSource(db.durRuleDao())
+        val noopRemote = object : DrugCatalogRemoteDataSource {
+            override suspend fun searchDrugs(query: String): List<DrugSummary> = emptyList()
+            override suspend fun enrichDrug(itemSeq: ItemSeq, name: String): EdgeDrugEnrichResponse? = null
+        }
+        val session1Catalog = HybridDrugCatalogRepository(session1Local, noopRemote)
+        val scannerRemote = object : BagScannerRemoteDataSource {
+            override suspend fun parseBagImage(
+                imageBytes: ByteArray,
+                mimeType: String,
+                onStageChanged: (zero.friends.pilllight.core.model.BagScanStage) -> Unit,
+            ): EdgeBagParseResponse = EdgeBagParseResponse(
+                drugs = listOf(
+                    DrugSummary(
+                        itemSeq = ItemSeq("202000001"),
+                        name = "심바스타틴정",
+                        ingredientCode = IngredientCode("D000123"),
+                        ingredientName = "심바스타틴",
+                    ),
+                ),
+                contraindicationPairs = listOf(
+                    EdgeContraindicationDto(
+                        codeA = IngredientCode("D000456"),
+                        codeB = IngredientCode("D000123"),
+                        reason = "횡문근융해증 위험 증가",
+                    ),
+                ),
+            )
+
+            override suspend fun reportOcrCorrection(rawName: String, matchedItemSeq: ItemSeq, matchedName: String) = Unit
+        }
+        val scanner = EdgeBagScannerRepository(
+            remoteDataSource = scannerRemote,
+            catalogRepository = session1Catalog,
+            demoFallback = LocalDemoBagScannerRepository(session1Catalog),
+        )
+
+        scanner.stageCapturedBag(ByteArray(32) { 1 })
+        scanner.scanLatestCapturedBag()
+
+        // Blank reason must NOT overwrite existing non-blank reason
+        session1Catalog.recordContraindicationPairs(
+            pairs = setOf(IngredientCode("D000123") to IngredientCode("D000456")),
+            reasons = mapOf((IngredientCode("D000123") to IngredientCode("D000456")) to ""),
+        )
+        val updatedRows = db.durRuleDao().getAll()
+        assertEquals(1, updatedRows.size)
+        assertEquals("D000123", updatedRows.single().codeA)
+        assertEquals("D000456", updatedRows.single().codeB)
+        assertEquals("횡문근융해증 위험 증가", updatedRows.single().reason)
+
+        // New non-blank reason SHOULD update existing row
+        session1Catalog.recordContraindicationPairs(
+            pairs = setOf(IngredientCode("D000456") to IngredientCode("D000123")),
+            reasons = mapOf((IngredientCode("D000456") to IngredientCode("D000123")) to "근병증·횡문근융해증 위험 증가"),
+        )
+
+        // Simulate full app restart with brand-new LocalDataSource and failing RemoteDataSource
+        val session2Local = RoomDrugCatalogLocalDataSource(db.durRuleDao())
+        val throwingRemote = object : DrugCatalogRemoteDataSource {
+            override suspend fun searchDrugs(query: String): List<DrugSummary> = error("Must stay offline")
+            override suspend fun enrichDrug(itemSeq: ItemSeq, name: String): EdgeDrugEnrichResponse = error("Must stay offline")
+        }
+        val session2Catalog = HybridDrugCatalogRepository(session2Local, throwingRemote)
+        val useCase = EvaluateDurSignalUseCase(session2Catalog)
+
+        val simvastatin = DrugSummary(
+            itemSeq = ItemSeq("202000001"),
+            name = "심바스타틴정",
+            ingredientCode = IngredientCode("D000123"),
+            ingredientName = "심바스타틴",
+        )
+        val comboAntibiotic = DrugSummary(
+            itemSeq = ItemSeq("202000002"),
+            name = "복합클래리정",
+            ingredientCode = IngredientCode("D000111|D000456"),
+            ingredientName = "보조성분·클래리트로마이신",
+        )
+
+        val result = useCase(
+            newDrugs = listOf(comboAntibiotic),
+            existingDrugs = listOf(simvastatin),
+        )
+        assertEquals(DurSignal.DANGER, result.overallSignal)
+        assertEquals(1, result.alerts.size)
+        assertEquals(DurAlertType.CONTRAINDICATION, result.alerts.single().type)
+        assertTrue(result.alerts.single().reason.contains("근병증·횡문근융해증 위험 증가"))
     }
 }

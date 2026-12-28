@@ -2636,7 +2636,7 @@ async function fetchCachedContraindications(
          FROM dur_rules
          WHERE rule_type = 'CONTRAINDICATION'
            AND (ingr_code_a IN (${placeholders}) OR ingr_code_b IN (${placeholders}))
-         LIMIT 200`,
+         LIMIT 500`,
       )
       .bind(...chunk)
       .all<DurRuleRow>();

@@ -10,11 +10,13 @@ import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
+import zero.friends.pilllight.data.source.dao.DurRuleDao
 import zero.friends.pilllight.data.source.dao.MedicationDao
 import zero.friends.pilllight.data.source.entity.ActiveMedicationEntity
 import zero.friends.pilllight.data.source.entity.AppMetaEntity
 import zero.friends.pilllight.data.source.entity.BagFolderEntity
 import zero.friends.pilllight.data.source.entity.DoseScheduleEntity
+import zero.friends.pilllight.data.source.entity.DurContraindicationRuleEntity
 
 @Database(
     entities = [
@@ -22,13 +24,15 @@ import zero.friends.pilllight.data.source.entity.DoseScheduleEntity
         DoseScheduleEntity::class,
         AppMetaEntity::class,
         BagFolderEntity::class,
+        DurContraindicationRuleEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = true,
 )
 @ConstructedBy(PillLightDatabaseConstructor::class)
 abstract class PillLightDatabase : RoomDatabase() {
     abstract fun medicationDao(): MedicationDao
+    abstract fun durRuleDao(): DurRuleDao
 }
 
 val MIGRATION_3_4 = object : Migration(3, 4) {
@@ -47,6 +51,19 @@ val MIGRATION_4_5 = object : Migration(4, 5) {
     }
 }
 
+val MIGRATION_5_6 = object : Migration(5, 6) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL(
+            "CREATE TABLE IF NOT EXISTS `dur_contraindication_rule` (" +
+                "`codeA` TEXT NOT NULL, " +
+                "`codeB` TEXT NOT NULL, " +
+                "`reason` TEXT NOT NULL, " +
+                "`updatedAtEpochSeconds` INTEGER NOT NULL, " +
+                "PRIMARY KEY(`codeA`, `codeB`))",
+        )
+    }
+}
+
 @Suppress("NO_ACTUAL_FOR_EXPECT")
 expect object PillLightDatabaseConstructor : RoomDatabaseConstructor<PillLightDatabase> {
     override fun initialize(): PillLightDatabase
@@ -57,7 +74,7 @@ expect fun getDatabaseBuilder(): RoomDatabase.Builder<PillLightDatabase>
 fun getRoomDatabase(
     builder: RoomDatabase.Builder<PillLightDatabase>,
 ): PillLightDatabase = builder
-    .addMigrations(MIGRATION_3_4, MIGRATION_4_5)
+    .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
     .fallbackToDestructiveMigration(dropAllTables = true)
     .setDriver(BundledSQLiteDriver())
     .setQueryCoroutineContext(Dispatchers.IO)

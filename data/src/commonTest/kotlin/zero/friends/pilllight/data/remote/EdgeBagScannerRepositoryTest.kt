@@ -7,6 +7,7 @@ import zero.friends.pilllight.core.model.ItemSeq
 import zero.friends.pilllight.data.EdgeBagScannerRepository
 import zero.friends.pilllight.data.HybridDrugCatalogRepository
 import zero.friends.pilllight.data.LocalDemoBagScannerRepository
+import zero.friends.pilllight.data.local.InMemoryDrugCatalogLocalDataSource
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -87,9 +88,13 @@ class EdgeBagScannerRepositoryTest {
             },
         )
         val api = PillLightEdgeApi(transport = transport, deviceIdProvider = { "test-device-1" })
-        val catalog = HybridDrugCatalogRepository(edgeApi = api)
+        val local = InMemoryDrugCatalogLocalDataSource()
+        val catalog = HybridDrugCatalogRepository(
+            localDataSource = local,
+            remoteDataSource = EdgeDrugCatalogRemoteDataSource(api),
+        )
         val repo = EdgeBagScannerRepository(
-            edgeApi = api,
+            remoteDataSource = EdgeBagScannerRemoteDataSource(api),
             catalogRepository = catalog,
             demoFallback = LocalDemoBagScannerRepository(catalog),
         )
@@ -126,9 +131,12 @@ class EdgeBagScannerRepositoryTest {
             postHandler = { _, _, _ -> error("Should not hit network for NoOp preview marker") },
         )
         val api = PillLightEdgeApi(transport = transport)
-        val catalog = HybridDrugCatalogRepository(edgeApi = api)
+        val catalog = HybridDrugCatalogRepository(
+            localDataSource = InMemoryDrugCatalogLocalDataSource(),
+            remoteDataSource = EdgeDrugCatalogRemoteDataSource(api),
+        )
         val repo = EdgeBagScannerRepository(
-            edgeApi = api,
+            remoteDataSource = EdgeBagScannerRemoteDataSource(api),
             catalogRepository = catalog,
             demoFallback = LocalDemoBagScannerRepository(catalog),
         )
@@ -151,8 +159,15 @@ class EdgeBagScannerRepositoryTest {
             },
         )
         val api422 = PillLightEdgeApi(transport = transport422)
-        val catalog = HybridDrugCatalogRepository(edgeApi = api422)
-        val repo422 = EdgeBagScannerRepository(api422, catalog, LocalDemoBagScannerRepository(catalog))
+        val catalog = HybridDrugCatalogRepository(
+            localDataSource = InMemoryDrugCatalogLocalDataSource(),
+            remoteDataSource = EdgeDrugCatalogRemoteDataSource(api422),
+        )
+        val repo422 = EdgeBagScannerRepository(
+            remoteDataSource = EdgeBagScannerRemoteDataSource(api422),
+            catalogRepository = catalog,
+            demoFallback = LocalDemoBagScannerRepository(catalog),
+        )
         repo422.stageCapturedBag(ByteArray(32) { 1 })
 
         val ex422 = assertFailsWith<BagScanException> { repo422.scanLatestCapturedBag() }
@@ -168,7 +183,11 @@ class EdgeBagScannerRepositoryTest {
             },
         )
         val api429 = PillLightEdgeApi(transport = transport429)
-        val repo429 = EdgeBagScannerRepository(api429, catalog, LocalDemoBagScannerRepository(catalog))
+        val repo429 = EdgeBagScannerRepository(
+            remoteDataSource = EdgeBagScannerRemoteDataSource(api429),
+            catalogRepository = catalog,
+            demoFallback = LocalDemoBagScannerRepository(catalog),
+        )
         repo429.stageCapturedBag(ByteArray(32) { 2 })
 
         val ex429 = assertFailsWith<BagScanException> { repo429.scanLatestCapturedBag() }
@@ -193,7 +212,10 @@ class EdgeBagScannerRepositoryTest {
             },
         )
         val api = PillLightEdgeApi(transport = transport)
-        val catalog = HybridDrugCatalogRepository(edgeApi = api)
+        val catalog = HybridDrugCatalogRepository(
+            localDataSource = InMemoryDrugCatalogLocalDataSource(),
+            remoteDataSource = EdgeDrugCatalogRemoteDataSource(api),
+        )
 
         // Short name returns null without HTTP call
         assertEquals(null, api.enrichDrug(ItemSeq("202100001"), " 타 "))
@@ -329,8 +351,15 @@ class EdgeBagScannerRepositoryTest {
             },
         )
         val api = PillLightEdgeApi(transport = transport, deviceIdProvider = { "test-device-corr" })
-        val catalog = HybridDrugCatalogRepository(edgeApi = api)
-        val repo = EdgeBagScannerRepository(api, catalog, LocalDemoBagScannerRepository(catalog))
+        val catalog = HybridDrugCatalogRepository(
+            localDataSource = InMemoryDrugCatalogLocalDataSource(),
+            remoteDataSource = EdgeDrugCatalogRemoteDataSource(api),
+        )
+        val repo = EdgeBagScannerRepository(
+            remoteDataSource = EdgeBagScannerRemoteDataSource(api),
+            catalogRepository = catalog,
+            demoFallback = LocalDemoBagScannerRepository(catalog),
+        )
 
         val verified = zero.friends.pilllight.core.model.DrugSummary(
             itemSeq = ItemSeq("202301694"),
@@ -361,5 +390,43 @@ class EdgeBagScannerRepositoryTest {
         shouldThrow = true
         repo.reportManualCorrection("렐만서방전", verified)
         assertEquals(2, transport.postCalls)
+    }
+
+    @Test
+    fun `hybrid catalog coordinates local and remote datasources and caches enriched dur rules`() = runTest {
+        var remoteCalls = 0
+        val local = InMemoryDrugCatalogLocalDataSource()
+        val remote = object : DrugCatalogRemoteDataSource {
+            override suspend fun searchDrugs(query: String) = emptyList<zero.friends.pilllight.core.model.DrugSummary>()
+            override suspend fun enrichDrug(itemSeq: ItemSeq, name: String): EdgeDrugEnrichResponse {
+                remoteCalls += 1
+                return EdgeDrugEnrichResponse(
+                    drug = zero.friends.pilllight.core.model.DrugSummary(
+                        itemSeq = itemSeq,
+                        name = name,
+                        ingredientCode = IngredientCode("D000456"),
+                        ingredientName = "클래리트로마이신",
+                    ),
+                    contraindicationPairs = listOf(
+                        EdgeContraindicationDto(
+                            codeA = IngredientCode("D000456"),
+                            codeB = IngredientCode("D000123"),
+                            reason = "횡문근융해증 위험 증가",
+                        ),
+                    ),
+                )
+            }
+        }
+        val catalog = HybridDrugCatalogRepository(localDataSource = local, remoteDataSource = remote)
+        val original = zero.friends.pilllight.core.model.DrugSummary(ItemSeq("202199999"), "클래리정")
+
+        val first = catalog.enrichDrugForRegistration(original)
+        val second = catalog.enrichDrugForRegistration(original)
+
+        assertEquals(1, remoteCalls)
+        assertEquals(first, second)
+        val expectedKey = IngredientCode("D000123") to IngredientCode("D000456")
+        assertTrue(expectedKey in local.getContraindicationPairs())
+        assertEquals("횡문근융해증 위험 증가", local.getContraindicationReasons()[expectedKey])
     }
 }
