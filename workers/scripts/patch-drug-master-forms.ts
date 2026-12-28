@@ -14,7 +14,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildMasterIndexFields } from "../src/verifier.ts";
+import { buildMasterIndexFields, isExportOnlyDrugName } from "../src/verifier.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WORKERS_DIR = path.resolve(__dirname, "..");
@@ -112,12 +112,24 @@ function main(): void {
     "item_name LIKE '%좌제%'",
     "item_name LIKE '%좌약%'",
     "item_name LIKE '%\\%%' ESCAPE '\\'",
+    "item_name LIKE '%[%'",
+    "item_name LIKE '%㎎%'",
+    "item_name LIKE '%㎖%'",
+    "item_name LIKE '%㎍%'",
+    "item_name LIKE '%㎏%'",
+    "item_name LIKE '%ｇ%'",
+    "item_name LIKE '%수출%용%'",
   ].join(" OR ");
   const rows = queryD1Json<ExistingRow>(
     `SELECT item_seq, item_name, stem, stem_len, form_cat, is_er, dosage_key, vowels, choseong, jamo FROM drug_master WHERE ${suffixFilters};`,
   );
   const updates: string[] = [];
   for (const row of rows) {
+    if (isExportOnlyDrugName(row.item_name)) {
+      updates.push(`DELETE FROM drug_master WHERE item_seq=${sqlVal(row.item_seq)};`);
+      updates.push(`DELETE FROM drugs WHERE item_seq=${sqlVal(row.item_seq)};`);
+      continue;
+    }
     const idx = buildMasterIndexFields(row.item_name);
     // Preserve prior non-OTHER form_cat / is_er=1 derived from MFDS pill.formName during initial seeding
     const nextFormCat = idx.formCat !== "OTHER" ? idx.formCat : row.form_cat;

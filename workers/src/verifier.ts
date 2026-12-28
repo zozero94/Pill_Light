@@ -843,8 +843,11 @@ export function isSingleCharOcrTypoCandidate(scannedRawName: string, candidateIt
 export function sanitizeDrugName(raw: string): string {
   return raw
     .replace(/\s+/g, " ")
-    .replace(/_?\(\s*\d+(\.\d+)?\s*(mg|mcg|g|ml|iu|밀리그램|밀리그람|그램)\s*\/\s*\d*\s*(정|캡슐|포|ml|mL)\s*\)/gi, "")
-    .replace(/_\(\s*\d+(?:\.\d+)?\s*(?:mg|mcg|g|ml|iu|%|밀리리터|밀리그램|밀리그람|그램|정|캡슐|포|회|번|병|튜브|개)\s*\)/gi, "")
+    .replace(
+      /_?\(\s*\d+(?:\.\d+)?\s*(?:mg|mcg|g|ml|iu|%|㎎|㎖|㎍|㎏|ｇ|밀리그램|밀리그람|그램|밀리리터)\s*\/\s*\d*(?:\.\d+)?\s*(?:mg|mcg|g|ml|mL|iu|㎎|㎖|㎍|㎏|ｇ|밀리그램|밀리그람|그램|밀리리터|정|캡슐|캅셀|포|관|병|앰플|바이알|튜브|패취|패치|매|회|개)\s*\)/gi,
+      "",
+    )
+    .replace(/_\(\s*\d+(?:\.\d+)?\s*(?:mg|mcg|g|ml|iu|%|㎎|㎖|㎍|㎏|ｇ|밀리리터|밀리그램|밀리그람|그램|정|캡슐|캅셀|포|회|번|병|튜브|개)\s*\)/gi, "")
     .replace(/\s*(1정|2정|1캡슐|1포|1일\s*\d+회).*$/g, "")
     .replace(/_?\([^)]*$/g, "")
     .replace(/[_/(\[\s-]+$/g, "")

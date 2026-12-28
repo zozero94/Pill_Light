@@ -13,7 +13,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildMasterIndexFields, normalizeDrugClassLabel } from "../src/verifier.ts";
+import { buildMasterIndexFields, isExportOnlyDrugName, normalizeDrugClassLabel } from "../src/verifier.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WORKERS_DIR = path.resolve(__dirname, "..");
@@ -213,7 +213,7 @@ async function main(): Promise<void> {
       if (!seq || !itemName) continue;
       const cancelDate = str(item.CANCEL_DATE);
       const cancelName = str(item.CANCEL_NAME);
-      if (cancelDate || (cancelName && cancelName !== "정상")) {
+      if (cancelDate || (cancelName && cancelName !== "정상") || isExportOnlyDrugName(itemName)) {
         skippedCancelled += 1;
         continue;
       }

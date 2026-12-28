@@ -739,4 +739,13 @@ test("square-bracket ingredients, underscore unit suffixes, inhalers, and export
   assert.equal(isExportOnlyDrugName("신신티눈고(살리실산반창고)(수출명:SINSINCORNPLASTER)"), false);
   assert.equal(isExportOnlyDrugName("제놀골드플라스타(케토프로펜)(수출, 군납명:케넨서플라스타)"), false);
   assert.equal(isExportOnlyDrugName("오티렌정[애엽이소프로판올연조엑스(20→1)]"), false);
+
+  // 5) 분모 소수점·호환 단위 비율 포장단위 제거 & 단일 괄호 용량 보존
+  assert.equal(
+    sanitizeDrugName("뉴히알유니점안액0.15%(히알루론산나트륨)_(0.675mg/0.45mL)"),
+    "뉴히알유니점안액0.15%(히알루론산나트륨)",
+  );
+  assert.equal(sanitizeDrugName("벤토린네뷸2.5mg_(2.5mg/2.5mL)"), "벤토린네뷸2.5mg");
+  assert.equal(sanitizeDrugName("시네츄라시럽_(15㎖)"), "시네츄라시럽");
+  assert.equal(sanitizeDrugName("삼아세트아미노펜정(0.3g)"), "삼아세트아미노펜정(0.3g)");
 });
