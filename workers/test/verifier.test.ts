@@ -590,17 +590,62 @@ test("verifyExtractedDrugs extracts per-drug daily_count/total_days and picks re
   );
   assert.deepEqual(rep, { dailyCount: 1, totalDays: 90 });
 
-  // Most frequent pair wins regardless of length
-  const modeRep = resolveRepresentativeBagDosage(
+  // Longest duration (then highest daily count) wins among oral drugs, beating frequency mode
+  const longestOralRep = resolveRepresentativeBagDosage(
     [
       { dailyCount: 3, totalDays: 3, isNonPill: false },
       { dailyCount: 3, totalDays: 3, isNonPill: false },
       { dailyCount: 1, totalDays: 30, isNonPill: false },
     ],
+    3,
+    3,
+  );
+  assert.deepEqual(longestOralRep, { dailyCount: 1, totalDays: 30 });
+
+  // When oral drugs tie on longest days, higher daily count wins
+  const tieDaysRep = resolveRepresentativeBagDosage(
+    [
+      { dailyCount: 1, totalDays: 14, isNonPill: false },
+      { dailyCount: 3, totalDays: 14, isNonPill: false },
+    ],
     1,
+    14,
+  );
+  assert.deepEqual(tieDaysRep, { dailyCount: 3, totalDays: 14 });
+
+  // Oral cold medicine (3d) beats longer non-pill eye drop (30d)
+  const oralOverEyeDropRep = resolveRepresentativeBagDosage(
+    [
+      { dailyCount: 3, totalDays: 3, isNonPill: false },
+      { dailyCount: 3, totalDays: 3, isNonPill: false },
+      { dailyCount: 2, totalDays: 30, isNonPill: true },
+    ],
+    2,
     30,
   );
-  assert.deepEqual(modeRep, { dailyCount: 3, totalDays: 3 });
+  assert.deepEqual(oralOverEyeDropRep, { dailyCount: 3, totalDays: 3 });
+
+  // When only non-pill drugs exist, longest duration wins among them
+  const nonPillOnlyRep = resolveRepresentativeBagDosage(
+    [
+      { dailyCount: 1, totalDays: 7, isNonPill: true },
+      { dailyCount: 2, totalDays: 30, isNonPill: true },
+    ],
+    1,
+    7,
+  );
+  assert.deepEqual(nonPillOnlyRep, { dailyCount: 2, totalDays: 30 });
+
+  // Partial oral entry prevents non-pill complete pair from overriding oral days
+  const partialOralWithEyeDrop = resolveRepresentativeBagDosage(
+    [
+      { totalDays: 5, isNonPill: false },
+      { dailyCount: 2, totalDays: 30, isNonPill: true },
+    ],
+    3,
+    5,
+  );
+  assert.deepEqual(partialOralWithEyeDrop, { dailyCount: 2, totalDays: 5 });
 
   // Out-of-range/zero values are ignored cleanly
   const outOfRange = verifyExtractedDrugs({

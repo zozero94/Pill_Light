@@ -630,12 +630,14 @@ data class ScannedPrescription(
             }
             return stats.values.sortedWith(
                 Comparator { a, b ->
-                    if (b.count != a.count) return@Comparator b.count - a.count
                     if (a.hasOral != b.hasOral) return@Comparator if (a.hasOral) -1 else 1
+                    val descOrder = comparatorDesc(a.key, b.key)
+                    if (descOrder != 0) return@Comparator descOrder
+                    if (b.count != a.count) return@Comparator b.count - a.count
                     val aMatches = isFallbackMatch(a.key)
                     val bMatches = isFallbackMatch(b.key)
                     if (aMatches != bMatches) return@Comparator if (aMatches) -1 else 1
-                    comparatorDesc(a.key, b.key)
+                    0
                 },
             ).first().key
         }
@@ -667,7 +669,7 @@ data class ScannedPrescription(
                     add(PairKey(daily, days) to (nonPillBySeq[item.itemSeq] != true))
                 }
             }
-            if (complete.isNotEmpty()) {
+            if (complete.isNotEmpty() && (explicitOralCount == 0 || complete.any { it.second })) {
                 val best = pickBestGroup(
                     entries = complete,
                     isFallbackMatch = { it.daily == safeFallbackDaily && it.days == safeFallbackDays },

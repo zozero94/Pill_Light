@@ -209,12 +209,14 @@ function pickBestDosageCandidate<K>(
     }
   }
   return Array.from(groups.values()).sort((a, b) => {
-    if (b.count !== a.count) return b.count - a.count;
     if (a.hasOral !== b.hasOral) return a.hasOral ? -1 : 1;
+    const descOrder = tieBreakDesc(a.value, b.value);
+    if (descOrder !== 0) return descOrder;
+    if (b.count !== a.count) return b.count - a.count;
     const aMatches = isFallbackMatch(a.value);
     const bMatches = isFallbackMatch(b.value);
     if (aMatches !== bMatches) return aMatches ? -1 : 1;
-    return tieBreakDesc(a.value, b.value);
+    return 0;
   })[0].value;
 }
 
@@ -265,7 +267,7 @@ export function resolveRepresentativeBagDosage(
       e.dailyCount !== undefined && e.totalDays !== undefined,
   );
 
-  if (completePairs.length > 0) {
+  if (completePairs.length > 0 && (explicitOralCount === 0 || completePairs.some((p) => !p.isNonPill))) {
     const best = pickBestDosageCandidate(
       completePairs.map((pair) => ({
         key: `${pair.dailyCount}|${pair.totalDays}`,

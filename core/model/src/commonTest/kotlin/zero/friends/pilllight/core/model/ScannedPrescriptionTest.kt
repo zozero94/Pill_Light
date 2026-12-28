@@ -56,17 +56,17 @@ class ScannedPrescriptionTest {
         assertEquals(3 to 5, sparseEyeDropRx.representativeScheduleFor())
         assertTrue(sparseEyeDropRx.hasMixedDrugDosages())
 
-        // Removing repeated drug keeps original header fallback (2x, 30d) instead of overwriting with prior mode (1x, 15d)
+        // Longest oral duration beats mode (1x/15d x2); removing 30d selects next longest oral (2x/20d)
         val a1 = DrugSummary(ItemSeq("a1"), "약A1정")
         val a2 = DrugSummary(ItemSeq("a2"), "약A2정")
         val b = DrugSummary(ItemSeq("b"), "약B정")
         val c = DrugSummary(ItemSeq("c"), "약C정")
-        val headerFallbackRx = ScannedPrescription(
+        val longestOralRx = ScannedPrescription(
             drugs = listOf(a1, a2, b, c),
-            dailyCount = 1,
-            totalDays = 15,
-            headerDailyCount = 2,
-            headerTotalDays = 30,
+            dailyCount = 2,
+            totalDays = 30,
+            headerDailyCount = 1,
+            headerTotalDays = 5,
             drugDosages = listOf(
                 ScannedDrugDosage(ItemSeq("a1"), dailyCount = 1, totalDays = 15),
                 ScannedDrugDosage(ItemSeq("a2"), dailyCount = 1, totalDays = 15),
@@ -74,9 +74,29 @@ class ScannedPrescriptionTest {
                 ScannedDrugDosage(ItemSeq("c"), dailyCount = 2, totalDays = 30),
             ),
         )
-        val afterRemovingA1 = headerFallbackRx.withUpdatedDrugs(listOf(a2, b, c))
-        assertEquals(2, afterRemovingA1.dailyCount)
-        assertEquals(30, afterRemovingA1.totalDays)
+        assertEquals(2 to 30, longestOralRx.representativeScheduleFor())
+        val afterRemovingC = longestOralRx.withUpdatedDrugs(listOf(a1, a2, b))
+        assertEquals(2, afterRemovingC.dailyCount)
+        assertEquals(20, afterRemovingC.totalDays)
+        // Removing all drugs with explicit dosages falls back to original header schedule
+        val fallbackOnly = longestOralRx.withUpdatedDrugs(listOf(ocrUnknown))
+        assertEquals(1, fallbackOnly.dailyCount)
+        assertEquals(5, fallbackOnly.totalDays)
+
+        // Oral cold medicine (3x/3d) beats longer eye drop (2x/30d); equal days picks higher daily count
+        val oralVsEyeDropRx = ScannedPrescription(
+            drugs = listOf(oralA, oralB, eyeDrop),
+            dailyCount = 3,
+            totalDays = 3,
+            headerDailyCount = 2,
+            headerTotalDays = 30,
+            drugDosages = listOf(
+                ScannedDrugDosage(ItemSeq("1"), dailyCount = 1, totalDays = 3),
+                ScannedDrugDosage(ItemSeq("2"), dailyCount = 3, totalDays = 3),
+                ScannedDrugDosage(ItemSeq("4"), dailyCount = 2, totalDays = 30),
+            ),
+        )
+        assertEquals(3 to 3, oralVsEyeDropRx.representativeScheduleFor())
     }
 
     @Test
