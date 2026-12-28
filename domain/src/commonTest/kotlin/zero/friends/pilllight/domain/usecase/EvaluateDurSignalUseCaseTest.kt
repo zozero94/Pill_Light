@@ -174,4 +174,38 @@ class EvaluateDurSignalUseCaseTest {
         assertEquals(DurSignal.SAFE, sameClassResult.overallSignal)
         assertTrue(sameClassResult.alerts.isEmpty())
     }
+
+    @Test
+    fun detectsCompositePipeIngredientContraindicationWithMfdsReasonAndIgnoresDurNone() = runTest {
+        val reasonCatalog = object : DrugCatalogRepository {
+            override suspend fun getAllDrugs() = emptyList<DrugSummary>()
+            override suspend fun getContraindicationPairs() = setOf(
+                IngredientCode("D000222") to IngredientCode("D000999"),
+            )
+            override suspend fun getContraindicationReasons() = mapOf(
+                (IngredientCode("D000222") to IngredientCode("D000999")) to "고칼륨혈증 위험",
+            )
+        }
+        val customUseCase = EvaluateDurSignalUseCase(reasonCatalog)
+        val composite = DrugSummary(
+            itemSeq = ItemSeq("201905956"),
+            name = "트루셋정40/5/12.5밀리그램",
+            ingredientCode = IngredientCode("D000111|D000222"),
+            ingredientName = "암로디핀·텔미사르탄",
+        )
+        val partner = DrugSummary(
+            itemSeq = ItemSeq("201000001"),
+            name = "스피로닥톤정",
+            ingredientCode = IngredientCode("D000999"),
+            ingredientName = "스피로노락톤",
+        )
+        val result = customUseCase(newDrugs = listOf(composite), existingDrugs = listOf(partner))
+        assertEquals(DurSignal.DANGER, result.overallSignal)
+        assertEquals(DurAlertType.CONTRAINDICATION, result.alerts.single().type)
+        assertTrue(result.alerts.single().reason.contains("고칼륨혈증 위험"))
+
+        val cleanA = DrugSummary(ItemSeq("1"), "깔끔약A", IngredientCode("DUR_NONE_1"), "성분가")
+        val cleanB = DrugSummary(ItemSeq("2"), "깔끔약B", IngredientCode("DUR_NONE_2"), "성분나")
+        assertEquals(DurSignal.SAFE, customUseCase(listOf(cleanA), listOf(cleanB)).overallSignal)
+    }
 }

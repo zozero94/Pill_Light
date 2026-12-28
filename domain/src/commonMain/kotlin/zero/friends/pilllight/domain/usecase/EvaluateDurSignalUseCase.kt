@@ -16,23 +16,49 @@ class EvaluateDurSignalUseCase(
         existingDrugs: List<DrugSummary>,
     ): DurCheckResult {
         val contraindications = drugCatalogRepository.getContraindicationPairs()
+        val contraindicationReasons = drugCatalogRepository.getContraindicationReasons()
         val alerts = mutableListOf<DurAlert>()
 
-        fun isContraindicated(codeA: IngredientCode, codeB: IngredientCode): Boolean =
-            codeA.isNotBlank() && codeB.isNotBlank() &&
-                ((codeA to codeB) in contraindications || (codeB to codeA) in contraindications)
+        fun normalizedPairKey(a: IngredientCode, b: IngredientCode): Pair<IngredientCode, IngredientCode> =
+            if (a.value <= b.value) a to b else b to a
+
+        fun findContraindicationReason(a: DrugSummary, b: DrugSummary): String? {
+            val codesA = extractRealDurCodes(a.ingredientCode)
+            val codesB = extractRealDurCodes(b.ingredientCode)
+            if (codesA.isEmpty() || codesB.isEmpty()) return null
+            for (codeA in codesA) {
+                for (codeB in codesB) {
+                    if (codeA == codeB) continue
+                    val matched = (codeA to codeB) in contraindications || (codeB to codeA) in contraindications
+                    if (!matched) continue
+                    val reason = contraindicationReasons[normalizedPairKey(codeA, codeB)]?.trim()
+                    if (!reason.isNullOrEmpty() && !reason.contains("함께 복용하면 안 돼요")) {
+                        return reason
+                    }
+                    return ""
+                }
+            }
+            return null
+        }
+
+        fun formatContraindicationMessage(base: String, detailReason: String): String =
+            if (detailReason.isNotBlank()) "$base ($detailReason)" else base
 
         // Compare each new drug against existing active medications/supplements
         for (newDrug in newDrugs) {
             for (existing in existingDrugs) {
+                val contraReason = findContraindicationReason(newDrug, existing)
                 when {
-                    isContraindicated(newDrug.ingredientCode, existing.ingredientCode) -> {
+                    contraReason != null -> {
                         alerts += DurAlert(
                             type = DurAlertType.CONTRAINDICATION,
                             severity = DurSignal.DANGER,
                             newDrugName = newDrug.name,
                             conflictingDrugName = existing.name,
-                            reason = "함께 드시면 부작용 위험이 커지는 병용금기 조합이에요",
+                            reason = formatContraindicationMessage(
+                                base = "함께 드시면 부작용 위험이 커지는 병용금기 조합이에요",
+                                detailReason = contraReason,
+                            ),
                             newDrugItemSeq = newDrug.itemSeq,
                             newDrugIngredientName = newDrug.ingredientName,
                             conflictingDrugItemSeq = existing.itemSeq,
@@ -84,13 +110,17 @@ class EvaluateDurSignalUseCase(
             for (j in i + 1 until newDrugs.size) {
                 val a = newDrugs[i]
                 val b = newDrugs[j]
-                if (isContraindicated(a.ingredientCode, b.ingredientCode)) {
+                val contraReason = findContraindicationReason(a, b)
+                if (contraReason != null) {
                     alerts += DurAlert(
                         type = DurAlertType.CONTRAINDICATION,
                         severity = DurSignal.DANGER,
                         newDrugName = a.name,
                         conflictingDrugName = b.name,
-                        reason = "처방전 내 병용금기 조합이 감지되었어요",
+                        reason = formatContraindicationMessage(
+                            base = "처방전 내 병용금기 조합이 감지되었어요",
+                            detailReason = contraReason,
+                        ),
                         newDrugItemSeq = a.itemSeq,
                         newDrugIngredientName = a.ingredientName,
                         conflictingDrugItemSeq = b.itemSeq,
@@ -132,8 +162,23 @@ class EvaluateDurSignalUseCase(
         return DurCheckResult(overallSignal = overall, alerts = sortedAlerts)
     }
 
+    private fun extractRealDurCodes(rawCode: IngredientCode): Set<IngredientCode> {
+        val raw = rawCode.value
+        if (raw.isBlank()) return emptySet()
+        return raw.split(CODE_SPLIT_REGEX)
+            .asSequence()
+            .map { it.trim() }
+            .filter { token ->
+                token.isNotEmpty() && SYNTHETIC_CODE_PREFIXES.none { prefix -> token.startsWith(prefix) }
+            }
+            .map(::IngredientCode)
+            .toSet()
+    }
+
     private fun hasOverlappingIngredient(a: DrugSummary, b: DrugSummary): Boolean {
-        if (a.ingredientCode.isNotBlank() && a.ingredientCode == b.ingredientCode) return true
+        val codesA = extractRealDurCodes(a.ingredientCode)
+        val codesB = extractRealDurCodes(b.ingredientCode)
+        if (codesA.isNotEmpty() && codesB.isNotEmpty() && codesA.any { it in codesB }) return true
         // Health functional foods store manufacturer name in ingredientName; skip token comparison
         if (a.isHealthFunctionalFood || b.isHealthFunctionalFood) return false
         val tokensA = extractIngredientTokens(a)
@@ -143,7 +188,9 @@ class EvaluateDurSignalUseCase(
     }
 
     private fun findOverlappingIngredientName(a: DrugSummary, b: DrugSummary): String? {
-        if (a.ingredientCode.isNotBlank() && a.ingredientCode == b.ingredientCode) {
+        val codesA = extractRealDurCodes(a.ingredientCode)
+        val codesB = extractRealDurCodes(b.ingredientCode)
+        if (codesA.isNotEmpty() && codesB.isNotEmpty() && codesA.any { it in codesB }) {
             return a.ingredientName.ifBlank { b.ingredientName }
         }
         if (a.isHealthFunctionalFood || b.isHealthFunctionalFood) return null
@@ -183,6 +230,8 @@ class EvaluateDurSignalUseCase(
     }
 
     private companion object {
+        val CODE_SPLIT_REGEX = Regex("[|,;]+")
+        val SYNTHETIC_CODE_PREFIXES = listOf("MFDS_", "OCR_", "DUR_NONE_", "HTFS_")
         val INGREDIENT_SPLIT_REGEX = Regex("[,·/+;]")
         val INGREDIENT_NORMALIZE_REGEX = Regex("[\\s()_-]")
         val INGREDIENT_SALT_SUFFIX_REGEX = Regex(

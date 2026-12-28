@@ -31,9 +31,13 @@ import zero.friends.pilllight.core.model.UtcOffsetMinutes
 interface DrugCatalogRepository {
     suspend fun getAllDrugs(): List<DrugSummary>
     suspend fun getContraindicationPairs(): Set<Pair<IngredientCode, IngredientCode>>
+    suspend fun getContraindicationReasons(): Map<Pair<IngredientCode, IngredientCode>, String> = emptyMap()
     suspend fun searchRemoteDrugs(query: String): List<DrugSummary> = emptyList()
     suspend fun enrichDrugForRegistration(drug: DrugSummary): DrugSummary = drug
-    fun recordContraindicationPairs(pairs: Set<Pair<IngredientCode, IngredientCode>>) = Unit
+    fun recordContraindicationPairs(
+        pairs: Set<Pair<IngredientCode, IngredientCode>>,
+        reasons: Map<Pair<IngredientCode, IngredientCode>, String> = emptyMap(),
+    ) = Unit
 }
 
 interface MedicationRepository {

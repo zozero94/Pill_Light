@@ -88,6 +88,9 @@ class HybridDrugCatalogRepository(
     private var dynamicContraindications: Set<Pair<IngredientCode, IngredientCode>> = emptySet()
 
     @Volatile
+    private var dynamicContraindicationReasons: Map<Pair<IngredientCode, IngredientCode>, String> = emptyMap()
+
+    @Volatile
     private var dynamicDrugs: Map<ItemSeq, DrugSummary> = emptyMap()
 
     @Volatile
@@ -125,6 +128,9 @@ class HybridDrugCatalogRepository(
     override suspend fun getContraindicationPairs(): Set<Pair<IngredientCode, IngredientCode>> =
         seeded.getContraindicationPairs() + dynamicContraindications
 
+    override suspend fun getContraindicationReasons(): Map<Pair<IngredientCode, IngredientCode>, String> =
+        dynamicContraindicationReasons
+
     override suspend fun searchRemoteDrugs(query: String): List<DrugSummary> {
         val remote = edgeApi.searchDrugs(query)
         if (remote.isNotEmpty()) {
@@ -155,12 +161,10 @@ class HybridDrugCatalogRepository(
             return drug
         }
         if (enriched.contraindicationPairs.isNotEmpty()) {
-            recordContraindicationPairs(
-                enriched.contraindicationPairs
-                    .filter { it.codeA.isNotBlank() && it.codeB.isNotBlank() }
-                    .map { it.codeA to it.codeB }
-                    .toSet(),
-            )
+            val validDtos = enriched.contraindicationPairs.filter { it.codeA.isNotBlank() && it.codeB.isNotBlank() }
+            val pairs = validDtos.map { it.codeA to it.codeB }.toSet()
+            val reasons = buildNormalizedReasons(validDtos.map { Triple(it.codeA, it.codeB, it.reason) })
+            recordContraindicationPairs(pairs, reasons)
         }
         cacheMutex.withLock {
             dynamicDrugs = putWithLimit(
@@ -177,14 +181,25 @@ class HybridDrugCatalogRepository(
         return nextDrug
     }
 
-    override fun recordContraindicationPairs(pairs: Set<Pair<IngredientCode, IngredientCode>>) {
-        if (pairs.isEmpty()) return
-        dynamicContraindications = (dynamicContraindications + pairs).let { combined ->
-            if (combined.size > MAX_CONTRAINDICATION_CACHE) {
-                combined.drop(combined.size - MAX_CONTRAINDICATION_CACHE).toSet()
-            } else {
-                combined
+    override fun recordContraindicationPairs(
+        pairs: Set<Pair<IngredientCode, IngredientCode>>,
+        reasons: Map<Pair<IngredientCode, IngredientCode>, String>,
+    ) {
+        if (pairs.isNotEmpty()) {
+            dynamicContraindications = (dynamicContraindications + pairs).let { combined ->
+                if (combined.size > MAX_CONTRAINDICATION_CACHE) {
+                    combined.drop(combined.size - MAX_CONTRAINDICATION_CACHE).toSet()
+                } else {
+                    combined
+                }
             }
+        }
+        if (reasons.isNotEmpty()) {
+            dynamicContraindicationReasons = putWithLimit(
+                current = dynamicContraindicationReasons,
+                entries = reasons,
+                maxSize = MAX_CONTRAINDICATION_REASON_CACHE,
+            )
         }
     }
 
@@ -192,7 +207,23 @@ class HybridDrugCatalogRepository(
         const val MAX_DYNAMIC_DRUGS_CACHE = 200
         const val MAX_ENRICHED_CACHE = 100
         const val MAX_CONTRAINDICATION_CACHE = 500
+        const val MAX_CONTRAINDICATION_REASON_CACHE = 2_000
     }
+}
+
+private fun buildNormalizedReasons(
+    entries: List<Triple<IngredientCode, IngredientCode, String>>,
+): Map<Pair<IngredientCode, IngredientCode>, String> {
+    val map = LinkedHashMap<Pair<IngredientCode, IngredientCode>, String>()
+    for ((rawA, rawB, rawReason) in entries) {
+        val a = rawA.value.trim()
+        val b = rawB.value.trim()
+        val reason = rawReason.trim()
+        if (a.isEmpty() || b.isEmpty() || reason.isEmpty()) continue
+        val key = if (a <= b) IngredientCode(a) to IngredientCode(b) else IngredientCode(b) to IngredientCode(a)
+        map[key] = reason
+    }
+    return map
 }
 
 class RoomMedicationRepository(
@@ -1068,15 +1099,17 @@ class EdgeBagScannerRepository(
             onStageChanged = onStageChanged,
         )
 
-        val pairs = parsed.contraindicationPairs
-            .mapNotNull { dto ->
-                val a = dto.codeA.value.trim()
-                val b = dto.codeB.value.trim()
-                if (a.isNotEmpty() && b.isNotEmpty()) IngredientCode(a) to IngredientCode(b) else null
-            }
+        val validDtos = parsed.contraindicationPairs.filter {
+            it.codeA.value.isNotBlank() && it.codeB.value.isNotBlank()
+        }
+        val pairs = validDtos
+            .map { IngredientCode(it.codeA.value.trim()) to IngredientCode(it.codeB.value.trim()) }
             .toSet()
+        val reasons = buildNormalizedReasons(
+            validDtos.map { Triple(it.codeA, it.codeB, it.reason) },
+        )
         if (pairs.isNotEmpty()) {
-            catalogRepository.recordContraindicationPairs(pairs)
+            catalogRepository.recordContraindicationPairs(pairs, reasons)
         }
 
         val diagnostics = parsed.diagnostics?.let { d ->
