@@ -7,8 +7,8 @@ import zero.friends.pilllight.data.source.entity.DurContraindicationRuleEntity
 
 @Dao
 interface DurRuleDao {
-    @Query("SELECT * FROM dur_contraindication_rule")
-    suspend fun getAll(): List<DurContraindicationRuleEntity>
+    @Query("SELECT * FROM dur_contraindication_rule ORDER BY updatedAtEpochSeconds DESC LIMIT :limit")
+    suspend fun getAll(limit: Int = MAX_STORED_DUR_RULES): List<DurContraindicationRuleEntity>
 
     @Query(
         "INSERT INTO dur_contraindication_rule (codeA, codeB, reason, updatedAtEpochSeconds) " +
@@ -23,6 +23,18 @@ interface DurRuleDao {
         reason: String,
     )
 
+    @Query("DELETE FROM dur_contraindication_rule")
+    suspend fun deleteAll()
+
+    @Query(
+        "DELETE FROM dur_contraindication_rule " +
+            "WHERE (codeA || '|' || codeB) NOT IN (" +
+            "SELECT codeA || '|' || codeB FROM dur_contraindication_rule " +
+            "ORDER BY updatedAtEpochSeconds DESC LIMIT :maxRows" +
+            ")",
+    )
+    suspend fun pruneToLimit(maxRows: Int = MAX_STORED_DUR_RULES)
+
     @Transaction
     suspend fun upsertAll(rules: List<DurContraindicationRuleEntity>) {
         for (rule in rules) {
@@ -32,5 +44,9 @@ interface DurRuleDao {
                 reason = rule.reason,
             )
         }
+    }
+
+    companion object {
+        const val MAX_STORED_DUR_RULES = 5_000
     }
 }

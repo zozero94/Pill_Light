@@ -45,6 +45,14 @@ import {
   summarizeEasyDrugEfficacy,
   verifyExtractedDrugs,
 } from "./verifier";
+import {
+  aggregateEfcyItems,
+  buildDurContraindicationSnapshot,
+  matchMasterRowDurIngredients,
+  mergePipeIngredientCodes,
+  redactMfdsError,
+  unwrapMfdsResponse,
+} from "./dur-sync";
 
 type WorkerEnv = Env & {
   GEMINI_API_KEY: string;
@@ -214,7 +222,11 @@ const SYNC_KEY_PERMIT_CURSOR = "mfds_permit_cursor";
 const SYNC_KEY_EFCY_CURSOR = "mfds_efcy_cursor";
 const SYNC_KEY_EFCY_READY = "efcy_master_ready";
 const SYNC_KEY_DUR_READY = "dur_master_ready";
+const SYNC_KEY_DUR_RAW_TOTAL = "dur_ingr_raw_total";
 const DUR_READY_CACHE_TTL_MS = 5 * 60 * 1000;
+const DUR_MIN_AUTHORITATIVE_PAIRS = 500;
+const DUR_MAX_SHRINK_RATIO = 0.7;
+const ENRICH_ITEM_SEQ_REGEX = /^[A-Za-z0-9_-]{2,40}$/;
 
 interface DurReadyFlags {
   efcyMasterReady: boolean;
@@ -228,7 +240,12 @@ interface DrugDurInfoRow {
   efficacy_group: string;
 }
 
-const durReadyFlagsCache = new WeakMap<object, { value: DurReadyFlags; expiresAt: number }>();
+const durReadyFlagsWeakCache = new WeakMap<object, { value: DurReadyFlags; expiresAt: number }>();
+let durReadyFlagsModuleCache: { value: DurReadyFlags; expiresAt: number } | null = null;
+
+function isTestMockD1(db: D1Database): boolean {
+  return Object.prototype.hasOwnProperty.call(db, "prepare");
+}
 
 export default {
   async fetch(request: Request, env: WorkerEnv, ctx: ExecutionContext): Promise<Response> {
@@ -355,36 +372,37 @@ export default {
     }
 
     if (env.MFDS_SERVICE_KEY) {
-      try {
-        await syncDrugMasterRollingChunk(env);
-      } catch (err) {
-        console.error(
-          JSON.stringify({
-            event: "cron_drug_master_sync_error",
-            error: err instanceof Error ? err.message : String(err),
-          }),
-        );
-      }
-      try {
-        await syncEfcyMasterRollingChunk(env);
-      } catch (err) {
-        console.error(
-          JSON.stringify({
-            event: "cron_efcy_sync_error",
-            error: err instanceof Error ? err.message : String(err),
-          }),
-        );
-      }
       const isSundayUtc = new Date(scheduledTimeMs).getUTCDay() === 0;
-      const flags = await loadDurReadyFlags(env.PILL_LIGHT_DB);
-      if (isSundayUtc || !flags.durMasterReady) {
+      if (isSundayUtc) {
+        // Run DUR contraindication sync exclusively on Sundays so total subrequests stay well under the 50 free-tier cap.
         try {
-          await syncDurContraindicationRules(env);
+          await syncDurContraindicationRules(env, scheduledTimeMs);
         } catch (err) {
           console.error(
             JSON.stringify({
               event: "cron_dur_rules_sync_error",
-              error: err instanceof Error ? err.message : String(err),
+              error: redactMfdsError(err instanceof Error ? err.message : String(err)),
+            }),
+          );
+        }
+      } else {
+        try {
+          await syncDrugMasterRollingChunk(env);
+        } catch (err) {
+          console.error(
+            JSON.stringify({
+              event: "cron_drug_master_sync_error",
+              error: redactMfdsError(err instanceof Error ? err.message : String(err)),
+            }),
+          );
+        }
+        try {
+          await syncEfcyMasterRollingChunk(env);
+        } catch (err) {
+          console.error(
+            JSON.stringify({
+              event: "cron_efcy_sync_error",
+              error: redactMfdsError(err instanceof Error ? err.message : String(err)),
             }),
           );
         }
@@ -688,10 +706,11 @@ async function executeBagParsePipeline(params: {
   }
 
   const typoBudget: TypoBudget = { remaining: 2 };
+  const durReadyFlags = await loadDurReadyFlags(env.PILL_LIGHT_DB);
   let enrichedResults = await mapWithConcurrency(
     uniqueNames,
     3,
-    (name) => resolveAndEnrichDrug(name, env, typoBudget),
+    (name) => resolveAndEnrichDrug(name, env, typoBudget, false, durReadyFlags),
   );
 
   // Escalation Trigger 2: >=1 unmatched ocr_* drug -> retry once with accurate tier, reusing matched Pass 1 results
@@ -720,7 +739,8 @@ async function executeBagParsePipeline(params: {
           const r = enrichedResults[i];
           const rawKey = (uniqueNames[i] ?? "").replace(/\s+/g, "").toUpperCase();
           if (r.drug.itemSeq.startsWith("ocr_")) {
-            if (rawKey && !failedByRawName.has(rawKey)) failedByRawName.set(rawKey, r);
+            // Only cache permanent unmatched misses; transient MFDS failures must retry in Pass 2.
+            if (!r.hadMfdsFailure && rawKey && !failedByRawName.has(rawKey)) failedByRawName.set(rawKey, r);
             continue;
           }
           const rawStem = extractCoreProductStem(uniqueNames[i] ?? "");
@@ -739,7 +759,7 @@ async function executeBagParsePipeline(params: {
             const rawKey = name.replace(/\s+/g, "").toUpperCase();
             const failedReused = rawKey ? failedByRawName.get(rawKey) : undefined;
             if (failedReused) return failedReused;
-            return resolveAndEnrichDrug(name, env, typoBudget);
+            return resolveAndEnrichDrug(name, env, typoBudget, false, durReadyFlags);
           },
         );
 
@@ -1194,10 +1214,21 @@ async function handleDrugEnrich(
     return jsonResponse({ error: "invalid_json" }, 400);
   }
   const body = parsedRaw as { itemSeq?: unknown; name?: unknown } | null;
-  const itemSeq = typeof body?.itemSeq === "string" ? body.itemSeq.trim().slice(0, 40) : "";
-  const name = typeof body?.name === "string" ? body.name.trim().slice(0, 80) : "";
+  const rawItemSeq = typeof body?.itemSeq === "string" ? body.itemSeq.trim().slice(0, 40) : "";
+  const itemSeq = ENRICH_ITEM_SEQ_REGEX.test(rawItemSeq) ? rawItemSeq : "";
+  const name = typeof body?.name === "string" ? body.name.normalize("NFC").trim().slice(0, 80) : "";
   if (!name || name.length < 2) {
     return jsonResponse({ error: "missing_name" }, 400);
+  }
+
+  const ipRaw = request.headers.get("CF-Connecting-IP")?.trim() || "unknown-ip";
+  const ipHash = await sha256Hex(QUOTA_HASH_SALT + ipRaw);
+  const kstDate = kstDateString(Date.now());
+
+  // Cheap in-memory rate guard protects D1 read quota before fast-path lookups.
+  if (!tryConsumeMemoryQuota(`enrich_fast_ip:${ipHash}`, kstDate, DAILY_IP_ENRICH_LIMIT * 3)) {
+    console.log(JSON.stringify({ event: "drug_enrich_fast_quota_exceeded", kstDate }));
+    return jsonResponse({ error: "daily_quota_exceeded" }, 429);
   }
 
   // Fast path: verified fresh row in D1 -> 0 MFDS calls, 0 D1 writes
@@ -1230,9 +1261,7 @@ async function handleDrugEnrich(
     }
   }
 
-  const ipRaw = request.headers.get("CF-Connecting-IP")?.trim() || "unknown-ip";
-  const enrichQuotaKey = `enrich_ip:${await sha256Hex(QUOTA_HASH_SALT + ipRaw)}`;
-  const kstDate = kstDateString(Date.now());
+  const enrichQuotaKey = `enrich_ip:${ipHash}`;
   const enrichQuota = await tryConsumeQuota(
     env.PILL_LIGHT_DB,
     enrichQuotaKey,
@@ -1244,7 +1273,8 @@ async function handleDrugEnrich(
     return jsonResponse({ error: "daily_quota_exceeded" }, 429);
   }
 
-  const enriched = await resolveAndEnrichDrug(name, env);
+  const durReadyFlags = await loadDurReadyFlags(env.PILL_LIGHT_DB);
+  const enriched = await resolveAndEnrichDrug(name, env, { remaining: 1 }, false, durReadyFlags);
   if (enriched.shouldCache) {
     runBackgroundD1Write(ctx, "upsert_enriched_drug", () =>
       upsertDrugsToD1(env.PILL_LIGHT_DB, [enriched.drug]),
@@ -1726,6 +1756,7 @@ async function resolveAndEnrichDrug(
   env: WorkerEnv,
   typoBudget: TypoBudget = { remaining: 1 },
   isRetryAfterRecovery: boolean = false,
+  preloadedDurFlags?: DurReadyFlags,
 ): Promise<{
   drug: DrugSummaryDto;
   brandMismatchBlocked: boolean;
@@ -1813,14 +1844,17 @@ async function resolveAndEnrichDrug(
   }
 
   const effectiveBaseQuery = stripDosageSuffix(effectiveRawName);
-  const durReadyFlags = await loadDurReadyFlags(env.PILL_LIGHT_DB);
-  const masterDurInfo = masterRow
-    ? await runD1Read("load_drug_dur_info", () => loadDrugDurInfo(env.PILL_LIGHT_DB, masterRow.item_seq))
-    : null;
+  const durReadyFlags = masterRow
+    ? (preloadedDurFlags ?? (await loadDurReadyFlags(env.PILL_LIGHT_DB)))
+    : { efcyMasterReady: false, durMasterReady: false };
+  const durInfoRes = masterRow
+    ? await loadDrugDurInfoSafe(env.PILL_LIGHT_DB, masterRow.item_seq)
+    : { ok: true, row: null as DrugDurInfoRow | null };
+  const masterDurInfo = durInfoRes.row;
 
-  // Fast D1-only path: when DUR master rules are preloaded and the product is in drug_master,
-  // skip all live MFDS HTTP calls (0 subrequests, single-digit ms latency).
-  if (masterRow && (durReadyFlags.durMasterReady || !env.MFDS_SERVICE_KEY)) {
+  // Fast D1-only path: when DUR master rules are preloaded, the product is in drug_master,
+  // and D1 dur_info lookup succeeded cleanly (never turn transient read errors into DUR_NONE_*).
+  if (masterRow && durInfoRes.ok && (durReadyFlags.durMasterReady || !env.MFDS_SERVICE_KEY)) {
     const preloadedCodes = splitDurIngredientCodes(masterDurInfo?.ingr_codes);
     const resolvedIngrCode =
       preloadedCodes.length > 0
@@ -1872,11 +1906,9 @@ async function resolveAndEnrichDrug(
   const needLivePill = !masterRow?.pill_image_url;
   const needLivePermit = !masterRow;
   const needLiveDurPrd = !masterRow;
-  const needLiveEfcy = !(durReadyFlags.efcyMasterReady && masterRow);
+  const needLiveEfcy = !(durReadyFlags.efcyMasterReady && masterRow && durInfoRes.ok);
 
-  // History (2026-12-28): DURPrdlstInfoService03/getUsjntTabooInfoList03 (789,788 rows, 9.7-14.2s)
-  // and live upsertDurRulesToD1 writes were retired. Contraindications are now served exclusively
-  // from D1 dur_rules (preloaded and weekly-synced from DURIrdntInfoService03/getUsjntTabooInfoList02, 1,507 pairs).
+  // Contraindications are served exclusively from D1 dur_rules (synced from DURIrdntInfoService03).
   // Bounded to 3 drugs at a time; skips pill/permit/durPrd/efcy endpoints when D1 master already covers them.
   const [pillRes, durPrdRes, efcyRes, permitRes] = await Promise.allSettled([
     needLivePill
@@ -1952,7 +1984,7 @@ async function resolveAndEnrichDrug(
             recoveredLen: recoveredName.length,
           }),
         );
-        return resolveAndEnrichDrug(recoveredName, env, typoBudget, true);
+        return resolveAndEnrichDrug(recoveredName, env, typoBudget, true, preloadedDurFlags);
       }
     }
     const hadUnverifiedCandidates =
@@ -1974,10 +2006,8 @@ async function resolveAndEnrichDrug(
     masterRow?.item_name ||
     effectiveRawName;
 
-  const ingrCode =
-    str(efcyItem?.INGR_CODE) ||
-    splitDurIngredientCodes(masterDurInfo?.ingr_codes).join("|") ||
-    `MFDS_${itemSeq}`;
+  const mergedIngrCode = mergePipeIngredientCodes(masterDurInfo?.ingr_codes, [str(efcyItem?.INGR_CODE)]);
+  const ingrCode = mergedIngrCode || `MFDS_${itemSeq}`;
 
   const permitIngr = str(permitItem?.ITEM_INGR_NAME)
     .split("/")
@@ -2382,43 +2412,21 @@ async function fetchMfdsItems(
       console.error(JSON.stringify({ event: "mfds_http_error", endpoint: endpointTag, status: resp.status }));
       return { items: [], failed: true };
     }
-    const data = (await resp.json()) as {
-      body?: {
-        items?:
-          | Array<Record<string, unknown>>
-          | { item?: Array<Record<string, unknown>> | Record<string, unknown> | null }
-          | Record<string, unknown>
-          | null;
-      };
-    };
-    const rawItems = data?.body?.items;
-    const normalizeItem = (entry: Record<string, unknown>): Record<string, unknown> => {
-      const nested = entry.item;
-      if (nested && typeof nested === "object" && !Array.isArray(nested)) {
-        return nested as Record<string, unknown>;
-      }
-      return entry;
-    };
-    if (Array.isArray(rawItems)) {
-      return { items: rawItems.map(normalizeItem), failed: false };
+    const data = await resp.json();
+    const unwrapped = unwrapMfdsResponse(data);
+    if (unwrapped.headerFailed) {
+      console.error(
+        JSON.stringify({ event: "mfds_result_code_error", endpoint: endpointTag, resultCode: unwrapped.resultCode }),
+      );
+      return { items: [], failed: true };
     }
-    if (rawItems && typeof rawItems === "object") {
-      const nested = (rawItems as { item?: unknown }).item;
-      if (Array.isArray(nested)) {
-        return { items: (nested as Array<Record<string, unknown>>).map(normalizeItem), failed: false };
-      }
-      if (nested && typeof nested === "object") {
-        return { items: [nested as Record<string, unknown>], failed: false };
-      }
-      return { items: [rawItems as Record<string, unknown>], failed: false };
-    }
-    return { items: [], failed: false };
+    return { items: unwrapped.items, failed: false };
   } catch (err) {
     console.error(
       JSON.stringify({
         event: "mfds_fetch_error",
         endpoint: endpointTag,
-        error: err instanceof Error ? err.message : String(err),
+        error: redactMfdsError(err instanceof Error ? err.message : String(err)),
       }),
     );
     return { items: [], failed: true };
@@ -2443,6 +2451,14 @@ async function upsertDrugsToD1(db: D1Database, drugs: DrugSummaryDto[]): Promise
              WHEN NULLIF(excluded.ingr_code, '') IS NOT NULL
                   AND excluded.ingr_code NOT LIKE 'MFDS_%'
                   AND excluded.ingr_code NOT LIKE 'OCR_%'
+                  AND (
+                    excluded.ingr_code NOT LIKE 'DUR_NONE_%'
+                    OR drugs.ingr_code IS NULL
+                    OR drugs.ingr_code = ''
+                    OR drugs.ingr_code LIKE 'MFDS_%'
+                    OR drugs.ingr_code LIKE 'OCR_%'
+                    OR drugs.ingr_code LIKE 'DUR_NONE_%'
+                  )
              THEN excluded.ingr_code
              ELSE COALESCE(drugs.ingr_code, excluded.ingr_code)
            END,
@@ -2450,6 +2466,14 @@ async function upsertDrugsToD1(db: D1Database, drugs: DrugSummaryDto[]): Promise
              WHEN NULLIF(excluded.ingr_code, '') IS NOT NULL
                   AND excluded.ingr_code NOT LIKE 'MFDS_%'
                   AND excluded.ingr_code NOT LIKE 'OCR_%'
+                  AND (
+                    excluded.ingr_code NOT LIKE 'DUR_NONE_%'
+                    OR drugs.ingr_code IS NULL
+                    OR drugs.ingr_code = ''
+                    OR drugs.ingr_code LIKE 'MFDS_%'
+                    OR drugs.ingr_code LIKE 'OCR_%'
+                    OR drugs.ingr_code LIKE 'DUR_NONE_%'
+                  )
              THEN excluded.ingr_name
              ELSE COALESCE(drugs.ingr_name, excluded.ingr_name)
            END,
@@ -2457,6 +2481,7 @@ async function upsertDrugsToD1(db: D1Database, drugs: DrugSummaryDto[]): Promise
              WHEN NULLIF(excluded.ingr_code, '') IS NOT NULL
                   AND excluded.ingr_code NOT LIKE 'MFDS_%'
                   AND excluded.ingr_code NOT LIKE 'OCR_%'
+                  AND excluded.ingr_code NOT LIKE 'DUR_NONE_%'
              THEN excluded.efficacy_group
              ELSE COALESCE(NULLIF(drugs.efficacy_group, ''), excluded.efficacy_group)
            END,
@@ -2626,21 +2651,34 @@ async function fetchCachedContraindications(
   const uniqueCodes = Array.from(new Set(ingredientCodes.flatMap((c) => splitDurIngredientCodes(c))));
   if (uniqueCodes.length === 0) return [];
   const pairMap = new Map<string, ContraindicationPairDto>();
-  const chunkSize = 40;
+  const chunkSize = 15;
+  const statements: D1PreparedStatement[] = [];
   for (let i = 0; i < uniqueCodes.length; i += chunkSize) {
     const chunk = uniqueCodes.slice(i, i + chunkSize);
     const placeholders = chunk.map((_, idx) => `?${idx + 1}`).join(", ");
-    const { results } = await db
-      .prepare(
-        `SELECT ingr_code_a, ingr_code_b, reason
-         FROM dur_rules
-         WHERE rule_type = 'CONTRAINDICATION'
-           AND (ingr_code_a IN (${placeholders}) OR ingr_code_b IN (${placeholders}))
-         LIMIT 500`,
-      )
-      .bind(...chunk)
-      .all<DurRuleRow>();
-    for (const r of results ?? []) {
+    statements.push(
+      db
+        .prepare(
+          `SELECT ingr_code_a, ingr_code_b, reason
+           FROM dur_rules
+           WHERE rule_type = 'CONTRAINDICATION'
+             AND (ingr_code_a IN (${placeholders}) OR ingr_code_b IN (${placeholders}))
+           ORDER BY ingr_code_a, ingr_code_b
+           LIMIT 500`,
+        )
+        .bind(...chunk),
+    );
+  }
+  const batchResults =
+    statements.length === 1
+      ? [await statements[0].all<DurRuleRow>()]
+      : await db.batch<DurRuleRow>(statements);
+  for (const res of batchResults) {
+    const rows = res.results ?? [];
+    if (rows.length >= 500) {
+      console.warn(JSON.stringify({ event: "dur_rules_fetch_truncated", limit: 500 }));
+    }
+    for (const r of rows) {
       const normalized = normalizePair({
         codeA: r.ingr_code_a,
         codeB: r.ingr_code_b,
@@ -2653,8 +2691,9 @@ async function fetchCachedContraindications(
 }
 
 async function loadDurReadyFlags(db: D1Database): Promise<DurReadyFlags> {
-  const cached = durReadyFlagsCache.get(db);
   const now = Date.now();
+  const useWeakCache = isTestMockD1(db);
+  const cached = useWeakCache ? durReadyFlagsWeakCache.get(db) : durReadyFlagsModuleCache;
   if (cached && cached.expiresAt > now) {
     return cached.value;
   }
@@ -2673,24 +2712,41 @@ async function loadDurReadyFlags(db: D1Database): Promise<DurReadyFlags> {
       if (row.sync_key === SYNC_KEY_DUR_READY && row.cursor_page >= 1) durMasterReady = true;
     }
     const value: DurReadyFlags = { efcyMasterReady, durMasterReady };
-    durReadyFlagsCache.set(db, { value, expiresAt: now + DUR_READY_CACHE_TTL_MS });
+    const entry = { value, expiresAt: now + DUR_READY_CACHE_TTL_MS };
+    if (useWeakCache) {
+      durReadyFlagsWeakCache.set(db, entry);
+    } else {
+      durReadyFlagsModuleCache = entry;
+    }
     return value;
   } catch {
     return fallback;
   }
 }
 
-async function loadDrugDurInfo(
+async function loadDrugDurInfoSafe(
   db: D1Database,
   itemSeq: string,
-): Promise<DrugDurInfoRow | null> {
-  if (!itemSeq) return null;
-  return await db
-    .prepare(
-      "SELECT item_seq, ingr_codes, ingr_kor_name, efficacy_group FROM drug_dur_info WHERE item_seq = ?1 LIMIT 1",
-    )
-    .bind(itemSeq)
-    .first<DrugDurInfoRow>();
+): Promise<{ ok: boolean; row: DrugDurInfoRow | null }> {
+  if (!itemSeq) return { ok: true, row: null };
+  try {
+    const row = await db
+      .prepare(
+        "SELECT item_seq, ingr_codes, ingr_kor_name, efficacy_group FROM drug_dur_info WHERE item_seq = ?1 LIMIT 1",
+      )
+      .bind(itemSeq)
+      .first<DrugDurInfoRow>();
+    return { ok: true, row: row ?? null };
+  } catch (err) {
+    console.error(
+      JSON.stringify({
+        event: "d1_read_skipped",
+        op: "load_drug_dur_info",
+        error: err instanceof Error ? err.message : String(err),
+      }),
+    );
+    return { ok: false, row: null };
+  }
 }
 
 function normalizePair(pair: ContraindicationPairDto): ContraindicationPairDto {
@@ -3029,23 +3085,17 @@ async function fetchMfdsPageWithTotal(
       console.error(JSON.stringify({ event: "mfds_sync_http_error", endpoint: endpointTag, status: resp.status }));
       return { items: [], totalCount: 0, failed: true };
     }
-    const data = (await resp.json()) as {
-      body?: {
-        totalCount?: number;
-        items?: Array<Record<string, unknown>> | null;
-      };
-    };
-    const rawItems = data?.body?.items;
-    const unwrapped = Array.isArray(rawItems)
-      ? rawItems.map((entry) =>
-          entry && typeof entry.item === "object" && entry.item !== null
-            ? (entry.item as Record<string, unknown>)
-            : entry,
-        )
-      : [];
+    const data = await resp.json();
+    const unwrapped = unwrapMfdsResponse(data);
+    if (unwrapped.headerFailed) {
+      console.error(
+        JSON.stringify({ event: "mfds_sync_result_code_error", endpoint: endpointTag, resultCode: unwrapped.resultCode }),
+      );
+      return { items: [], totalCount: 0, failed: true };
+    }
     return {
-      items: unwrapped,
-      totalCount: Number(data?.body?.totalCount ?? 0),
+      items: unwrapped.items,
+      totalCount: unwrapped.totalCount,
       failed: false,
     };
   } catch (err) {
@@ -3053,7 +3103,7 @@ async function fetchMfdsPageWithTotal(
       JSON.stringify({
         event: "mfds_sync_fetch_error",
         endpoint: endpointTag,
-        error: err instanceof Error ? err.message : String(err),
+        error: redactMfdsError(err instanceof Error ? err.message : String(err)),
       }),
     );
     return { items: [], totalCount: 0, failed: true };
@@ -3078,18 +3128,26 @@ async function loadExistingMasterRowsBySeq(
   const map = new Map<string, ExistingMasterSnap>();
   if (itemSeqs.length === 0) return map;
   const chunkSize = 80;
+  const statements: D1PreparedStatement[] = [];
   for (let i = 0; i < itemSeqs.length; i += chunkSize) {
     const chunk = itemSeqs.slice(i, i + chunkSize);
     const placeholders = chunk.map((_, idx) => `?${idx + 1}`).join(", ");
-    const res = await db
-      .prepare(
-        `SELECT item_seq, item_name, stem, form_cat, dosage_key,
-                ingr_name, drug_class, pill_image_url, permit_date
-         FROM drug_master
-         WHERE item_seq IN (${placeholders})`,
-      )
-      .bind(...chunk)
-      .all<ExistingMasterSnap & { item_seq: string }>();
+    statements.push(
+      db
+        .prepare(
+          `SELECT item_seq, item_name, stem, form_cat, dosage_key,
+                  ingr_name, drug_class, pill_image_url, permit_date
+           FROM drug_master
+           WHERE item_seq IN (${placeholders})`,
+        )
+        .bind(...chunk),
+    );
+  }
+  const batchResults =
+    statements.length === 1
+      ? [await statements[0].all<ExistingMasterSnap & { item_seq: string }>()]
+      : await db.batch<ExistingMasterSnap & { item_seq: string }>(statements);
+  for (const res of batchResults) {
     for (const row of res.results ?? []) {
       map.set(row.item_seq, row);
     }
@@ -3184,6 +3242,7 @@ async function syncDrugMasterRollingChunk(env: WorkerEnv): Promise<void> {
     if (isCancelled) {
       if (prev) {
         permitWrites.push(db.prepare("DELETE FROM drug_master WHERE item_seq = ?1").bind(itemSeq));
+        permitWrites.push(db.prepare("DELETE FROM drug_dur_info WHERE item_seq = ?1").bind(itemSeq));
         permitWrites.push(db.prepare("DELETE FROM drugs WHERE item_seq = ?1").bind(itemSeq));
         deletedCount += 1;
       }
@@ -3306,45 +3365,38 @@ async function syncEfcyMasterRollingChunk(env: WorkerEnv): Promise<void> {
     ),
   );
   const totalCount = results.find((r) => r.totalCount > 0)?.totalCount ?? 0;
-  const aggBySeq = new Map<string, { codes: Set<string>; kor: Set<string>; effGroup: string }>();
-  for (const item of results.flatMap((r) => r.items)) {
-    const itemSeq = str(item.ITEM_SEQ);
-    const itemName = str(item.ITEM_NAME);
-    if (!itemSeq || isExportOnlyDrugName(itemName)) continue;
-    const rawCode = str(item.INGR_CODE);
-    const korName = str(item.INGR_NAME);
-    const effGroup = sanitizeEfficacyGroup(str(item.SERS_NAME) || str(item.EFFECT_NAME));
-    let agg = aggBySeq.get(itemSeq);
-    if (!agg) {
-      agg = { codes: new Set<string>(), kor: new Set<string>(), effGroup };
-      aggBySeq.set(itemSeq, agg);
-    }
-    if (isVerifiedDurIngredientCode(rawCode)) agg.codes.add(rawCode);
-    if (korName) agg.kor.add(korName);
-    if (!agg.effGroup && effGroup) agg.effGroup = effGroup;
-  }
+  const aggBySeq = aggregateEfcyItems(results.flatMap((r) => r.items));
 
   const seqs = Array.from(aggBySeq.keys());
   const existingMap = new Map<string, DrugDurInfoRow>();
-  for (let i = 0; i < seqs.length; i += 80) {
-    const chunk = seqs.slice(i, i + 80);
-    const placeholders = chunk.map((_, idx) => `?${idx + 1}`).join(", ");
-    const res = await db
-      .prepare(
-        `SELECT item_seq, ingr_codes, ingr_kor_name, efficacy_group FROM drug_dur_info WHERE item_seq IN (${placeholders})`,
-      )
-      .bind(...chunk)
-      .all<DrugDurInfoRow>();
-    for (const row of res.results ?? []) {
-      existingMap.set(row.item_seq, row);
+  if (seqs.length > 0) {
+    const readStmts: D1PreparedStatement[] = [];
+    for (let i = 0; i < seqs.length; i += 80) {
+      const chunk = seqs.slice(i, i + 80);
+      const placeholders = chunk.map((_, idx) => `?${idx + 1}`).join(", ");
+      readStmts.push(
+        db
+          .prepare(
+            `SELECT item_seq, ingr_codes, ingr_kor_name, efficacy_group FROM drug_dur_info WHERE item_seq IN (${placeholders})`,
+          )
+          .bind(...chunk),
+      );
+    }
+    const readResults =
+      readStmts.length === 1
+        ? [await readStmts[0].all<DrugDurInfoRow>()]
+        : await db.batch<DrugDurInfoRow>(readStmts);
+    for (const res of readResults) {
+      for (const row of res.results ?? []) {
+        existingMap.set(row.item_seq, row);
+      }
     }
   }
 
   const writes: D1PreparedStatement[] = [];
   for (const [itemSeq, agg] of aggBySeq.entries()) {
     const prev = existingMap.get(itemSeq);
-    const mergedCodes = new Set<string>([...splitDurIngredientCodes(prev?.ingr_codes), ...agg.codes]);
-    const nextCodes = Array.from(mergedCodes).sort().join("|");
+    const nextCodes = mergePipeIngredientCodes(prev?.ingr_codes, agg.codes);
     const nextKor = prev?.ingr_kor_name || Array.from(agg.kor).slice(0, 6).join("·");
     const nextEff = agg.effGroup || prev?.efficacy_group || "";
     if (
@@ -3389,10 +3441,10 @@ async function syncEfcyMasterRollingChunk(env: WorkerEnv): Promise<void> {
   );
 }
 
-async function syncDurContraindicationRules(env: WorkerEnv): Promise<void> {
+async function syncDurContraindicationRules(env: WorkerEnv, scheduledTimeMs: number): Promise<void> {
   const db = env.PILL_LIGHT_DB;
   const svcKey = encodeServiceKey(env.MFDS_SERVICE_KEY);
-  const nowIso = new Date().toISOString();
+  const nowIso = new Date(scheduledTimeMs).toISOString();
   const baseUrl = `https://apis.data.go.kr/1471000/DURIrdntInfoService03/getUsjntTabooInfoList02?serviceKey=${svcKey}&numOfRows=100&type=json`;
 
   const probe = await fetch(`${baseUrl}&pageNo=1`, { signal: AbortSignal.timeout(8000) });
@@ -3404,19 +3456,32 @@ async function syncDurContraindicationRules(env: WorkerEnv): Promise<void> {
     console.error(JSON.stringify({ event: "cron_dur_rules_http_error", status: probe.status }));
     return;
   }
-  const firstData = (await probe.json()) as {
-    body?: { totalCount?: number; items?: Array<Record<string, unknown>> | null };
-  };
-  const totalCount = Number(firstData?.body?.totalCount ?? 0);
+  const firstUnwrapped = unwrapMfdsResponse(await probe.json());
+  if (firstUnwrapped.headerFailed) {
+    console.error(
+      JSON.stringify({ event: "cron_dur_rules_header_error", resultCode: firstUnwrapped.resultCode }),
+    );
+    return;
+  }
+  const totalCount = firstUnwrapped.totalCount;
   const totalPages = Math.ceil(totalCount / 100);
   if (totalPages <= 0) return;
 
-  const firstRawItems = Array.isArray(firstData?.body?.items) ? firstData.body.items : [];
-  const allItems: Array<Record<string, unknown>> = firstRawItems.map((entry) =>
-    entry && typeof entry.item === "object" && entry.item !== null
-      ? (entry.item as Record<string, unknown>)
-      : entry,
-  );
+  // 1-page change-detection fast skip: on non-first Sundays of the month, skip fetching remaining pages
+  // when totalCount matches the last synced snapshot (1 fetch, 0 D1 writes).
+  const isFirstSundayOfMonth = new Date(scheduledTimeMs).getUTCDate() <= 7;
+  const flags = await loadDurReadyFlags(db);
+  const prevRawTotalRow = await db
+    .prepare("SELECT total_count FROM sync_state WHERE sync_key = ?1")
+    .bind(SYNC_KEY_DUR_RAW_TOTAL)
+    .first<{ total_count: number }>();
+  const prevRawTotal = Number(prevRawTotalRow?.total_count ?? 0);
+  if (!isFirstSundayOfMonth && flags.durMasterReady && prevRawTotal > 0 && totalCount === prevRawTotal) {
+    console.log(JSON.stringify({ event: "cron_dur_rules_unchanged_skipped", totalCount }));
+    return;
+  }
+
+  const allItems: Array<Record<string, unknown>> = [...firstUnwrapped.items];
   for (let start = 2; start <= totalPages; start += 6) {
     const batchPages = Array.from({ length: Math.min(6, totalPages - start + 1) }, (_, idx) => start + idx);
     const batchRes = await Promise.all(
@@ -3429,45 +3494,13 @@ async function syncDurContraindicationRules(env: WorkerEnv): Promise<void> {
     for (const r of batchRes) allItems.push(...r.items);
   }
 
-  const nextRules = new Map<string, ContraindicationPairDto>();
-  const exactDict = new Map<string, Set<string>>();
-  const baseDict = new Map<string, Set<string>>();
-  const korNameByCode = new Map<string, string>();
-  const addDict = (map: Map<string, Set<string>>, key: string, code: string): void => {
-    if (key.length < 2 || !code) return;
-    let s = map.get(key);
-    if (!s) {
-      s = new Set<string>();
-      map.set(key, s);
-    }
-    s.add(code);
-  };
-  const regIngr = (code: string, kor: string, eng: string, ori: string, mix: string): void => {
-    if (!isVerifiedDurIngredientCode(code)) return;
-    if (kor && !korNameByCode.has(code)) korNameByCode.set(code, kor);
-    for (const field of [eng, kor, ori, mix]) {
-      if (!field) continue;
-      const keys = extractIngredientLookupKeys(field);
-      for (const k of keys.exact) addDict(exactDict, k, code);
-      for (const k of keys.base) addDict(baseDict, k, code);
-    }
-  };
-
-  for (const item of allItems) {
-    if (str(item.DEL_YN) === "삭제") continue;
-    const codeA = str(item.INGR_CODE);
-    const codeB = str(item.MIXTURE_INGR_CODE);
-    const reason = str(item.PROHBT_CONTENT) || "병용금기 조합으로 함께 복용하면 안 돼요";
-    regIngr(codeA, str(item.INGR_KOR_NAME), str(item.INGR_ENG_NAME), str(item.ORI), str(item.MIX));
-    regIngr(codeB, str(item.MIXTURE_INGR_KOR_NAME), str(item.MIXTURE_INGR_ENG_NAME), str(item.MIXTURE_ORI), str(item.MIXTURE_MIX));
-    if (isVerifiedDurIngredientCode(codeA) && isVerifiedDurIngredientCode(codeB) && codeA !== codeB) {
-      const normalized = normalizePair({ codeA, codeB, reason });
-      const key = `${normalized.codeA}|${normalized.codeB}`;
-      const prev = nextRules.get(key);
-      if (!prev || (reason.length > prev.reason.length && !reason.includes("함께 복용하면 안 돼요"))) {
-        nextRules.set(key, normalized);
-      }
-    }
+  const snapshot = buildDurContraindicationSnapshot(allItems, false);
+  const nextRules = snapshot.rules;
+  if (nextRules.size < DUR_MIN_AUTHORITATIVE_PAIRS) {
+    console.error(
+      JSON.stringify({ event: "cron_dur_rules_aborted_floor_guard", parsedPairs: nextRules.size }),
+    );
+    return;
   }
 
   const existingRes = await db
@@ -3478,9 +3511,23 @@ async function syncDurContraindicationRules(env: WorkerEnv): Promise<void> {
     existingMap.set(`${r.ingr_code_a}|${r.ingr_code_b}`, r.reason);
   }
 
+  if (existingMap.size > 0 && nextRules.size < Math.floor(existingMap.size * DUR_MAX_SHRINK_RATIO)) {
+    console.error(
+      JSON.stringify({
+        event: "cron_dur_rules_aborted_shrink_guard",
+        existingPairs: existingMap.size,
+        parsedPairs: nextRules.size,
+      }),
+    );
+    return;
+  }
+
   const diffWrites: D1PreparedStatement[] = [];
+  let addedNewPair = false;
   for (const [key, pair] of nextRules.entries()) {
-    if (existingMap.get(key) !== pair.reason) {
+    const prevReason = existingMap.get(key);
+    if (prevReason === undefined) addedNewPair = true;
+    if (prevReason !== pair.reason) {
       diffWrites.push(
         db
           .prepare(
@@ -3508,55 +3555,31 @@ async function syncDurContraindicationRules(env: WorkerEnv): Promise<void> {
     await db.batch(diffWrites.slice(i, i + 100));
   }
 
-  const flags = await loadDurReadyFlags(db);
-  if (!flags.durMasterReady && nextRules.size > 0) {
-    const masterRes = await db
-      .prepare("SELECT item_seq, item_name, ingr_name FROM drug_master")
-      .all<{ item_seq: string; item_name: string; ingr_name: string }>();
-    const infoWrites: D1PreparedStatement[] = [];
-    for (const row of masterRes.results ?? []) {
-      if (isExportOnlyDrugName(row.item_name)) continue;
-      const matchedCodes = new Set<string>();
-      for (const token of [row.ingr_name, ...extractBracketIngredientTokens(row.item_name)]) {
-        const keys = extractIngredientLookupKeys(token);
-        for (const k of keys.exact) {
-          const hit = exactDict.get(k);
-          if (hit && hit.size <= 3) for (const c of hit) matchedCodes.add(c);
-        }
-        for (const k of keys.base) {
-          const hit = baseDict.get(k);
-          if (hit && hit.size <= 2) for (const c of hit) matchedCodes.add(c);
-        }
-      }
-      if (matchedCodes.size === 0) continue;
-      const codesStr = Array.from(matchedCodes).sort().join("|");
-      const korStr = Array.from(matchedCodes).map((c) => korNameByCode.get(c) ?? "").filter(Boolean).slice(0, 6).join("·");
-      infoWrites.push(
-        db
-          .prepare(
-            `INSERT INTO drug_dur_info (item_seq, ingr_codes, ingr_kor_name, efficacy_group, updated_at)
-             VALUES (?1, ?2, ?3, '', ?4)
-             ON CONFLICT(item_seq) DO UPDATE SET
-               ingr_codes = excluded.ingr_codes,
-               ingr_kor_name = CASE WHEN drug_dur_info.ingr_kor_name = '' THEN excluded.ingr_kor_name ELSE drug_dur_info.ingr_kor_name END,
-               updated_at = excluded.updated_at`,
-          )
-          .bind(row.item_seq, codesStr, korStr, nowIso),
-      );
-    }
-    for (let i = 0; i < infoWrites.length; i += 100) {
-      await db.batch(infoWrites.slice(i, i + 100));
-    }
-    await db.prepare("DELETE FROM drugs WHERE ingr_code LIKE 'MFDS_%'").run();
+  if (addedNewPair) {
+    // Invalidate cached DUR_NONE_* rows via range scan so drugs affected by newly added rules re-resolve.
+    await db
+      .prepare("DELETE FROM drugs WHERE ingr_code >= 'DUR_NONE_' AND ingr_code < 'DUR_NONE`'")
+      .run();
+  }
+
+  await saveSyncCursor(db, SYNC_KEY_DUR_RAW_TOTAL, 1, totalCount);
+  if (!flags.durMasterReady) {
     await saveSyncCursor(db, SYNC_KEY_DUR_READY, 1, nextRules.size);
-    durReadyFlagsCache.delete(db);
+    if (isTestMockD1(db)) {
+      durReadyFlagsWeakCache.delete(db);
+    } else {
+      durReadyFlagsModuleCache = null;
+    }
   }
 
   console.log(
     JSON.stringify({
       event: "cron_dur_rules_synced",
+      totalCount,
       totalPairs: nextRules.size,
       diffCount: diffWrites.length,
+      addedNewPair,
+      isFirstSundayOfMonth,
     }),
   );
 }

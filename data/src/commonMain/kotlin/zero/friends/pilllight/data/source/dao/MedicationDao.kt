@@ -553,6 +553,9 @@ interface MedicationDao {
     @Query("DELETE FROM bag_folder")
     suspend fun deleteAllFolders()
 
+    @Query("DELETE FROM dur_contraindication_rule")
+    suspend fun deleteAllDurRules()
+
     @Query("UPDATE app_meta SET streakDays = 0 WHERE `key` = '${AppMetaEntity.SINGLETON_KEY}'")
     suspend fun resetStreakDaysAtomic()
 
@@ -561,6 +564,7 @@ interface MedicationDao {
         deleteAllSchedules()
         deleteAllMedications()
         deleteAllFolders()
+        deleteAllDurRules()
         resetStreakDaysAtomic()
     }
 

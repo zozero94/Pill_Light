@@ -333,11 +333,12 @@ export function sanitizeGroundedGuidance(rawGuidance: unknown, compactVisibleTex
 }
 
 export function compactHangulAlnum(text: string): string {
-  return text.replace(/[^가-힣a-zA-Z0-9]/g, "").toUpperCase();
+  return text.normalize("NFC").replace(/[^가-힣a-zA-Z0-9]/g, "").toUpperCase();
 }
 
 function normalizeCompatibilityUnits(text: string): string {
   return text
+    .normalize("NFC")
     .replace(/㎎/g, "mg")
     .replace(/㎖/g, "ml")
     .replace(/㎍/g, "mcg")
@@ -346,16 +347,38 @@ function normalizeCompatibilityUnits(text: string): string {
 }
 
 function stripLeadingReimbursementPrefix(raw: string): string {
-  return raw.replace(
-    /^\s*(?:\(?\s*(?:비급여|급여|비|급|대|본|전액|100\/100)\s*\)|\[(?:비급여|급여|비|급|대|본)\])\s*/,
-    "",
-  );
+  return raw
+    .normalize("NFC")
+    .replace(
+      /^\s*(?:\(?\s*(?:비급여|급여|비|급|대|본|전액|100\/100)\s*\)|\[(?:비급여|급여|비|급|대|본|전액|100\/100)\])\s*/,
+      "",
+    );
 }
 
+const PRODUCT_MODIFIER_HEAD_REGEX =
+  /^(?:이알|서방|장용|필름|츄어블|구강붕해|연질|경질|플러스|에이치씨티|프로텍트|포르테|소프트|어린이|우먼스|주니어|키즈|베이비|골드|에스|디|씨|큐|에이|비|복합|듀오|트리오|맥스|울트라|세미|라이트|더블|멀티|어드밴스|프리미엄|이지|퀵|패스트|나이트|데이|콜드|코프|노즈)/;
+
+const TRAILING_DOSAGE_FORM_NOUN_REGEX =
+  /(?:정|캡슐|캅셀|시럽|액|겔|크림|연고|패취|패치|산|과립|세립|스프레이|흡입제|좌제)$/;
+
+const SPACED_TRAILING_INGREDIENT_REGEX =
+  /([가-힣a-zA-Z0-9](?:이알서방정|서방성정|서방정|장용정|필름코팅정|츄어블정|구강붕해정|연질캡슐|경질캡슐|서방캡슐|캡슐|캅셀|건조시럽|시럽|정))\s+([가-힣·,\-]{3,})(\s+\d+(?:\.\d+)?(?:\s*\/\s*\d+(?:\.\d+)?)*\s*(?:mg|mcg|g|ml|mL|iu|%|㎎|㎖|㎍|㎏|ｇ|밀리그램|밀리그람|그램|밀리리터)\b.*)?$/i;
+
 function stripSpacedTrailingIngredient(raw: string): string {
-  return raw.replace(
-    /(이알서방정|서방성정|서방정|장용정|필름코팅정|츄어블정|구강붕해정|연질캡슐|경질캡슐|서방캡슐|캡슐|캅셀|건조시럽|시럽|정)\s+(?=[가-힣]{3,})[가-힣·,\-]+(?:\s+\d+(?:\.\d+)?\s*(?:mg|mcg|g|ml|mL|iu|%|㎎|㎖|㎍|㎏|ｇ|밀리그램|밀리그람|그램|밀리리터))?.*$/i,
-    "$1",
+  const nfc = raw.normalize("NFC");
+  return nfc.replace(
+    SPACED_TRAILING_INGREDIENT_REGEX,
+    (fullMatch, productEnd: string, trailingWord: string, trailingDosage: string | undefined) => {
+      const compactWord = trailingWord.replace(/[·,\-]/g, "");
+      if (
+        compactWord.length < 3 ||
+        PRODUCT_MODIFIER_HEAD_REGEX.test(compactWord) ||
+        TRAILING_DOSAGE_FORM_NOUN_REGEX.test(compactWord)
+      ) {
+        return fullMatch;
+      }
+      return `${productEnd}${trailingDosage ?? ""}`;
+    },
   );
 }
 
@@ -861,7 +884,7 @@ export function isSingleCharOcrTypoCandidate(scannedRawName: string, candidateIt
 
 export function sanitizeDrugName(raw: string): string {
   const normalized = stripSpacedTrailingIngredient(
-    stripLeadingReimbursementPrefix(raw.replace(/\s+/g, " ")),
+    stripLeadingReimbursementPrefix(raw.normalize("NFC").replace(/\s+/g, " ")),
   );
   return normalized
     .replace(
@@ -1045,7 +1068,7 @@ const ENGLISH_SALT_SUFFIX_REGEX =
   /(?:dihydrochloride|hydrochloride|hydrobromide|hemifumarate|fumarate|besylate|besilate|mesylate|mesilate|tosylate|maleate|tartrate|citrate|sulfate|sulphate|phosphate|succinate|acetate|benzoate|gluconate|lactate|oxalate|stearate|carbonate|bicarbonate|nitrate|chloride|bromide|iodide|trihydrate|dihydrate|monohydrate|hemihydrate|sesquihydrate|hydrate|anhydrous|sodium|potassium|calcium|magnesium|hcl)+$/i;
 
 const KOREAN_SALT_SUFFIX_REGEX =
-  /(?:브롬화수소산염|말레산염|염산염|황산염|인산염|시트르산염|푸마르산염|베실산염|베실레이트|메실산염|메실레이트|타르타르산염|아세트산염|숙시네이트|칼슘삼수화물|삼수화물|일수화물|이수화물|반수화물|수화물|무수물|나트륨|칼륨|칼슘|마그네슘)+$/;
+  /(?:브롬화수소산염|말레산염|염산염|황산염|인산염|시트르산염|푸마르산염|베실산염|베실레이트|메실산염|메실레이트|타르타르산염|아세트산염|숙시네이트|삼수화물|일수화물|이수화물|반수화물|수화물|무수물|나트륨|칼륨|칼슘|마그네슘)+$/;
 
 function normalizeSingleIngredientKey(raw: string): string {
   return raw
@@ -1095,15 +1118,16 @@ export function extractIngredientLookupKeys(raw: string): { exact: string[]; bas
 
 export function extractBracketIngredientTokens(itemName: string): string[] {
   if (!itemName) return [];
+  const nfc = itemName.normalize("NFC");
   const out: string[] = [];
   const regex = /[(\[]([^()[\]]{2,})[)\]]/g;
   let match: RegExpExecArray | null;
-  while ((match = regex.exec(itemName)) !== null) {
+  while ((match = regex.exec(nfc)) !== null) {
     const inner = (match[1] ?? "").trim();
-    if (!inner || /^(?:수출|군납|주|유|합)/.test(inner) || /^\d/.test(inner)) continue;
+    if (!inner || /^(?:수출|군납)|^(?:주|유|합)$/.test(inner) || /^\d/.test(inner)) continue;
     if (!/[가-힣]{2,}/.test(inner)) continue;
     for (const part of inner.split(/[·/+;,]+/)) {
-      const token = part.replace(/\([^)]*\)/g, "").trim();
+      const token = part.trim();
       if (token.length >= 2 && /[가-힣]{2,}/.test(token)) {
         out.push(token);
       }

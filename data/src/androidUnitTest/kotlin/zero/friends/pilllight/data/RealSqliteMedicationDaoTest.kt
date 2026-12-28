@@ -28,13 +28,15 @@ import zero.friends.pilllight.core.model.UtcOffsetMinutes
 import zero.friends.pilllight.data.local.RoomDrugCatalogLocalDataSource
 import zero.friends.pilllight.data.remote.BagScannerRemoteDataSource
 import zero.friends.pilllight.data.remote.DrugCatalogRemoteDataSource
-import zero.friends.pilllight.data.remote.EdgeBagParseResponse
-import zero.friends.pilllight.data.remote.EdgeContraindicationDto
-import zero.friends.pilllight.data.remote.EdgeDrugEnrichResponse
+import zero.friends.pilllight.data.remote.RemoteBagParseResult
+import zero.friends.pilllight.data.remote.RemoteContraindicationRule
+import zero.friends.pilllight.data.remote.RemoteDrugEnrichResult
 import zero.friends.pilllight.data.source.MIGRATION_3_4
 import zero.friends.pilllight.data.source.MIGRATION_4_5
 import zero.friends.pilllight.data.source.MIGRATION_5_6
 import zero.friends.pilllight.data.source.PillLightDatabase
+import zero.friends.pilllight.data.source.dao.DurRuleDao
+import zero.friends.pilllight.data.source.entity.DurContraindicationRuleEntity
 import zero.friends.pilllight.domain.usecase.EvaluateDurSignalUseCase
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
@@ -632,7 +634,7 @@ class RealSqliteMedicationDaoTest {
         val session1Local = RoomDrugCatalogLocalDataSource(db.durRuleDao())
         val noopRemote = object : DrugCatalogRemoteDataSource {
             override suspend fun searchDrugs(query: String): List<DrugSummary> = emptyList()
-            override suspend fun enrichDrug(itemSeq: ItemSeq, name: String): EdgeDrugEnrichResponse? = null
+            override suspend fun enrichDrug(itemSeq: ItemSeq, name: String): RemoteDrugEnrichResult? = null
         }
         val session1Catalog = HybridDrugCatalogRepository(session1Local, noopRemote)
         val scannerRemote = object : BagScannerRemoteDataSource {
@@ -640,7 +642,7 @@ class RealSqliteMedicationDaoTest {
                 imageBytes: ByteArray,
                 mimeType: String,
                 onStageChanged: (zero.friends.pilllight.core.model.BagScanStage) -> Unit,
-            ): EdgeBagParseResponse = EdgeBagParseResponse(
+            ): RemoteBagParseResult = RemoteBagParseResult(
                 drugs = listOf(
                     DrugSummary(
                         itemSeq = ItemSeq("202000001"),
@@ -649,13 +651,18 @@ class RealSqliteMedicationDaoTest {
                         ingredientName = "심바스타틴",
                     ),
                 ),
-                contraindicationPairs = listOf(
-                    EdgeContraindicationDto(
+                dailyCount = 3,
+                totalDays = 3,
+                mealRelation = "식후 30분",
+                drugDosages = emptyList(),
+                contraindicationRules = listOf(
+                    RemoteContraindicationRule(
                         codeA = IngredientCode("D000456"),
                         codeB = IngredientCode("D000123"),
                         reason = "횡문근융해증 위험 증가",
                     ),
                 ),
+                diagnostics = null,
             )
 
             override suspend fun reportOcrCorrection(rawName: String, matchedItemSeq: ItemSeq, matchedName: String) = Unit
@@ -690,7 +697,7 @@ class RealSqliteMedicationDaoTest {
         val session2Local = RoomDrugCatalogLocalDataSource(db.durRuleDao())
         val throwingRemote = object : DrugCatalogRemoteDataSource {
             override suspend fun searchDrugs(query: String): List<DrugSummary> = error("Must stay offline")
-            override suspend fun enrichDrug(itemSeq: ItemSeq, name: String): EdgeDrugEnrichResponse = error("Must stay offline")
+            override suspend fun enrichDrug(itemSeq: ItemSeq, name: String): RemoteDrugEnrichResult = error("Must stay offline")
         }
         val session2Catalog = HybridDrugCatalogRepository(session2Local, throwingRemote)
         val useCase = EvaluateDurSignalUseCase(session2Catalog)
@@ -716,5 +723,52 @@ class RealSqliteMedicationDaoTest {
         assertEquals(1, result.alerts.size)
         assertEquals(DurAlertType.CONTRAINDICATION, result.alerts.single().type)
         assertTrue(result.alerts.single().reason.contains("근병증·횡문근융해증 위험 증가"))
+
+        // Full reset must clear dur_contraindication_rule table AND in-memory snapshot
+        val resetRepo = RoomMedicationRepository(
+            dao = db.medicationDao(),
+            onMedicationDataCleared = session2Local::clearContraindicationRules,
+        )
+        resetRepo.clearAllMedicationData()
+        assertTrue(db.durRuleDao().getAll().isEmpty())
+        assertEquals(DurSignal.SAFE, useCase(listOf(comboAntibiotic), listOf(simvastatin)).overallSignal)
+    }
+
+    @Test
+    fun roomDurLocalDataSourceWritesDiffOnlyAndMergesBeforeHydration() = runTest {
+        var upsertCalls = 0
+        val delegate = db.durRuleDao()
+        val countingDao = object : DurRuleDao {
+            override suspend fun getAll(limit: Int) = delegate.getAll(limit)
+            override suspend fun upsertRule(codeA: String, codeB: String, reason: String) {
+                upsertCalls += 1
+                delegate.upsertRule(codeA, codeB, reason)
+            }
+            override suspend fun deleteAll() = delegate.deleteAll()
+            override suspend fun pruneToLimit(maxRows: Int) = delegate.pruneToLimit(maxRows)
+            override suspend fun upsertAll(rules: List<DurContraindicationRuleEntity>) {
+                upsertCalls += rules.size
+                delegate.upsertAll(rules)
+            }
+        }
+        // Pre-seed DB row BEFORE constructing fresh RoomDrugCatalogLocalDataSource (not yet hydrated)
+        delegate.upsertRule("D000010", "D000020", "기존DB사유")
+        val local = RoomDrugCatalogLocalDataSource(countingDao)
+
+        // Save new rule before first read -> must hydrate & merge without losing existing DB row
+        local.saveContraindicationRules(
+            pairs = setOf(IngredientCode("D000030") to IngredientCode("D000040")),
+            reasons = mapOf((IngredientCode("D000030") to IngredientCode("D000040")) to "신규사유"),
+        )
+        assertEquals(1, upsertCalls)
+        assertTrue((IngredientCode("D000010") to IngredientCode("D000020")) in local.getContraindicationPairs())
+        assertTrue((IngredientCode("D000030") to IngredientCode("D000040")) in local.getContraindicationPairs())
+
+        // Repeat identical save -> diff is empty, 0 SQLite writes!
+        local.saveContraindicationRules(
+            pairs = setOf(IngredientCode("D000040") to IngredientCode("D000030")),
+            reasons = mapOf((IngredientCode("D000040") to IngredientCode("D000030")) to "신규사유"),
+        )
+        assertEquals(1, upsertCalls)
     }
 }

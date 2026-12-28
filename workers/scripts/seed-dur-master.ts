@@ -2,11 +2,10 @@
  * Preloads MFDS DUR datasets into Cloudflare D1 (`pill-light-db`):
  *
  *  1) Efficacy Duplicate (`DURPrdlstInfoService03/getEfcyDplctInfoList03`, ~7,096 rows)
- *     -> populates `drug_dur_info` (PK-only, zero secondary-index writes).
+ *     -> aggregated in memory first so Stage 1 never overwrites existing Stage 2 codes on partial failure.
  *  2) Ingredient Contraindications (`DURIrdntInfoService03/getUsjntTabooInfoList02`, ~1,500-2,000 rows)
- *     -> populates `dur_rules` and backfills `drug_dur_info.ingr_codes` across `drug_master`.
- *     If the service key is not yet registered for `DURIrdntInfoService03` (HTTP 403),
- *     prints the one-click data.go.kr registration link and exits 0 cleanly.
+ *     -> diff-syncs `dur_rules` (zero downtime, no upfront DELETE), merges into `drug_dur_info`,
+ *        uploads in 80-row multi-row INSERT batches, and records `dur_ingr_raw_total`.
  *
  * Usage:
  *   cd workers && npm run seed:dur
@@ -18,12 +17,15 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  extractBracketIngredientTokens,
-  extractIngredientLookupKeys,
-  isExportOnlyDrugName,
-  isVerifiedDurIngredientCode,
-  sanitizeEfficacyGroup,
-} from "../src/verifier.ts";
+  aggregateEfcyItems,
+  buildDurContraindicationSnapshot,
+  type EfcyAggregate,
+  matchMasterRowDurIngredients,
+  mergePipeIngredientCodes,
+  redactMfdsError,
+  unwrapMfdsResponse,
+} from "../src/dur-sync.ts";
+import { isExportOnlyDrugName } from "../src/verifier.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WORKERS_DIR = path.resolve(__dirname, "..");
@@ -33,23 +35,16 @@ const CONCURRENCY = 6;
 const ROWS_PER_INSERT = 80;
 const ROWS_PER_FILE = 1600;
 
-interface DurInfoAggregate {
-  itemSeq: string;
-  ingrCodes: Set<string>;
-  ingrKorNames: Set<string>;
-  efficacyGroup: string;
-}
-
-interface ContraindicationRule {
-  codeA: string;
-  codeB: string;
-  reason: string;
-}
-
 interface MasterIngrRow {
   item_seq: string;
   item_name: string;
   ingr_name: string;
+}
+
+interface ExistingDurRuleRow {
+  ingr_code_a: string;
+  ingr_code_b: string;
+  reason: string;
 }
 
 function readMfdsServiceKey(): string {
@@ -69,13 +64,12 @@ function readMfdsServiceKey(): string {
   throw new Error("MFDS_SERVICE_KEY not found in workers/.dev.vars");
 }
 
-function str(v: unknown): string {
-  return typeof v === "string" ? v.trim() : "";
-}
-
 function sqlVal(v: string | number | null): string {
   if (v === null || v === undefined) return "NULL";
-  if (typeof v === "number") return String(v);
+  if (typeof v === "number") {
+    if (!Number.isFinite(v)) throw new Error(`Non-finite SQL number: ${v}`);
+    return String(v);
+  }
   return `'${v.replace(/\0/g, "").replace(/'/g, "''")}'`;
 }
 
@@ -124,24 +118,14 @@ async function fetchPageWithRetry(
       if (!resp.ok) {
         throw new Error(`HTTP ${resp.status}`);
       }
-      const data = (await resp.json()) as {
-        header?: { resultCode?: string; resultMsg?: string };
-        body?: { totalCount?: number; items?: Array<Record<string, unknown>> | null };
-      };
-      const code = data?.header?.resultCode;
-      if (code && code !== "00") {
-        throw new Error(`MFDS resultCode=${code} msg=${data?.header?.resultMsg ?? ""}`);
+      const unwrapped = unwrapMfdsResponse(await resp.json());
+      if (unwrapped.headerFailed) {
+        throw new Error(`MFDS resultCode=${unwrapped.resultCode}`);
       }
-      const rawItems = Array.isArray(data?.body?.items) ? data.body.items : [];
-      const unwrappedItems = rawItems.map((entry: Record<string, unknown>) =>
-        entry && typeof entry.item === "object" && entry.item !== null
-          ? (entry.item as Record<string, unknown>)
-          : entry,
-      );
       return {
         status: resp.status,
-        totalCount: Number(data?.body?.totalCount ?? 0),
-        items: unwrappedItems,
+        totalCount: unwrapped.totalCount,
+        items: unwrapped.items,
       };
     } catch (err) {
       lastError = err;
@@ -150,7 +134,8 @@ async function fetchPageWithRetry(
       }
     }
   }
-  throw new Error(`${label} failed after retries: ${lastError instanceof Error ? lastError.message : String(lastError)}`);
+  const msg = redactMfdsError(lastError instanceof Error ? lastError.message : String(lastError));
+  throw new Error(`${label} failed after retries: ${msg}`);
 }
 
 async function runPool<T>(items: T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
@@ -166,30 +151,20 @@ async function runPool<T>(items: T[], limit: number, fn: (item: T) => Promise<vo
 
 function uploadSqlStatements(statements: string[], label: string): void {
   if (statements.length === 0) return;
-  const tmpDir = os.tmpdir();
-  const totalChunks = Math.ceil(statements.length / ROWS_PER_FILE);
-  for (let start = 0; start < statements.length; start += ROWS_PER_FILE) {
-    const chunkIdx = Math.floor(start / ROWS_PER_FILE) + 1;
-    const chunk = statements.slice(start, start + ROWS_PER_FILE);
-    const tmpFile = path.join(tmpDir, `pill_light_dur_${Date.now()}_${chunkIdx}.sql`);
-    fs.writeFileSync(tmpFile, chunk.join("\n"), { encoding: "utf8", mode: 0o600 });
-    try {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pill_light_dur_"));
+  try {
+    const totalChunks = Math.ceil(statements.length / ROWS_PER_FILE);
+    for (let start = 0; start < statements.length; start += ROWS_PER_FILE) {
+      const chunkIdx = Math.floor(start / ROWS_PER_FILE) + 1;
+      const chunk = statements.slice(start, start + ROWS_PER_FILE);
+      const tmpFile = path.join(tmpDir, `batch_${chunkIdx}.sql`);
+      fs.writeFileSync(tmpFile, chunk.join("\n"), { encoding: "utf8", mode: 0o600 });
       console.log(`  [${label}] uploading batch ${chunkIdx}/${totalChunks} (${chunk.length} statements)...`);
       execD1SqlFile(tmpFile);
-    } finally {
-      if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
     }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-}
-
-function addDictEntry(map: Map<string, Set<string>>, key: string, code: string): void {
-  if (key.length < 2 || !code) return;
-  let set = map.get(key);
-  if (!set) {
-    set = new Set<string>();
-    map.set(key, set);
-  }
-  set.add(code);
 }
 
 async function main(): Promise<void> {
@@ -209,7 +184,7 @@ async function main(): Promise<void> {
     ].join(" "),
   );
 
-  // Stage 1: Efficacy duplicate dataset (7,096 rows) -> drug_dur_info
+  // Stage 1: Collect Efficacy Duplicate dataset in memory (never overwrite Stage 2 codes if Stage 2 fails).
   console.log("[2/3] Fetching DURPrdlstInfoService03/getEfcyDplctInfoList03...");
   const efcyBase = `https://apis.data.go.kr/1471000/DURPrdlstInfoService03/getEfcyDplctInfoList03?serviceKey=${svcKey}&numOfRows=${NUM_OF_ROWS}&type=json`;
   const efcyFirst = await fetchPageWithRetry(`${efcyBase}&pageNo=1`, "efcy page 1");
@@ -219,227 +194,151 @@ async function main(): Promise<void> {
   const efcyTotalPages = Math.ceil(efcyFirst.totalCount / NUM_OF_ROWS);
   console.log(`  totalCount=${efcyFirst.totalCount}, totalPages=${efcyTotalPages}`);
 
-  const durInfoBySeq = new Map<string, DurInfoAggregate>();
-  const recordEfcyItems = (items: Array<Record<string, unknown>>): void => {
-    for (const item of items) {
-      const itemSeq = str(item.ITEM_SEQ);
-      const itemName = str(item.ITEM_NAME);
-      if (!itemSeq || isExportOnlyDrugName(itemName)) continue;
-
-      const rawCode = str(item.INGR_CODE);
-      const korName = str(item.INGR_NAME);
-      const effGroup = sanitizeEfficacyGroup(str(item.SERS_NAME) || str(item.EFFECT_NAME));
-
-      let agg = durInfoBySeq.get(itemSeq);
-      if (!agg) {
-        agg = {
-          itemSeq,
-          ingrCodes: new Set<string>(),
-          ingrKorNames: new Set<string>(),
-          efficacyGroup: effGroup,
-        };
-        durInfoBySeq.set(itemSeq, agg);
-      }
-      if (isVerifiedDurIngredientCode(rawCode)) agg.ingrCodes.add(rawCode);
-      if (korName) agg.ingrKorNames.add(korName);
-      if (!agg.efficacyGroup && effGroup) agg.efficacyGroup = effGroup;
-    }
-  };
-  recordEfcyItems(efcyFirst.items);
+  const durInfoBySeq = new Map<string, EfcyAggregate>();
+  aggregateEfcyItems(efcyFirst.items, durInfoBySeq);
 
   const efcyPages = Array.from({ length: Math.max(0, efcyTotalPages - 1) }, (_, i) => i + 2);
   let efcyDone = 1;
   await runPool(efcyPages, CONCURRENCY, async (pageNo) => {
     const res = await fetchPageWithRetry(`${efcyBase}&pageNo=${pageNo}`, `efcy page ${pageNo}`);
-    recordEfcyItems(res.items);
+    aggregateEfcyItems(res.items, durInfoBySeq);
     efcyDone += 1;
     if (efcyDone % 20 === 0 || efcyDone === efcyTotalPages) {
       console.log(`  efcy progress: ${efcyDone}/${efcyTotalPages} (uniqueItems=${durInfoBySeq.size})`);
     }
   });
 
-  const efcyRows = Array.from(durInfoBySeq.values());
-  const efcyStatements: string[] = [];
-  for (let i = 0; i < efcyRows.length; i += ROWS_PER_INSERT) {
-    const batch = efcyRows.slice(i, i + ROWS_PER_INSERT);
-    const values = batch
-      .map((r) => {
-        const codes = Array.from(r.ingrCodes).sort().join("|");
-        const kor = Array.from(r.ingrKorNames).slice(0, 6).join("·");
-        return `(${sqlVal(r.itemSeq)},${sqlVal(codes)},${sqlVal(kor)},${sqlVal(r.efficacyGroup)},${sqlVal(nowIso)})`;
-      })
-      .join(",\n");
-    efcyStatements.push(
-      `INSERT OR REPLACE INTO drug_dur_info (item_seq,ingr_codes,ingr_kor_name,efficacy_group,updated_at) VALUES\n${values};`,
-    );
-  }
-  uploadSqlStatements(efcyStatements, "drug_dur_info:efcy");
-  execD1Command(
-    [
-      `INSERT OR REPLACE INTO sync_state (sync_key, cursor_page, total_count, updated_at) VALUES ('mfds_efcy_cursor', 1, ${efcyFirst.totalCount}, ${sqlVal(nowIso)});`,
-      `INSERT OR REPLACE INTO sync_state (sync_key, cursor_page, total_count, updated_at) VALUES ('efcy_master_ready', 1, ${efcyRows.length}, ${sqlVal(nowIso)});`,
-    ].join(" "),
-  );
-  console.log(`  seeded ${efcyRows.length} efficacy duplicate items into drug_dur_info.`);
-
-  // Stage 2: Ingredient contraindications (DURIrdntInfoService03/getUsjntTabooInfoList02)
-  console.log("[3/3] Probing DURIrdntInfoService03/getUsjntTabooInfoList02...");
+  // Stage 2: Collect Ingredient Contraindications
+  console.log("[3/3] Fetching DURIrdntInfoService03/getUsjntTabooInfoList02...");
   const ingrBase = `https://apis.data.go.kr/1471000/DURIrdntInfoService03/getUsjntTabooInfoList02?serviceKey=${svcKey}&numOfRows=${NUM_OF_ROWS}&type=json`;
   const ingrFirst = await fetchPageWithRetry(`${ingrBase}&pageNo=1`, "dur_ingr page 1");
   if (ingrFirst.status === 403 || ingrFirst.status === 401) {
-    console.log(
-      "\n[INFO] DURIrdntInfoService03 returned HTTP " +
-        ingrFirst.status +
-        " (service key not yet registered).\n" +
-        "  Register at: https://www.data.go.kr/data/15056780/openapi.do\n" +
-        "  (Free, instant approval; keep the same MFDS_SERVICE_KEY.)\n" +
-        "  Then re-run: cd workers && npm run seed:dur\n" +
-        "  Note: efcy_master_ready is now LIVE; dur_master_ready remains off for safe fallback.",
-    );
-    return;
+    throw new Error(`DURIrdntInfoService03 returned HTTP ${ingrFirst.status} (service key not registered)`);
   }
 
   const ingrTotalPages = Math.ceil(ingrFirst.totalCount / NUM_OF_ROWS);
   console.log(`  totalCount=${ingrFirst.totalCount}, totalPages=${ingrTotalPages}`);
-
-  const ruleMap = new Map<string, ContraindicationRule>();
-  const exactDict = new Map<string, Set<string>>();
-  const baseDict = new Map<string, Set<string>>();
-  const korNameByCode = new Map<string, string>();
-
-  const registerIngredient = (code: string, kor: string, eng: string, ori: string, mix: string): void => {
-    if (!isVerifiedDurIngredientCode(code)) return;
-    if (kor && !korNameByCode.has(code)) korNameByCode.set(code, kor);
-    for (const field of [eng, kor, ori, mix]) {
-      if (!field) continue;
-      const keys = extractIngredientLookupKeys(field);
-      for (const k of keys.exact) addDictEntry(exactDict, k, code);
-      for (const k of keys.base) addDictEntry(baseDict, k, code);
-    }
-  };
-
-  const recordIngrItems = (items: Array<Record<string, unknown>>): void => {
-    for (const item of items) {
-      if (str(item.DEL_YN) === "삭제") continue;
-      const codeA = str(item.INGR_CODE);
-      const codeB = str(item.MIXTURE_INGR_CODE);
-      const reason = str(item.PROHBT_CONTENT) || "병용금기 조합으로 함께 복용하면 안 돼요";
-
-      registerIngredient(codeA, str(item.INGR_KOR_NAME), str(item.INGR_ENG_NAME), str(item.ORI), str(item.MIX));
-      registerIngredient(
-        codeB,
-        str(item.MIXTURE_INGR_KOR_NAME),
-        str(item.MIXTURE_INGR_ENG_NAME),
-        str(item.MIXTURE_ORI),
-        str(item.MIXTURE_MIX),
-      );
-
-      if (isVerifiedDurIngredientCode(codeA) && isVerifiedDurIngredientCode(codeB) && codeA !== codeB) {
-        const [minCode, maxCode] = codeA <= codeB ? [codeA, codeB] : [codeB, codeA];
-        const key = `${minCode}|${maxCode}`;
-        const prev = ruleMap.get(key);
-        if (!prev || (reason.length > prev.reason.length && !reason.includes("함께 복용하면 안 돼요"))) {
-          ruleMap.set(key, { codeA: minCode, codeB: maxCode, reason });
-        }
-      }
-    }
-  };
-  recordIngrItems(ingrFirst.items);
-
+  const allIngrItems: Array<Record<string, unknown>> = [...ingrFirst.items];
   const ingrPages = Array.from({ length: Math.max(0, ingrTotalPages - 1) }, (_, i) => i + 2);
   let ingrDone = 1;
   await runPool(ingrPages, CONCURRENCY, async (pageNo) => {
     const res = await fetchPageWithRetry(`${ingrBase}&pageNo=${pageNo}`, `dur_ingr page ${pageNo}`);
-    recordIngrItems(res.items);
+    allIngrItems.push(...res.items);
     ingrDone += 1;
     if (ingrDone % 10 === 0 || ingrDone === ingrTotalPages) {
-      console.log(`  dur_ingr progress: ${ingrDone}/${ingrTotalPages} (uniquePairs=${ruleMap.size})`);
+      console.log(`  dur_ingr progress: ${ingrDone}/${ingrTotalPages} (items=${allIngrItems.length})`);
     }
   });
 
-  // Replace dur_rules atomically with fresh authoritative pairs
+  const snapshot = buildDurContraindicationSnapshot(allIngrItems, true);
+  const rules = Array.from(snapshot.rules.values());
+  if (rules.length < 500) {
+    throw new Error(`Aborting seed: suspiciously low contraindication pair count (${rules.length})`);
+  }
+
+  // Diff-sync dur_rules (upsert changed/new first, then delete retired keys; zero empty-table window).
+  const existingRuleRows = queryD1Json<ExistingDurRuleRow>(
+    "SELECT ingr_code_a, ingr_code_b, reason FROM dur_rules WHERE rule_type = 'CONTRAINDICATION';",
+  );
+  const existingRuleMap = new Map<string, string>();
+  for (const r of existingRuleRows) {
+    existingRuleMap.set(`${r.ingr_code_a}|${r.ingr_code_b}`, r.reason);
+  }
+  const rulesToUpsert = rules.filter((r) => existingRuleMap.get(`${r.codeA}|${r.codeB}`) !== r.reason);
+  const keysToDelete = Array.from(existingRuleMap.keys()).filter((k) => !snapshot.rules.has(k));
+
   const ruleStatements: string[] = [];
-  const rules = Array.from(ruleMap.values());
-  for (let i = 0; i < rules.length; i += ROWS_PER_INSERT) {
-    const batch = rules.slice(i, i + ROWS_PER_INSERT);
+  for (let i = 0; i < rulesToUpsert.length; i += ROWS_PER_INSERT) {
+    const batch = rulesToUpsert.slice(i, i + ROWS_PER_INSERT);
     const values = batch
       .map((r) => `(${sqlVal(r.codeA)},${sqlVal(r.codeB)},'CONTRAINDICATION','DANGER',${sqlVal(r.reason)})`)
       .join(",\n");
     ruleStatements.push(
-      `INSERT OR REPLACE INTO dur_rules (ingr_code_a,ingr_code_b,rule_type,severity,reason) VALUES\n${values};`,
+      `INSERT INTO dur_rules (ingr_code_a,ingr_code_b,rule_type,severity,reason) VALUES\n${values}\n` +
+        `ON CONFLICT(ingr_code_a,ingr_code_b,rule_type) DO UPDATE SET reason=excluded.reason;`,
     );
   }
-  execD1Command("DELETE FROM dur_rules WHERE rule_type = 'CONTRAINDICATION';");
-  uploadSqlStatements(ruleStatements, "dur_rules");
-  console.log(`  seeded ${rules.length} unique contraindication pairs into dur_rules.`);
+  for (const key of keysToDelete) {
+    const [codeA, codeB] = key.split("|");
+    ruleStatements.push(
+      `DELETE FROM dur_rules WHERE ingr_code_a=${sqlVal(codeA)} AND ingr_code_b=${sqlVal(codeB)} AND rule_type='CONTRAINDICATION';`,
+    );
+  }
+  uploadSqlStatements(ruleStatements, "dur_rules:diff");
+  console.log(
+    `  dur_rules diff synced: total=${rules.length}, upserted=${rulesToUpsert.length}, deleted=${keysToDelete.length}.`,
+  );
 
-  // Backfill drug_dur_info.ingr_codes across drug_master (31,835 rows)
-  console.log("  mapping contraindication ingredient codes onto drug_master...");
+  // Merge Stage 1 (efcy) + Stage 2 (taboo ingredient codes) in memory across drug_master before writing drug_dur_info.
+  console.log("  merging contraindication ingredient codes with efficacy duplicate data...");
   const masterRows = queryD1Json<MasterIngrRow>(
     "SELECT item_seq, item_name, ingr_name FROM drug_master;",
   );
-  const patchStatements: string[] = [];
   let matchedProducts = 0;
   for (const row of masterRows) {
     if (isExportOnlyDrugName(row.item_name)) continue;
-    const matchedCodes = new Set<string>();
-    const rawTokens = [row.ingr_name, ...extractBracketIngredientTokens(row.item_name)];
-    for (const token of rawTokens) {
-      const keys = extractIngredientLookupKeys(token);
-      for (const k of keys.exact) {
-        const hit = exactDict.get(k);
-        if (hit && hit.size <= 3) {
-          for (const c of hit) matchedCodes.add(c);
-        }
-      }
-      for (const k of keys.base) {
-        const hit = baseDict.get(k);
-        if (hit && hit.size <= 2) {
-          for (const c of hit) matchedCodes.add(c);
-        }
-      }
-    }
-    if (matchedCodes.size === 0) continue;
-
+    const matched = matchMasterRowDurIngredients(
+      row.item_name,
+      row.ingr_name,
+      snapshot.exactDict,
+      snapshot.baseDict,
+      snapshot.korNameByCode,
+    );
+    if (matched.codes.length === 0) continue;
     matchedProducts += 1;
-    const existing = durInfoBySeq.get(row.item_seq);
-    const mergedCodes = new Set<string>(existing?.ingrCodes ?? []);
-    let added = false;
-    for (const c of matchedCodes) {
-      if (!mergedCodes.has(c)) {
-        mergedCodes.add(c);
-        added = true;
-      }
+    let agg = durInfoBySeq.get(row.item_seq);
+    if (!agg) {
+      agg = {
+        itemSeq: row.item_seq,
+        codes: new Set<string>(),
+        kor: new Set<string>(),
+        effGroup: "",
+      };
+      durInfoBySeq.set(row.item_seq, agg);
     }
-    if (existing && !added) continue;
+    for (const c of matched.codes) agg.codes.add(c);
+    for (const k of matched.korNames) agg.kor.add(k);
+  }
 
-    const mergedKor = new Set<string>(existing?.ingrKorNames ?? []);
-    for (const c of matchedCodes) {
-      const kor = korNameByCode.get(c);
-      if (kor) mergedKor.add(kor);
-    }
-    const codesStr = Array.from(mergedCodes).sort().join("|");
-    const korStr = Array.from(mergedKor).slice(0, 6).join("·");
-    const effGroup = existing?.efficacyGroup ?? "";
-    patchStatements.push(
-      `INSERT OR REPLACE INTO drug_dur_info (item_seq,ingr_codes,ingr_kor_name,efficacy_group,updated_at) VALUES (${sqlVal(row.item_seq)},${sqlVal(codesStr)},${sqlVal(korStr)},${sqlVal(effGroup)},${sqlVal(nowIso)});`,
+  const mergedRows = Array.from(durInfoBySeq.values());
+  const durInfoStatements: string[] = [];
+  for (let i = 0; i < mergedRows.length; i += ROWS_PER_INSERT) {
+    const batch = mergedRows.slice(i, i + ROWS_PER_INSERT);
+    const values = batch
+      .map((r) => {
+        const codes = mergePipeIngredientCodes("", r.codes);
+        const kor = Array.from(r.kor).slice(0, 6).join("·");
+        return `(${sqlVal(r.itemSeq)},${sqlVal(codes)},${sqlVal(kor)},${sqlVal(r.efficacyGroup)},${sqlVal(nowIso)})`;
+      })
+      .join(",\n");
+    durInfoStatements.push(
+      `INSERT INTO drug_dur_info (item_seq,ingr_codes,ingr_kor_name,efficacy_group,updated_at) VALUES\n${values}\n` +
+        `ON CONFLICT(item_seq) DO UPDATE SET\n` +
+        `  ingr_codes=excluded.ingr_codes,\n` +
+        `  ingr_kor_name=CASE WHEN excluded.ingr_kor_name!='' THEN excluded.ingr_kor_name ELSE drug_dur_info.ingr_kor_name END,\n` +
+        `  efficacy_group=CASE WHEN excluded.efficacy_group!='' THEN excluded.efficacy_group ELSE drug_dur_info.efficacy_group END,\n` +
+        `  updated_at=excluded.updated_at;`,
     );
   }
-  uploadSqlStatements(patchStatements, "drug_dur_info:taboo");
+  uploadSqlStatements(durInfoStatements, "drug_dur_info:merged");
+
   execD1Command(
     [
-      "DELETE FROM drugs WHERE ingr_code LIKE 'MFDS_%';",
+      "DELETE FROM drugs WHERE (ingr_code >= 'MFDS_' AND ingr_code < 'MFDS`') OR (ingr_code >= 'DUR_NONE_' AND ingr_code < 'DUR_NONE`');",
+      `INSERT OR REPLACE INTO sync_state (sync_key, cursor_page, total_count, updated_at) VALUES ('mfds_efcy_cursor', 1, ${efcyFirst.totalCount}, ${sqlVal(nowIso)});`,
+      `INSERT OR REPLACE INTO sync_state (sync_key, cursor_page, total_count, updated_at) VALUES ('efcy_master_ready', 1, ${mergedRows.length}, ${sqlVal(nowIso)});`,
+      `INSERT OR REPLACE INTO sync_state (sync_key, cursor_page, total_count, updated_at) VALUES ('dur_ingr_raw_total', 1, ${ingrFirst.totalCount}, ${sqlVal(nowIso)});`,
       `INSERT OR REPLACE INTO sync_state (sync_key, cursor_page, total_count, updated_at) VALUES ('dur_master_ready', 1, ${rules.length}, ${sqlVal(nowIso)});`,
     ].join(" "),
   );
 
   const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
   console.log(
-    `Done! Seeded ${rules.length} contraindication pairs and mapped ${matchedProducts} products (${patchStatements.length} updated) in ${elapsedSec}s.`,
+    `Done! Seeded ${rules.length} contraindication pairs, mapped ${matchedProducts} taboo products, and upserted ${mergedRows.length} drug_dur_info rows in ${elapsedSec}s.`,
   );
 }
 
 main().catch((err) => {
-  console.error(err instanceof Error ? err.message : String(err));
+  console.error(redactMfdsError(err instanceof Error ? err.message : String(err)));
   process.exit(1);
 });

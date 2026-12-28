@@ -398,17 +398,17 @@ class EdgeBagScannerRepositoryTest {
         val local = InMemoryDrugCatalogLocalDataSource()
         val remote = object : DrugCatalogRemoteDataSource {
             override suspend fun searchDrugs(query: String) = emptyList<zero.friends.pilllight.core.model.DrugSummary>()
-            override suspend fun enrichDrug(itemSeq: ItemSeq, name: String): EdgeDrugEnrichResponse {
+            override suspend fun enrichDrug(itemSeq: ItemSeq, name: String): RemoteDrugEnrichResult {
                 remoteCalls += 1
-                return EdgeDrugEnrichResponse(
+                return RemoteDrugEnrichResult(
                     drug = zero.friends.pilllight.core.model.DrugSummary(
                         itemSeq = itemSeq,
                         name = name,
                         ingredientCode = IngredientCode("D000456"),
                         ingredientName = "클래리트로마이신",
                     ),
-                    contraindicationPairs = listOf(
-                        EdgeContraindicationDto(
+                    contraindicationRules = listOf(
+                        RemoteContraindicationRule(
                             codeA = IngredientCode("D000456"),
                             codeB = IngredientCode("D000123"),
                             reason = "횡문근융해증 위험 증가",
@@ -425,6 +425,7 @@ class EdgeBagScannerRepositoryTest {
 
         assertEquals(1, remoteCalls)
         assertEquals(first, second)
+        assertTrue(catalog.getAllDrugs().any { it.itemSeq == ItemSeq("202199999") && it.ingredientName == "클래리트로마이신" })
         val expectedKey = IngredientCode("D000123") to IngredientCode("D000456")
         assertTrue(expectedKey in local.getContraindicationPairs())
         assertEquals("횡문근융해증 위험 증가", local.getContraindicationReasons()[expectedKey])

@@ -11,6 +11,18 @@ import zero.friends.pilllight.domain.repository.DrugCatalogRepository
 class EvaluateDurSignalUseCase(
     private val drugCatalogRepository: DrugCatalogRepository,
 ) {
+    private sealed interface ContraindicationMatch {
+        data object None : ContraindicationMatch
+        data class Matched(val detailReason: String) : ContraindicationMatch
+    }
+
+    private data class AnalyzedDrug(
+        val drug: DrugSummary,
+        val realDurCodes: Set<IngredientCode>,
+        val normalizedTokens: Set<String>,
+        val isSingleMucolytic: Boolean,
+    )
+
     suspend operator fun invoke(
         newDrugs: List<DrugSummary>,
         existingDrugs: List<DrugSummary>,
@@ -19,67 +31,93 @@ class EvaluateDurSignalUseCase(
         val contraindicationReasons = drugCatalogRepository.getContraindicationReasons()
         val alerts = mutableListOf<DurAlert>()
 
+        val analyzedNew = newDrugs.map(::analyzeDrug)
+        val analyzedExisting = existingDrugs.map(::analyzeDrug)
+
         fun normalizedPairKey(a: IngredientCode, b: IngredientCode): Pair<IngredientCode, IngredientCode> =
             if (a.value <= b.value) a to b else b to a
 
-        fun findContraindicationReason(a: DrugSummary, b: DrugSummary): String? {
-            val codesA = extractRealDurCodes(a.ingredientCode)
-            val codesB = extractRealDurCodes(b.ingredientCode)
-            if (codesA.isEmpty() || codesB.isEmpty()) return null
-            for (codeA in codesA) {
-                for (codeB in codesB) {
+        fun matchContraindication(a: AnalyzedDrug, b: AnalyzedDrug): ContraindicationMatch {
+            if (a.realDurCodes.isEmpty() || b.realDurCodes.isEmpty()) return ContraindicationMatch.None
+            var matchedAny = false
+            var bestReason = ""
+            for (codeA in a.realDurCodes) {
+                for (codeB in b.realDurCodes) {
                     if (codeA == codeB) continue
                     val matched = (codeA to codeB) in contraindications || (codeB to codeA) in contraindications
                     if (!matched) continue
-                    val reason = contraindicationReasons[normalizedPairKey(codeA, codeB)]?.trim()
-                    if (!reason.isNullOrEmpty() && !reason.contains("함께 복용하면 안 돼요")) {
-                        return reason
+                    matchedAny = true
+                    val candidateReason = (
+                        contraindicationReasons[normalizedPairKey(codeA, codeB)]
+                            ?: contraindicationReasons[codeA to codeB]
+                            ?: contraindicationReasons[codeB to codeA]
+                        )?.trim().orEmpty()
+                    if (candidateReason.length > bestReason.length) {
+                        bestReason = candidateReason
                     }
-                    return ""
                 }
             }
-            return null
+            return if (matchedAny) ContraindicationMatch.Matched(bestReason) else ContraindicationMatch.None
         }
 
         fun formatContraindicationMessage(base: String, detailReason: String): String =
             if (detailReason.isNotBlank()) "$base ($detailReason)" else base
 
+        fun addAlert(
+            type: DurAlertType,
+            severity: DurSignal,
+            first: DrugSummary,
+            second: DrugSummary,
+            reason: String,
+            isIntraPrescription: Boolean,
+        ) {
+            alerts += DurAlert(
+                type = type,
+                severity = severity,
+                newDrugName = first.name,
+                conflictingDrugName = second.name,
+                reason = reason,
+                newDrugItemSeq = first.itemSeq,
+                newDrugIngredientName = first.ingredientName,
+                conflictingDrugItemSeq = second.itemSeq,
+                conflictingDrugIngredientName = second.ingredientName,
+                isIntraPrescription = isIntraPrescription,
+            )
+        }
+
         // Compare each new drug against existing active medications/supplements
-        for (newDrug in newDrugs) {
-            for (existing in existingDrugs) {
-                val contraReason = findContraindicationReason(newDrug, existing)
+        for (newEntry in analyzedNew) {
+            val newDrug = newEntry.drug
+            for (existingEntry in analyzedExisting) {
+                val existing = existingEntry.drug
+                val contraindicationMatch = matchContraindication(newEntry, existingEntry)
+                val overlappingIngredient = if (contraindicationMatch is ContraindicationMatch.None) {
+                    findOverlappingIngredient(newEntry, existingEntry)
+                } else {
+                    null
+                }
                 when {
-                    contraReason != null -> {
-                        alerts += DurAlert(
+                    contraindicationMatch is ContraindicationMatch.Matched -> {
+                        addAlert(
                             type = DurAlertType.CONTRAINDICATION,
                             severity = DurSignal.DANGER,
-                            newDrugName = newDrug.name,
-                            conflictingDrugName = existing.name,
+                            first = newDrug,
+                            second = existing,
                             reason = formatContraindicationMessage(
                                 base = "함께 드시면 부작용 위험이 커지는 병용금기 조합이에요",
-                                detailReason = contraReason,
+                                detailReason = contraindicationMatch.detailReason,
                             ),
-                            newDrugItemSeq = newDrug.itemSeq,
-                            newDrugIngredientName = newDrug.ingredientName,
-                            conflictingDrugItemSeq = existing.itemSeq,
-                            conflictingDrugIngredientName = existing.ingredientName,
                             isIntraPrescription = false,
                         )
                     }
 
-                    hasOverlappingIngredient(newDrug, existing) -> {
-                        val overlappedIngredient = findOverlappingIngredientName(newDrug, existing)
-                            ?: newDrug.ingredientName
-                        alerts += DurAlert(
+                    overlappingIngredient != null -> {
+                        addAlert(
                             type = DurAlertType.INGREDIENT_DUPLICATE,
                             severity = DurSignal.WARN,
-                            newDrugName = newDrug.name,
-                            conflictingDrugName = existing.name,
-                            reason = "$overlappedIngredient 성분이 겹쳐요. 처방약을 드시는 동안 기존 약은 잠시 멈춰주세요",
-                            newDrugItemSeq = newDrug.itemSeq,
-                            newDrugIngredientName = newDrug.ingredientName,
-                            conflictingDrugItemSeq = existing.itemSeq,
-                            conflictingDrugIngredientName = existing.ingredientName,
+                            first = newDrug,
+                            second = existing,
+                            reason = "$overlappingIngredient 성분이 겹쳐요. 처방약을 드시는 동안 기존 약은 잠시 멈춰주세요",
                             isIntraPrescription = false,
                         )
                     }
@@ -87,17 +125,13 @@ class EvaluateDurSignalUseCase(
                     newDrug.efficacyGroup.isNotBlank() &&
                         newDrug.efficacyGroup != "영양제" &&
                         newDrug.efficacyGroup == existing.efficacyGroup &&
-                        !shouldSkipMucolyticEfficacyDuplicate(newDrug, existing) -> {
-                        alerts += DurAlert(
+                        !shouldSkipMucolyticEfficacyDuplicate(newEntry, existingEntry) -> {
+                        addAlert(
                             type = DurAlertType.EFFICACY_DUPLICATE,
                             severity = DurSignal.WARN,
-                            newDrugName = newDrug.name,
-                            conflictingDrugName = existing.name,
+                            first = newDrug,
+                            second = existing,
                             reason = "같은 계열(${newDrug.efficacyGroup}) 약이에요. 함께 처방받은 경우 단기 병용할 수 있지만, 졸음 등 부작용이 겹치지 않는지 살펴주세요",
-                            newDrugItemSeq = newDrug.itemSeq,
-                            newDrugIngredientName = newDrug.ingredientName,
-                            conflictingDrugItemSeq = existing.itemSeq,
-                            conflictingDrugIngredientName = existing.ingredientName,
                             isIntraPrescription = false,
                         )
                     }
@@ -106,41 +140,37 @@ class EvaluateDurSignalUseCase(
         }
 
         // Also check within the newly scanned/single bag itself (contraindications & exact ingredient duplicates; skip broad efficacy duplicates)
-        for (i in newDrugs.indices) {
-            for (j in i + 1 until newDrugs.size) {
-                val a = newDrugs[i]
-                val b = newDrugs[j]
-                val contraReason = findContraindicationReason(a, b)
-                if (contraReason != null) {
-                    alerts += DurAlert(
+        for (i in analyzedNew.indices) {
+            val firstEntry = analyzedNew[i]
+            val a = firstEntry.drug
+            for (j in i + 1 until analyzedNew.size) {
+                val secondEntry = analyzedNew[j]
+                val b = secondEntry.drug
+                val contraindicationMatch = matchContraindication(firstEntry, secondEntry)
+                if (contraindicationMatch is ContraindicationMatch.Matched) {
+                    addAlert(
                         type = DurAlertType.CONTRAINDICATION,
                         severity = DurSignal.DANGER,
-                        newDrugName = a.name,
-                        conflictingDrugName = b.name,
+                        first = a,
+                        second = b,
                         reason = formatContraindicationMessage(
                             base = "처방전 내 병용금기 조합이 감지되었어요",
-                            detailReason = contraReason,
+                            detailReason = contraindicationMatch.detailReason,
                         ),
-                        newDrugItemSeq = a.itemSeq,
-                        newDrugIngredientName = a.ingredientName,
-                        conflictingDrugItemSeq = b.itemSeq,
-                        conflictingDrugIngredientName = b.ingredientName,
                         isIntraPrescription = true,
                     )
-                } else if (hasOverlappingIngredient(a, b)) {
-                    val overlappedIngredient = findOverlappingIngredientName(a, b) ?: a.ingredientName
-                    alerts += DurAlert(
-                        type = DurAlertType.INGREDIENT_DUPLICATE,
-                        severity = DurSignal.WARN,
-                        newDrugName = a.name,
-                        conflictingDrugName = b.name,
-                        reason = "$overlappedIngredient 성분이 겹쳐요. 같은 성분의 약이 한 봉투에 들어 있지 않은지 확인해 주세요",
-                        newDrugItemSeq = a.itemSeq,
-                        newDrugIngredientName = a.ingredientName,
-                        conflictingDrugItemSeq = b.itemSeq,
-                        conflictingDrugIngredientName = b.ingredientName,
-                        isIntraPrescription = true,
-                    )
+                } else {
+                    val overlappingIngredient = findOverlappingIngredient(firstEntry, secondEntry)
+                    if (overlappingIngredient != null) {
+                        addAlert(
+                            type = DurAlertType.INGREDIENT_DUPLICATE,
+                            severity = DurSignal.WARN,
+                            first = a,
+                            second = b,
+                            reason = "$overlappingIngredient 성분이 겹쳐요. 같은 성분의 약이 한 봉투에 들어 있지 않은지 확인해 주세요",
+                            isIntraPrescription = true,
+                        )
+                    }
                 }
             }
         }
@@ -162,6 +192,19 @@ class EvaluateDurSignalUseCase(
         return DurCheckResult(overallSignal = overall, alerts = sortedAlerts)
     }
 
+    private fun analyzeDrug(drug: DrugSummary): AnalyzedDrug {
+        val tokens = extractIngredientTokens(drug)
+        val isSingleMucolytic = tokens.size == 1 && tokens.first().let { token ->
+            MUCOLYTIC_INGREDIENTS.any { mucolytic -> token == mucolytic || token.startsWith(mucolytic) }
+        }
+        return AnalyzedDrug(
+            drug = drug,
+            realDurCodes = extractRealDurCodes(drug.ingredientCode),
+            normalizedTokens = tokens,
+            isSingleMucolytic = isSingleMucolytic,
+        )
+    }
+
     private fun extractRealDurCodes(rawCode: IngredientCode): Set<IngredientCode> {
         val raw = rawCode.value
         if (raw.isBlank()) return emptySet()
@@ -175,33 +218,51 @@ class EvaluateDurSignalUseCase(
             .toSet()
     }
 
-    private fun hasOverlappingIngredient(a: DrugSummary, b: DrugSummary): Boolean {
-        val codesA = extractRealDurCodes(a.ingredientCode)
-        val codesB = extractRealDurCodes(b.ingredientCode)
-        if (codesA.isNotEmpty() && codesB.isNotEmpty() && codesA.any { it in codesB }) return true
-        // Health functional foods store manufacturer name in ingredientName; skip token comparison
-        if (a.isHealthFunctionalFood || b.isHealthFunctionalFood) return false
-        val tokensA = extractIngredientTokens(a)
-        if (tokensA.isEmpty()) return false
-        val tokensB = extractIngredientTokens(b)
-        return tokensA.any { it in tokensB }
+    private fun findOverlappingIngredient(a: AnalyzedDrug, b: AnalyzedDrug): String? {
+        val drugA = a.drug
+        val drugB = b.drug
+
+        // Same product registered twice (including HTFS_* supplements and synthetic-code rows)
+        if (drugA.itemSeq.value.isNotBlank() && drugA.itemSeq == drugB.itemSeq) {
+            return drugA.ingredientName.ifBlank { drugB.ingredientName.ifBlank { drugA.name } }
+        }
+
+        val hasRealCodeOverlap = a.realDurCodes.isNotEmpty() &&
+            b.realDurCodes.isNotEmpty() &&
+            a.realDurCodes.any { it in b.realDurCodes }
+
+        // Health functional foods store manufacturer name in ingredientName; never match by token
+        if (!drugA.isHealthFunctionalFood && !drugB.isHealthFunctionalFood) {
+            val sharedTokenName = findSharedRawIngredientName(drugA, b.normalizedTokens)
+            if (sharedTokenName != null) return sharedTokenName
+        }
+
+        if (hasRealCodeOverlap) {
+            return pickMostSpecificIngredientName(drugA.ingredientName, drugB.ingredientName)
+        }
+        return null
     }
 
-    private fun findOverlappingIngredientName(a: DrugSummary, b: DrugSummary): String? {
-        val codesA = extractRealDurCodes(a.ingredientCode)
-        val codesB = extractRealDurCodes(b.ingredientCode)
-        if (codesA.isNotEmpty() && codesB.isNotEmpty() && codesA.any { it in codesB }) {
-            return a.ingredientName.ifBlank { b.ingredientName }
-        }
-        if (a.isHealthFunctionalFood || b.isHealthFunctionalFood) return null
-        val tokensB = extractIngredientTokens(b)
-        return a.ingredientName
+    private fun findSharedRawIngredientName(drugA: DrugSummary, tokensB: Set<String>): String? {
+        if (tokensB.isEmpty()) return null
+        return drugA.ingredientName
             .split(INGREDIENT_SPLIT_REGEX)
             .map { it.trim() }
             .firstOrNull { raw ->
                 val normalized = normalizeIngredientToken(raw)
                 normalized.length >= 2 && normalized in tokensB
             }
+    }
+
+    private fun pickMostSpecificIngredientName(nameA: String, nameB: String): String {
+        val cleanA = nameA.trim()
+        val cleanB = nameB.trim()
+        return when {
+            cleanA.isEmpty() -> cleanB
+            cleanB.isEmpty() -> cleanA
+            cleanA.length <= cleanB.length -> cleanA
+            else -> cleanB
+        }
     }
 
     private fun extractIngredientTokens(drug: DrugSummary): Set<String> =
@@ -216,17 +277,10 @@ class EvaluateDurSignalUseCase(
             .replace(INGREDIENT_SALT_SUFFIX_REGEX, "")
             .lowercase()
 
-    private fun isSingleMucolyticDrug(drug: DrugSummary): Boolean {
-        val tokens = extractIngredientTokens(drug)
-        if (tokens.size != 1) return false
-        val token = tokens.first()
-        return MUCOLYTIC_INGREDIENTS.any { mucolytic -> token == mucolytic || token.startsWith(mucolytic) }
-    }
-
-    private fun shouldSkipMucolyticEfficacyDuplicate(a: DrugSummary, b: DrugSummary): Boolean {
-        if (a.efficacyGroup !in MUCOLYTIC_BROAD_GROUPS) return false
+    private fun shouldSkipMucolyticEfficacyDuplicate(a: AnalyzedDrug, b: AnalyzedDrug): Boolean {
+        if (a.drug.efficacyGroup !in MUCOLYTIC_BROAD_GROUPS) return false
         // Only exempt when exactly one side is a single-ingredient mucolytic (keep mucolytic+mucolytic & combo warnings)
-        return isSingleMucolyticDrug(a) xor isSingleMucolyticDrug(b)
+        return a.isSingleMucolytic xor b.isSingleMucolytic
     }
 
     private companion object {

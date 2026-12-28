@@ -38,11 +38,12 @@ type MockD1Options = {
     ingr_kor_name: string;
     efficacy_group: string;
   }>;
-  syncState?: Array<{ sync_key: string; cursor_page: number }>;
+  syncState?: Array<{ sync_key: string; cursor_page: number; total_count?: number }>;
   durRules?: Array<{ ingr_code_a: string; ingr_code_b: string; reason: string }>;
   quotaCount?: number;
   failQuota?: boolean;
   failBatch?: boolean;
+  failDurInfo?: boolean;
 };
 
 function createMockCtx() {
@@ -68,8 +69,11 @@ function createMockD1(options: MockD1Options = {}) {
   const durRules = [...(options.durRules ?? [])];
   const quotas = new Map<string, number>();
   const correctionWrites: unknown[][] = [];
+  const durRuleWrites: unknown[][] = [];
+  const durRuleDeletes: unknown[][] = [];
 
   const makeStmt = (sql: string, bound: unknown[] = []) => ({
+    sql,
     bind(...args: unknown[]) {
       return makeStmt(sql, args);
     },
@@ -91,8 +95,16 @@ function createMockD1(options: MockD1Options = {}) {
         return (drugs.find((d) => d.item_seq === seq) ?? null) as T | null;
       }
       if (sql.includes("FROM drug_dur_info") && sql.includes("WHERE item_seq = ?1")) {
+        if (options.failDurInfo) {
+          throw new Error("D1_ERROR: transient read error");
+        }
         const seq = String(bound[0] ?? "");
         return (drugDurInfo.find((d) => d.item_seq === seq) ?? null) as T | null;
+      }
+      if (sql.includes("FROM sync_state") && sql.includes("WHERE sync_key = ?1")) {
+        const key = String(bound[0] ?? "");
+        const hit = syncState.find((r) => r.sync_key === key) ?? null;
+        return (hit ? { ...hit, total_count: hit.total_count ?? 0 } : null) as T | null;
       }
       return null;
     },
@@ -133,6 +145,12 @@ function createMockD1(options: MockD1Options = {}) {
       if (sql.includes("INSERT INTO ocr_corrections")) {
         correctionWrites.push(bound);
       }
+      if (sql.includes("INSERT INTO dur_rules")) {
+        durRuleWrites.push(bound);
+      }
+      if (sql.includes("DELETE FROM dur_rules")) {
+        durRuleDeletes.push(bound);
+      }
       return { success: true, meta: { changes: 1 } };
     },
   });
@@ -142,14 +160,18 @@ function createMockD1(options: MockD1Options = {}) {
       prepare(sql: string) {
         return makeStmt(sql);
       },
-      async batch(stmts: Array<{ all: () => Promise<unknown>; run: () => Promise<unknown> }>) {
+      async batch(stmts: Array<{ sql?: string; all: () => Promise<unknown>; run: () => Promise<unknown> }>) {
         if (options.failBatch) {
           throw new Error("D1_ERROR: free tier daily row write limit exceeded");
         }
-        return Promise.all(stmts.map((s) => s.all()));
+        return Promise.all(
+          stmts.map((s) => (typeof s.sql === "string" && /^\s*SELECT\b/i.test(s.sql) ? s.all() : s.run())),
+        );
       },
     } as unknown as D1Database,
     correctionWrites,
+    durRuleWrites,
+    durRuleDeletes,
   };
 }
 
@@ -693,6 +715,130 @@ test("POST /v1/drugs/enrich never calls retired getUsjntTabooInfoList03 on unmat
     assert.equal(res.status, 200);
     assert.ok(requestedUrls.length > 0);
     assert.ok(requestedUrls.every((u) => !u.includes("getUsjntTabooInfoList03")));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("scheduled() on non-first Sunday skips full DUR scan when totalCount is unchanged (1 fetch, 0 writes)", async () => {
+  const { db, durRuleWrites, durRuleDeletes } = createMockD1({
+    syncState: [
+      { sync_key: "dur_master_ready", cursor_page: 1, total_count: 1507 },
+      { sync_key: "dur_ingr_raw_total", cursor_page: 1, total_count: 2163 },
+    ],
+  });
+  const { ctx, flush } = createMockCtx();
+  const urls: string[] = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    urls.push(url);
+    return new Response(
+      JSON.stringify({
+        header: { resultCode: "00", resultMsg: "NORMAL SERVICE." },
+        body: { totalCount: 2163, items: [] },
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+  };
+  try {
+    const thirdSundayMs = Date.parse("2026-12-20T18:00:00Z");
+    await worker.scheduled(
+      { cron: "0 18 * * *", scheduledTime: thirdSundayMs, noRetry() {} } as unknown as ScheduledController,
+      createEnv(db),
+      ctx,
+    );
+    await flush();
+    assert.equal(urls.length, 1);
+    assert.ok(urls[0].includes("getUsjntTabooInfoList02"));
+    assert.equal(durRuleWrites.length, 0);
+    assert.equal(durRuleDeletes.length, 0);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("scheduled() aborts DUR sync cleanly when MFDS returns header.resultCode error", async () => {
+  const { db, durRuleWrites, durRuleDeletes } = createMockD1({
+    syncState: [
+      { sync_key: "dur_master_ready", cursor_page: 1, total_count: 1507 },
+      { sync_key: "dur_ingr_raw_total", cursor_page: 1, total_count: 2163 },
+    ],
+    durRules: [{ ingr_code_a: "D000111", ingr_code_b: "D000222", reason: "기존사유" }],
+  });
+  const { ctx, flush } = createMockCtx();
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(
+      JSON.stringify({
+        header: { resultCode: "22", resultMsg: "LIMITED NUMBER OF SERVICE REQUESTS EXCEEDS ERROR." },
+        body: { totalCount: 0, items: [] },
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+  try {
+    const firstSundayMs = Date.parse("2026-12-06T18:00:00Z");
+    await worker.scheduled(
+      { cron: "0 18 * * *", scheduledTime: firstSundayMs, noRetry() {} } as unknown as ScheduledController,
+      createEnv(db),
+      ctx,
+    );
+    await flush();
+    assert.equal(durRuleWrites.length, 0);
+    assert.equal(durRuleDeletes.length, 0);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("POST /v1/drugs/enrich never emits DUR_NONE when drug_dur_info D1 read fails transiently", async () => {
+  const { db } = createMockD1({
+    syncState: [
+      { sync_key: "efcy_master_ready", cursor_page: 1 },
+      { sync_key: "dur_master_ready", cursor_page: 1 },
+    ],
+    drugMaster: [
+      {
+        item_seq: "202099999",
+        item_name: "테스트정10밀리그램",
+        stem: "테스트",
+        stem_len: 3,
+        form_cat: "TABLET",
+        is_er: 0,
+        dosage_key: "10",
+        ingr_name: "테스트성분",
+        drug_class: "해열진통제",
+        pill_image_url: "https://nedrug.mfds.go.kr/test.jpg",
+        permit_date: "20200101",
+      },
+    ],
+    failDurInfo: true,
+  });
+  const { ctx, flush } = createMockCtx();
+  let mfdsCalls = 0;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    mfdsCalls += 1;
+    return new Response(JSON.stringify({ body: { items: [] } }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  };
+  try {
+    const res = await worker.fetch(
+      new Request("https://edge.test/v1/drugs/enrich", {
+        method: "POST",
+        headers: { "content-type": "application/json", "CF-Connecting-IP": "1.2.3.4" },
+        body: JSON.stringify({ itemSeq: "202099999", name: "테스트정10밀리그램" }),
+      }),
+      createEnv(db),
+      ctx,
+    );
+    await flush();
+    assert.equal(res.status, 200);
+    assert.ok(mfdsCalls > 0, "transient D1 read error must fall back instead of short-circuiting to DUR_NONE");
+    const body = (await res.json()) as { drug: { ingredientCode: string } };
+    assert.ok(!body.drug.ingredientCode.startsWith("DUR_NONE_"));
   } finally {
     globalThis.fetch = origFetch;
   }

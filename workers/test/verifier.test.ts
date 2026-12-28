@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   buildMasterIndexFields,
   computeVisualJamoDistance,
+  extractBracketIngredientTokens,
   extractCoreProductStem,
   extractDosageFormCategory,
   extractDosageNumbers,
@@ -819,9 +820,25 @@ test("square-bracket ingredients, underscore unit suffixes, inhalers, and export
   assert.equal(extractCoreProductStem("비)판크레아정"), "판크레아");
   assert.equal(sanitizeDrugName("급)오티렌정"), "오티렌정");
   assert.equal(sanitizeDrugName("프레졸(비)액(탄산수소나트륨)"), "프레졸(비)액(탄산수소나트륨)");
-  assert.equal(sanitizeDrugName("펠루비서방정 펠루비프로펜 45mg"), "펠루비서방정");
+  assert.equal(sanitizeDrugName("펠루비서방정 펠루비프로펜 45mg"), "펠루비서방정 45mg");
   assert.equal(extractCoreProductStem("펠루비서방정 펠루비프로펜 45mg"), "펠루비");
-  assert.equal(sanitizeDrugName("이모튼캡슐 아보카도소야불검화정량추출물 300mg"), "이모튼캡슐");
+  assert.deepEqual(extractDosageNumbers("펠루비서방정 펠루비프로펜 45mg"), ["45"]);
+  assert.equal(sanitizeDrugName("이모튼캡슐 아보카도소야불검화정량추출물 300mg"), "이모튼캡슐 300mg");
   assert.equal(extractCoreProductStem("이모튼캡슐 아보카도소야불검화정량추출물 300mg"), "이모튼");
+  assert.equal(sanitizeDrugName("타이레놀정 이알서방정 650mg"), "타이레놀정 이알서방정 650mg");
+  assert.equal(sanitizeDrugName("코자정 플러스 50/12.5mg"), "코자정 플러스 50/12.5mg");
+  assert.equal(sanitizeDrugName("구강청정 가글액"), "구강청정 가글액");
+  assert.equal(sanitizeDrugName("안구세정 점안액"), "안구세정 점안액");
+  assert.equal(sanitizeDrugName("[100/100]판크레아정"), "판크레아정");
   assert.equal(sanitizeDrugName("글리원정 4밀리그램(글리메피리드)"), "글리원정 4밀리그램(글리메피리드)");
+
+  // 8) (주)/(유)/(합) 법인명만 제외하고 주석산졸피뎀·유비데카레논 등 성분명 보존
+  assert.deepEqual(extractBracketIngredientTokens("스틸녹스정10밀리그램(주석산졸피뎀)"), ["주석산졸피뎀"]);
+  assert.deepEqual(extractBracketIngredientTokens("유비큐캡슐(유비데카레논)"), ["유비데카레논"]);
+  assert.deepEqual(extractBracketIngredientTokens("타이레놀정(주)"), []);
+
+  // 9) 염 접미사 정규식 선형 시간(ReDoS 방어) 검증
+  const startMs = Date.now();
+  extractIngredientLookupKeys("가".repeat(140) + "칼슘삼수화물".repeat(4));
+  assert.ok(Date.now() - startMs < 50, "extractIngredientLookupKeys took too long (ReDoS regression)");
 });

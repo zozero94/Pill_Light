@@ -41,9 +41,12 @@ import zero.friends.pilllight.core.model.TakeDoseOutcome
 import zero.friends.pilllight.core.model.UntakeDoseOutcome
 import zero.friends.pilllight.core.model.UtcOffsetMinutes
 import zero.friends.pilllight.data.local.DrugCatalogLocalDataSource
+import zero.friends.pilllight.data.local.SeededDrugCatalogData
+import zero.friends.pilllight.data.local.canonicalPairKey
 import zero.friends.pilllight.data.remote.BagScanException
 import zero.friends.pilllight.data.remote.BagScannerRemoteDataSource
 import zero.friends.pilllight.data.remote.DrugCatalogRemoteDataSource
+import zero.friends.pilllight.data.remote.RemoteContraindicationRule
 import zero.friends.pilllight.data.source.dao.MedicationDao
 import zero.friends.pilllight.data.source.entity.ActiveMedicationEntity
 import zero.friends.pilllight.data.source.entity.DoseScheduleEntity
@@ -56,25 +59,9 @@ import zero.friends.pilllight.domain.repository.DrugCatalogRepository
 import zero.friends.pilllight.domain.repository.MedicationRepository
 
 class SeededDrugCatalogRepository : DrugCatalogRepository {
-    private val drugs = listOf(
-        DrugSummary(ItemSeq("202100001"), "타이레놀정 500mg", IngredientCode("INGR_ACET"), "아세트아미노펜", "해열진통", "두통·발열 완화", "술 피하기"),
-        DrugSummary(ItemSeq("202100002"), "타이레놀8시간이알서방정", IngredientCode("INGR_ACET"), "아세트아미노펜", "해열진통", "8시간 지속 통증 완화", "쪼개 먹기 금지", isExtendedRelease = true),
-        DrugSummary(ItemSeq("202100003"), "어린이타이레놀현탁액", IngredientCode("INGR_ACET"), "아세트아미노펜", "해열진통", "어린이 해열·진통 시럽", "정량 계량"),
-        DrugSummary(ItemSeq("202100004"), "록소프로펜나트륨정 60mg", IngredientCode("INGR_LOXO"), "록소프로펜", "소염진통", "소염·진통 완화", "술 피하기"),
-        DrugSummary(ItemSeq("202100005"), "레바미피드정 100mg", IngredientCode("INGR_REBA"), "레바미피드", "위장보호", "위 점막 보호", "식후 30분"),
-        DrugSummary(ItemSeq("202100006"), "이부프로펜정 400mg", IngredientCode("INGR_IBUP"), "이부프로펜", "소염진통", "염증·통증 완화", "식후 복용"),
-        DrugSummary(ItemSeq("202100007"), "아스피린프로텍트정 100mg", IngredientCode("INGR_ASPI"), "아스피린", "항혈전", "혈전 생성 예방", "출혈 주의"),
-        DrugSummary(ItemSeq("202100008"), "코대원정", IngredientCode("INGR_ACET"), "아세트아미노펜", "감기·진해", "기침·가래·발열 완화", "졸음 주의"),
-        DrugSummary(ItemSeq("202100009"), "오메가3", IngredientCode("INGR_OMEGA3"), "오메가3", "영양제", "혈행 개선 보조"),
-        DrugSummary(ItemSeq("202100010"), "비타민D", IngredientCode("INGR_VITD"), "비타민D", "영양제", "뼈 건강 보조"),
-    )
-
-    private val contraindications = setOf(
-        IngredientCode("INGR_IBUP") to IngredientCode("INGR_ASPI"),
-    )
-
-    override suspend fun getAllDrugs(): List<DrugSummary> = drugs
-    override suspend fun getContraindicationPairs(): Set<Pair<IngredientCode, IngredientCode>> = contraindications
+    override suspend fun getAllDrugs(): List<DrugSummary> = SeededDrugCatalogData.drugs
+    override suspend fun getContraindicationPairs(): Set<Pair<IngredientCode, IngredientCode>> =
+        SeededDrugCatalogData.contraindications
 }
 
 class HybridDrugCatalogRepository(
@@ -112,11 +99,11 @@ class HybridDrugCatalogRepository(
         if (!nextDrug.isMfdsVerified) {
             return drug
         }
-        if (enriched.contraindicationPairs.isNotEmpty()) {
-            val validDtos = enriched.contraindicationPairs.filter { it.codeA.isNotBlank() && it.codeB.isNotBlank() }
-            val pairs = validDtos.map { it.codeA to it.codeB }.toSet()
-            val reasons = buildNormalizedReasons(validDtos.map { Triple(it.codeA, it.codeB, it.reason) })
-            recordContraindicationPairs(pairs, reasons)
+        if (enriched.contraindicationRules.isNotEmpty()) {
+            val (pairs, reasons) = toNormalizedPairAndReasonMaps(enriched.contraindicationRules)
+            if (pairs.isNotEmpty()) {
+                recordContraindicationPairs(pairs, reasons)
+            }
         }
         localDataSource.cacheEnrichedDrug(requestedItemSeq = drug.itemSeq, enrichedDrug = nextDrug)
         return nextDrug
@@ -130,23 +117,25 @@ class HybridDrugCatalogRepository(
     }
 }
 
-private fun buildNormalizedReasons(
-    entries: List<Triple<IngredientCode, IngredientCode, String>>,
-): Map<Pair<IngredientCode, IngredientCode>, String> {
-    val map = LinkedHashMap<Pair<IngredientCode, IngredientCode>, String>()
-    for ((rawA, rawB, rawReason) in entries) {
-        val a = rawA.value.trim()
-        val b = rawB.value.trim()
-        val reason = rawReason.trim()
-        if (a.isEmpty() || b.isEmpty() || reason.isEmpty()) continue
-        val key = if (a <= b) IngredientCode(a) to IngredientCode(b) else IngredientCode(b) to IngredientCode(a)
-        map[key] = reason
+private fun toNormalizedPairAndReasonMaps(
+    rules: List<RemoteContraindicationRule>,
+): Pair<Set<Pair<IngredientCode, IngredientCode>>, Map<Pair<IngredientCode, IngredientCode>, String>> {
+    val pairs = LinkedHashSet<Pair<IngredientCode, IngredientCode>>(rules.size)
+    val reasons = LinkedHashMap<Pair<IngredientCode, IngredientCode>, String>(rules.size)
+    for (rule in rules) {
+        val key = canonicalPairKey(rule.codeA, rule.codeB) ?: continue
+        pairs.add(key)
+        val cleanReason = rule.reason.trim()
+        if (cleanReason.isNotEmpty()) {
+            reasons[key] = cleanReason
+        }
     }
-    return map
+    return pairs to reasons
 }
 
 class RoomMedicationRepository(
     private val dao: MedicationDao,
+    private val onMedicationDataCleared: (suspend () -> Unit)? = null,
 ) : MedicationRepository {
 
     override fun observeActiveMedications(): Flow<List<ActiveMedication>> =
@@ -845,6 +834,7 @@ class RoomMedicationRepository(
 
     override suspend fun clearAllMedicationData() {
         dao.clearAllMedicationDataAtomic()
+        onMedicationDataCleared?.invoke()
     }
 
     private suspend fun hydrateSlots(slotMinutes: List<Long>): List<DoseTimelineSlot> {
@@ -1018,35 +1008,14 @@ class EdgeBagScannerRepository(
             onStageChanged = onStageChanged,
         )
 
-        val validDtos = parsed.contraindicationPairs.filter {
-            it.codeA.value.isNotBlank() && it.codeB.value.isNotBlank()
-        }
-        val pairs = validDtos
-            .map { IngredientCode(it.codeA.value.trim()) to IngredientCode(it.codeB.value.trim()) }
-            .toSet()
-        val reasons = buildNormalizedReasons(
-            validDtos.map { Triple(it.codeA, it.codeB, it.reason) },
-        )
-        if (pairs.isNotEmpty()) {
-            catalogRepository.recordContraindicationPairs(pairs, reasons)
+        if (parsed.contraindicationRules.isNotEmpty()) {
+            val (pairs, reasons) = toNormalizedPairAndReasonMaps(parsed.contraindicationRules)
+            if (pairs.isNotEmpty()) {
+                catalogRepository.recordContraindicationPairs(pairs, reasons)
+            }
         }
 
-        val diagnostics = parsed.diagnostics?.let { d ->
-            ScanClassificationDiagnostics(
-                modelUsed = d.modelUsed,
-                rawCandidateCount = d.rawCandidateCount,
-                acceptedCount = d.acceptedCount,
-                droppedCautionCount = d.droppedCautionCount,
-                droppedUngroundedCount = d.droppedUngroundedCount,
-                mfdsMatchedCount = d.mfdsMatchedCount,
-                unmatchedFallbackCount = d.unmatchedFallbackCount,
-                mfdsBrandMismatchBlockedCount = d.mfdsBrandMismatchBlockedCount,
-                pillImageCount = d.pillImageCount,
-                nonPillFormCount = d.nonPillFormCount,
-                mfdsTimeoutCount = d.mfdsTimeoutCount,
-                latencyMs = d.latencyMs,
-            )
-        } ?: run {
+        val diagnostics = parsed.diagnostics ?: run {
             val catalogMatched = parsed.drugs.count { it.isCatalogVerified }
             ScanClassificationDiagnostics(
                 acceptedCount = parsed.drugs.size,
@@ -1060,13 +1029,7 @@ class EdgeBagScannerRepository(
         val validSeqs = parsed.drugs.mapTo(HashSet()) { it.itemSeq }
         val drugDosages = parsed.drugDosages
             .asSequence()
-            .mapNotNull { dto ->
-                ScannedDrugDosage(
-                    itemSeq = dto.itemSeq,
-                    dailyCount = dto.dailyCount,
-                    totalDays = dto.totalDays,
-                ).normalizedOrNull()
-            }
+            .mapNotNull { it.normalizedOrNull() }
             .filter { it.itemSeq in validSeqs }
             .distinctBy { it.itemSeq }
             .take(parsed.drugs.size)

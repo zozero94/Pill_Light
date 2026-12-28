@@ -205,7 +205,50 @@ class EvaluateDurSignalUseCaseTest {
         assertTrue(result.alerts.single().reason.contains("고칼륨혈증 위험"))
 
         val cleanA = DrugSummary(ItemSeq("1"), "깔끔약A", IngredientCode("DUR_NONE_1"), "성분가")
-        val cleanB = DrugSummary(ItemSeq("2"), "깔끔약B", IngredientCode("DUR_NONE_2"), "성분나")
-        assertEquals(DurSignal.SAFE, customUseCase(listOf(cleanA), listOf(cleanB)).overallSignal)
+        val cleanB = DrugSummary(ItemSeq("2"), "깔끔약B", IngredientCode("DUR_NONE_1"), "성분나")
+        val cleanCatalog = object : DrugCatalogRepository {
+            override suspend fun getAllDrugs() = emptyList<DrugSummary>()
+            override suspend fun getContraindicationPairs() = setOf(
+                IngredientCode("DUR_NONE_1") to IngredientCode("DUR_NONE_2"),
+            )
+        }
+        val cleanUseCase = EvaluateDurSignalUseCase(cleanCatalog)
+        // Same DUR_NONE_1 code across different products must NOT trigger INGREDIENT_DUPLICATE
+        assertEquals(DurSignal.SAFE, cleanUseCase(listOf(cleanA), listOf(cleanB)).overallSignal)
+        // Even if a synthetic DUR_NONE_* pair existed in catalog, CONTRAINDICATION must NOT trigger
+        val cleanC = DrugSummary(ItemSeq("3"), "깔끔약C", IngredientCode("DUR_NONE_2"), "성분다")
+        assertEquals(DurSignal.SAFE, cleanUseCase(listOf(cleanA), listOf(cleanC)).overallSignal)
+    }
+
+    @Test
+    fun detectsIdenticalHtfsDuplicateAndSingleOverlappingIngredientInCompositeAndPicksDetailedReason() = runTest {
+        val omegaA = DrugSummary(ItemSeq("HTFS_100"), "오메가3 프리미엄", IngredientCode("HTFS_100"), "제조사A", "영양제")
+        val omegaB = DrugSummary(ItemSeq("HTFS_100"), "오메가3 프리미엄", IngredientCode("HTFS_100"), "제조사A", "영양제")
+        val sameSupResult = useCase(listOf(omegaA), listOf(omegaB))
+        assertEquals(DurSignal.WARN, sameSupResult.overallSignal)
+        assertEquals(DurAlertType.INGREDIENT_DUPLICATE, sameSupResult.alerts.single().type)
+
+        val comboA = DrugSummary(ItemSeq("201"), "혈압복합A", IngredientCode("D000111|D000222"), "암로디핀·텔미사르탄")
+        val singleB = DrugSummary(ItemSeq("202"), "텔미정", IngredientCode("D000222"), "텔미사르탄")
+        val comboDupResult = useCase(listOf(comboA), listOf(singleB))
+        assertEquals(DurSignal.WARN, comboDupResult.overallSignal)
+        assertTrue(comboDupResult.alerts.single().reason.startsWith("텔미사르탄 성분이"))
+
+        val multiPairCatalog = object : DrugCatalogRepository {
+            override suspend fun getAllDrugs() = emptyList<DrugSummary>()
+            override suspend fun getContraindicationPairs() = setOf(
+                IngredientCode("D000111") to IngredientCode("D000888"),
+                IngredientCode("D000222") to IngredientCode("D000999"),
+            )
+            override suspend fun getContraindicationReasons() = mapOf(
+                (IngredientCode("D000111") to IngredientCode("D000888")) to "",
+                (IngredientCode("D000999") to IngredientCode("D000222")) to "상세 부작용 사유",
+            )
+        }
+        val multiUseCase = EvaluateDurSignalUseCase(multiPairCatalog)
+        val partnerCombo = DrugSummary(ItemSeq("203"), "상대복합", IngredientCode("D000888|D000999"), "성분X·성분Y")
+        val multiResult = multiUseCase(listOf(comboA), listOf(partnerCombo))
+        assertEquals(DurSignal.DANGER, multiResult.overallSignal)
+        assertTrue(multiResult.alerts.single().reason.contains("상세 부작용 사유"))
     }
 }

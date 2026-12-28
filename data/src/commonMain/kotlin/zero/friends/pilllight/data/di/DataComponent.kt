@@ -6,6 +6,7 @@ import zero.friends.pilllight.data.EdgeBagScannerRepository
 import zero.friends.pilllight.data.HybridDrugCatalogRepository
 import zero.friends.pilllight.data.LocalDemoBagScannerRepository
 import zero.friends.pilllight.data.RoomMedicationRepository
+import zero.friends.pilllight.data.SeededDrugCatalogRepository
 import zero.friends.pilllight.data.local.DrugCatalogLocalDataSource
 import zero.friends.pilllight.data.local.RoomDrugCatalogLocalDataSource
 import zero.friends.pilllight.data.remote.BagScannerRemoteDataSource
@@ -14,8 +15,6 @@ import zero.friends.pilllight.data.remote.EdgeBagScannerRemoteDataSource
 import zero.friends.pilllight.data.remote.EdgeDrugCatalogRemoteDataSource
 import zero.friends.pilllight.data.remote.PillLightEdgeApi
 import zero.friends.pilllight.data.source.PillLightDatabase
-import zero.friends.pilllight.data.source.dao.DurRuleDao
-import zero.friends.pilllight.data.source.dao.MedicationDao
 import zero.friends.pilllight.data.source.getDatabaseBuilder
 import zero.friends.pilllight.data.source.getRoomDatabase
 import zero.friends.pilllight.domain.repository.BagScannerRepository
@@ -24,23 +23,23 @@ import zero.friends.pilllight.domain.repository.MedicationRepository
 
 @Component
 abstract class DataComponent {
-    val database: PillLightDatabase by lazy {
+    internal val database: PillLightDatabase by lazy {
         getRoomDatabase(getDatabaseBuilder())
     }
 
-    val edgeApi: PillLightEdgeApi by lazy {
+    internal val edgeApi: PillLightEdgeApi by lazy {
         PillLightEdgeApi()
     }
 
-    val drugCatalogLocalDataSource: DrugCatalogLocalDataSource by lazy {
+    internal val drugCatalogLocalDataSource: DrugCatalogLocalDataSource by lazy {
         RoomDrugCatalogLocalDataSource(durRuleDao = database.durRuleDao())
     }
 
-    val drugCatalogRemoteDataSource: DrugCatalogRemoteDataSource by lazy {
+    internal val drugCatalogRemoteDataSource: DrugCatalogRemoteDataSource by lazy {
         EdgeDrugCatalogRemoteDataSource(edgeApi = edgeApi)
     }
 
-    val bagScannerRemoteDataSource: BagScannerRemoteDataSource by lazy {
+    internal val bagScannerRemoteDataSource: BagScannerRemoteDataSource by lazy {
         EdgeBagScannerRemoteDataSource(edgeApi = edgeApi)
     }
 
@@ -52,31 +51,19 @@ abstract class DataComponent {
     }
 
     val medicationRepository: MedicationRepository by lazy {
-        RoomMedicationRepository(database.medicationDao())
+        RoomMedicationRepository(
+            dao = database.medicationDao(),
+            onMedicationDataCleared = drugCatalogLocalDataSource::clearContraindicationRules,
+        )
     }
 
     val bagScannerRepository: BagScannerRepository by lazy {
         EdgeBagScannerRepository(
             remoteDataSource = bagScannerRemoteDataSource,
             catalogRepository = drugCatalogRepository,
-            demoFallback = LocalDemoBagScannerRepository(drugCatalogRepository),
+            demoFallback = LocalDemoBagScannerRepository(SeededDrugCatalogRepository()),
         )
     }
-
-    @Provides
-    fun provideMedicationDao(): MedicationDao = database.medicationDao()
-
-    @Provides
-    fun provideDurRuleDao(): DurRuleDao = database.durRuleDao()
-
-    @Provides
-    fun provideDrugCatalogLocalDataSource(): DrugCatalogLocalDataSource = drugCatalogLocalDataSource
-
-    @Provides
-    fun provideDrugCatalogRemoteDataSource(): DrugCatalogRemoteDataSource = drugCatalogRemoteDataSource
-
-    @Provides
-    fun provideBagScannerRemoteDataSource(): BagScannerRemoteDataSource = bagScannerRemoteDataSource
 
     @Provides
     fun provideDrugCatalogRepository(): DrugCatalogRepository = drugCatalogRepository

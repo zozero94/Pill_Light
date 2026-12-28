@@ -247,6 +247,8 @@ class RoomMedicationRepositoryTest {
             folders.value = emptyMap()
         }
 
+        override suspend fun deleteAllDurRules() = Unit
+
         override suspend fun resetStreakDaysAtomic() {
             meta.update { current ->
                 current?.copy(streakDays = 0)
@@ -533,7 +535,7 @@ class RoomMedicationRepositoryTest {
     fun seededCatalogProvidesKnownContraindicationAndDrugs() = runTest {
         val catalog = SeededDrugCatalogRepository()
         assertTrue(catalog.getAllDrugs().isNotEmpty())
-        assertTrue((IngredientCode("INGR_IBUP") to IngredientCode("INGR_ASPI")) in catalog.getContraindicationPairs())
+        assertTrue((IngredientCode("INGR_ASPI") to IngredientCode("INGR_IBUP")) in catalog.getContraindicationPairs())
     }
 
     @Test
