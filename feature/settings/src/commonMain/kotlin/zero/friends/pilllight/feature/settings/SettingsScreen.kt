@@ -204,6 +204,12 @@ fun SettingsScreen(
                     onClickDisclaimer = { onIntent(SettingsIntent.ClickDataSourceAndDisclaimer) },
                 )
 
+                if (state.isDebugBuild) {
+                    DebugEntryCard(
+                        onClick = { onIntent(SettingsIntent.ClickOpenDebugScreen) },
+                    )
+                }
+
                 Text(
                     text = "복약 기록은 기기 내부에만 저장되며 촬영 사진은 약 이름 추출에만 일시 사용 후 보관되지 않습니다. " +
                         "본 앱은 의료기기가 아니며 식약처 공공데이터 기반 참고 정보로 의사·약사의 복약 지도를 대신하지 않습니다.",
@@ -1570,5 +1576,64 @@ private fun SheetConfirmButton(
             fontWeight = FontWeight.Bold,
             color = Color.White,
         )
+    }
+}
+
+@Composable
+private fun DebugEntryCard(
+    onClick: () -> Unit,
+) {
+    SettingsCard {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 52.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(role = Role.Button, onClick = onClick)
+                .padding(vertical = 6.dp)
+                .testTag(YakTestTags.SETTINGS_DEBUG_MENU_ROW),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "개발자 디버그 메뉴",
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = YakColors.TextPrimary,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(StatusBadgeShape)
+                            .background(YakColors.WarnYellow)
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = "DEBUG",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = YakColors.OnYellowDark,
+                        )
+                    }
+                }
+                Text(
+                    text = "알람 즉시 발화 · 더미 데이터 · DUR 프리뷰 · 환경 점검",
+                    fontSize = 12.sp,
+                    lineHeight = 1.4.em,
+                    color = YakColors.TextMuted,
+                )
+            }
+            YakChevronRightIcon(
+                tint = YakColors.TextMuted,
+                modifier = Modifier.size(16.dp),
+            )
+        }
     }
 }

@@ -52,6 +52,7 @@ data class SettingsUiState(
     val storedFolderCount: Int = 0,
     val appVersionName: String = DEFAULT_APP_VERSION_NAME,
     val privacyPolicyUrl: String = "",
+    val isDebugBuild: Boolean = false,
     val sheetState: SettingsSheetState = SettingsSheetState.Hidden,
     val dialogState: SettingsDialogState = SettingsDialogState.Hidden,
     val mutationState: SettingsMutationState = SettingsMutationState.Idle,
@@ -70,6 +71,7 @@ sealed interface SettingsIntent : UiIntent {
         val permissions: DeviceSettingsPermissions,
         val appVersionName: String,
         val privacyPolicyUrl: String,
+        val isDebugBuild: Boolean = false,
     ) : SettingsIntent
     data object ClickNotificationPermission : SettingsIntent
     data object ClickBatteryOptimization : SettingsIntent
@@ -98,6 +100,7 @@ sealed interface SettingsIntent : UiIntent {
     data object ClickDataSourceAndDisclaimer : SettingsIntent
     data object DismissSheet : SettingsIntent
     data object DismissFeedback : SettingsIntent
+    data object ClickOpenDebugScreen : SettingsIntent
 }
 
 sealed interface SettingsEffect : UiEffect {
@@ -106,4 +109,5 @@ sealed interface SettingsEffect : UiEffect {
     data object RequestCameraPermission : SettingsEffect
     data class LaunchDeviceRingtonePicker(val currentUri: String?) : SettingsEffect
     data class OpenExternalUrl(val url: String) : SettingsEffect
+    data object OpenDebugScreen : SettingsEffect
 }

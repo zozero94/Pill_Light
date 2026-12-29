@@ -56,6 +56,7 @@ kotlin {
             implementation(project(":feature:dur-result"))
             implementation(project(":feature:medicine-search"))
             implementation(project(":feature:settings"))
+            implementation(project(":feature:debug"))
             api(project(":feature:alarm-alert"))
             implementation(libs.compose.multiplatform.runtime)
             implementation(libs.compose.multiplatform.foundation)

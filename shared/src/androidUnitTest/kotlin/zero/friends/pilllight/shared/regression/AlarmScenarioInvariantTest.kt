@@ -263,6 +263,37 @@ class AlarmScenarioInvariantTest {
                             )
                         }
                     }
+
+                    // Invariant 5: Scheduled medication counts and dose numbers/denominators stay unified.
+                    val allMeds = harness.medicationRepository.getActiveMedications()
+                    val recordsByRx = recordsBySlot.values.flatten().groupBy { it.prescriptionId }
+                    for (med in allMeds) {
+                        val scheduled = med.scheduledOrNull ?: continue
+                        val rows = recordsByRx[med.effectivePrescriptionId].orEmpty()
+                        val takenCount = rows.count { it.status == DoseScheduleStatus.TAKEN }
+                        val pendingCount = rows.count { it.status == DoseScheduleStatus.PENDING }
+                        assertEquals(
+                            pendingCount,
+                            scheduled.remainingDoses,
+                            "seed=$seed step=$step ($lastAction): remainingDoses drifted from pending count",
+                        )
+                        assertEquals(
+                            takenCount + pendingCount,
+                            scheduled.totalDoses,
+                            "seed=$seed step=$step ($lastAction): totalDoses drifted from taken+pending count",
+                        )
+                        if (rows.isNotEmpty()) {
+                            assertTrue(
+                                rows.all { it.totalDoses == scheduled.totalDoses },
+                                "seed=$seed step=$step ($lastAction): mixed totalDoses denominators ${rows.map { it.totalDoses }.distinct()}",
+                            )
+                            assertEquals(
+                                (1..scheduled.totalDoses).toSet(),
+                                rows.map { it.doseNumber }.toSet(),
+                                "seed=$seed step=$step ($lastAction): non-contiguous doseNumbers ${rows.map { it.doseNumber }.sorted()}",
+                            )
+                        }
+                    }
                 }
 
                 for (step in 1..stepsPerSeed) {

@@ -444,4 +444,29 @@ class SettingsViewModelTest {
         assertFalse(updated.strongBypassSilentMode)
         assertTrue(updated.showDrugNamesOnLockScreen)
     }
+
+    @Test
+    fun openDebugScreenIsBlockedInReleaseAndAllowedInDebug() = runTest(dispatcher) {
+        val repo = FakeMedicationRepository()
+        val scheduler = FakeAlarmScheduler()
+        val vm = SettingsViewModel(repo, scheduler)
+        advanceUntilIdle()
+
+        // Default release build blocks debug screen navigation.
+        vm.onIntent(SettingsIntent.ClickOpenDebugScreen)
+        advanceUntilIdle()
+        assertFalse(vm.state.value.isDebugBuild)
+
+        vm.onIntent(
+            SettingsIntent.SyncPlatformEnvironment(
+                permissions = DeviceSettingsPermissions(),
+                appVersionName = "1.0.0",
+                privacyPolicyUrl = "",
+                isDebugBuild = true,
+            ),
+        )
+        assertTrue(vm.state.value.isDebugBuild)
+        vm.onIntent(SettingsIntent.ClickOpenDebugScreen)
+        assertEquals(SettingsEffect.OpenDebugScreen, vm.effect.first())
+    }
 }

@@ -27,6 +27,7 @@ import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.delay
+import zero.friends.pilllight.BuildConfig
 import zero.friends.pilllight.PillLightApplication
 import zero.friends.pilllight.core.designsystem.YakTheme
 import zero.friends.pilllight.core.model.AlarmAlertLaunch
@@ -168,7 +169,9 @@ class AlarmAlertActivity : ComponentActivity() {
         if (scheduledValue == Long.MIN_VALUE) return false
         val isSnooze = intent?.getBooleanExtra(AlarmConstants.EXTRA_IS_SNOOZE, false) == true
         val keyguardManager = ContextCompat.getSystemService(this, KeyguardManager::class.java)
-        val isLocked = keyguardManager?.isKeyguardLocked == true
+        val forceLocked = BuildConfig.DEBUG &&
+            intent?.getBooleanExtra(AlarmConstants.EXTRA_DEBUG_FORCE_LOCKED, false) == true
+        val isLocked = keyguardManager?.isKeyguardLocked == true || forceLocked
         launchState = AlarmAlertLaunch(
             scheduledAt = EpochMinute(scheduledValue),
             isSnoozeTrigger = isSnooze,

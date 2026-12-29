@@ -76,6 +76,7 @@ sealed interface OnboardingStep {
     data object Splash : OnboardingStep
     data class Permissions(
         val promptState: PermissionPromptState = PermissionPromptState.NotRequestedYet,
+        val isDebugPreview: Boolean = false,
     ) : OnboardingStep
     data object Completed : OnboardingStep
 }
@@ -114,6 +115,10 @@ sealed interface OnboardingIntent : UiIntent {
     data class OnPermissionsResult(
         val notificationGranted: Boolean,
     ) : OnboardingIntent
+
+    data object DebugReplaySplash : OnboardingIntent
+
+    data object DebugReplayOnboarding : OnboardingIntent
 }
 
 sealed interface OnboardingEffect : UiEffect {
@@ -140,7 +145,11 @@ class OnboardingViewModel : MviViewModel<OnboardingUiState, OnboardingIntent, On
 
             is OnboardingIntent.SyncInitialPermissions -> {
                 updateState {
-                    val nextStep = if (step is OnboardingStep.Permissions && intent.notificationGranted) {
+                    val nextStep = if (
+                        step is OnboardingStep.Permissions &&
+                        !step.isDebugPreview &&
+                        intent.notificationGranted
+                    ) {
                         OnboardingStep.Completed
                     } else {
                         step
@@ -188,6 +197,21 @@ class OnboardingViewModel : MviViewModel<OnboardingUiState, OnboardingIntent, On
                 }
                 if (enteredMainNow) {
                     sendEffect(OnboardingEffect.ContinueToHome)
+                }
+            }
+
+            OnboardingIntent.DebugReplaySplash -> {
+                updateState { copy(step = OnboardingStep.Splash) }
+            }
+
+            OnboardingIntent.DebugReplayOnboarding -> {
+                updateState {
+                    copy(
+                        step = OnboardingStep.Permissions(
+                            promptState = PermissionPromptState.NotRequestedYet,
+                            isDebugPreview = true,
+                        ),
+                    )
                 }
             }
         }

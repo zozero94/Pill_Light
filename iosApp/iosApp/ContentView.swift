@@ -4,7 +4,11 @@ import PillLightShared
 
 struct ComposeView: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> UIViewController {
-        MainViewControllerKt.MainViewController()
+        #if DEBUG
+        return MainViewControllerKt.MainViewController(isDebugBuild: true)
+        #else
+        return MainViewControllerKt.MainViewController(isDebugBuild: false)
+        #endif
     }
 
     func updateUIViewController(_ uiViewController: UIViewController, context: Context) {}

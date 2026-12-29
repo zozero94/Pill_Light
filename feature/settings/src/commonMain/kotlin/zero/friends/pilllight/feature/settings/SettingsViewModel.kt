@@ -116,6 +116,7 @@ class SettingsViewModel(
                         permissions = intent.permissions,
                         appVersionName = intent.appVersionName.ifBlank { appVersionName },
                         privacyPolicyUrl = intent.privacyPolicyUrl.trim(),
+                        isDebugBuild = intent.isDebugBuild,
                     )
                 }
             }
@@ -357,6 +358,13 @@ class SettingsViewModel(
 
             SettingsIntent.DismissFeedback -> {
                 updateState { copy(feedback = null) }
+            }
+
+            SettingsIntent.ClickOpenDebugScreen -> {
+                if (currentState.isDebugBuild) {
+                    stopSoundPreview()
+                    sendEffect(SettingsEffect.OpenDebugScreen)
+                }
             }
         }
     }

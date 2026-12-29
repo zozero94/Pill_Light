@@ -62,6 +62,10 @@ import zero.friends.pilllight.feature.camera.CameraEffect
 import zero.friends.pilllight.feature.camera.CameraIntent
 import zero.friends.pilllight.feature.camera.CameraScreen
 import zero.friends.pilllight.feature.camera.CameraViewModel
+import zero.friends.pilllight.feature.debug.DebugEffect
+import zero.friends.pilllight.feature.debug.DebugIntent
+import zero.friends.pilllight.feature.debug.DebugScreen
+import zero.friends.pilllight.feature.debug.DebugViewModel
 import zero.friends.pilllight.feature.durresult.DurResultEffect
 import zero.friends.pilllight.feature.durresult.DurResultIntent
 import zero.friends.pilllight.feature.durresult.DurResultScreen
@@ -116,6 +120,7 @@ private enum class AppRootRoute(val analyticsName: String) {
     CAMERA("camera"),
     DUR_RESULT("dur_result"),
     SETTINGS("settings"),
+    DEBUG("debug"),
 }
 
 private enum class MainSubRoute {
@@ -126,6 +131,7 @@ private enum class MainSubRoute {
     CAMERA,
     DUR_RESULT,
     SETTINGS,
+    DEBUG,
 }
 
 private const val MAX_SAVED_DUR_BAG_DRUGS = 20
@@ -311,6 +317,7 @@ fun PillLightApp(
     onConsumePendingAlarmSlot: (() -> Unit)? = null,
     appVersionName: String = DEFAULT_APP_VERSION_NAME,
     privacyPolicyUrl: String = "",
+    isDebugBuild: Boolean = false,
     notificationPermissionResultSeq: Int = 0,
     cameraPermissionResultSeq: Int = 0,
     onRequestNotificationPermission: (() -> Unit)? = null,
@@ -541,6 +548,7 @@ fun PillLightApp(
             MainSubRoute.CAMERA -> AppRootRoute.CAMERA
             MainSubRoute.DUR_RESULT -> AppRootRoute.DUR_RESULT
             MainSubRoute.SETTINGS -> AppRootRoute.SETTINGS
+            MainSubRoute.DEBUG -> if (isDebugBuild) AppRootRoute.DEBUG else AppRootRoute.HOME
         }
     }
 
@@ -1320,6 +1328,7 @@ fun PillLightApp(
                                     ),
                                     appVersionName = appVersionName,
                                     privacyPolicyUrl = privacyPolicyUrl,
+                                    isDebugBuild = isDebugBuild,
                                 ),
                             )
                         }
@@ -1367,6 +1376,11 @@ fun PillLightApp(
                                     is SettingsEffect.OpenExternalUrl -> {
                                         currentOnOpenExternalUrl?.invoke(eff.url)
                                     }
+                                    SettingsEffect.OpenDebugScreen -> {
+                                        if (isDebugBuild) {
+                                            mainSubRouteName = MainSubRoute.DEBUG.name
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1375,6 +1389,103 @@ fun PillLightApp(
                             state = settingsState,
                             onIntent = settingsVm::onIntent,
                         )
+                    }
+                }
+
+                AppRootRoute.DEBUG -> {
+                    if (!isDebugBuild) {
+                        LaunchedEffect(Unit) {
+                            mainSubRouteName = MainSubRoute.HOME.name
+                        }
+                    } else {
+                        val debugStoreKey = "debug"
+                        val debugScopedOwner = remember(routeStores, debugStoreKey) {
+                            routeStores.ownerFor(debugStoreKey)
+                        }
+                        DisposableEffect(routeStores, debugStoreKey) {
+                            onDispose {
+                                if (latestCurrentRoute != AppRootRoute.DEBUG) {
+                                    routeStores.clearKey(debugStoreKey)
+                                }
+                            }
+                        }
+                        CompositionLocalProvider(LocalViewModelStoreOwner provides debugScopedOwner) {
+                            val debugVm: DebugViewModel = viewModel(key = debugStoreKey) {
+                                appComponent.debugViewModelFactory()
+                            }
+                            val debugState by debugVm.state.collectAsState()
+
+                            LaunchedEffect(
+                                debugVm,
+                                initialNotificationGranted,
+                                cameraSettingsStatus,
+                                batteryOptimizationStatus,
+                                exactAlarmStatus,
+                                fullScreenIntentStatus,
+                                supportsSystemRingtonePicker,
+                                supportsFullScreenAlarm,
+                                supportsSilentModeBypass,
+                                supportsVibrateToggle,
+                                supportsLockScreenDrugPrivacyToggle,
+                            ) {
+                                debugVm.onIntent(
+                                    DebugIntent.SyncPlatformPermissions(
+                                        permissions = DeviceSettingsPermissions(
+                                            notificationGranted = initialNotificationGranted,
+                                            cameraPermission = cameraSettingsStatus,
+                                            batteryOptimization = batteryOptimizationStatus,
+                                            exactAlarm = exactAlarmStatus,
+                                            fullScreenIntent = fullScreenIntentStatus,
+                                            supportsSystemRingtonePicker = supportsSystemRingtonePicker,
+                                            supportsFullScreenAlarm = supportsFullScreenAlarm,
+                                            supportsSilentModeBypass = supportsSilentModeBypass,
+                                            supportsVibrateToggle = supportsVibrateToggle,
+                                            supportsLockScreenDrugPrivacyToggle = supportsLockScreenDrugPrivacyToggle,
+                                        ),
+                                    ),
+                                )
+                            }
+
+                            backHandler(route == currentRoute && !isQuickSearchOpen) {
+                                if (latestCurrentRoute == AppRootRoute.DEBUG) {
+                                    mainSubRouteName = MainSubRoute.SETTINGS.name
+                                }
+                            }
+
+                            LaunchedEffect(debugVm) {
+                                debugVm.effect.collect { eff ->
+                                    when (eff) {
+                                        DebugEffect.NavigateBack -> {
+                                            if (latestCurrentRoute == AppRootRoute.DEBUG) {
+                                                mainSubRouteName = MainSubRoute.SETTINGS.name
+                                            }
+                                        }
+                                        DebugEffect.NavigateToDurPreview -> {
+                                            quickSearchModal = QuickSearchModalState.Hidden
+                                            scanSessionId += 1
+                                            mainSubRouteName = MainSubRoute.DUR_RESULT.name
+                                        }
+                                        DebugEffect.ReplaySplash -> {
+                                            onboardingVm.onIntent(OnboardingIntent.DebugReplaySplash)
+                                        }
+                                        DebugEffect.ReplayOnboarding -> {
+                                            onboardingVm.onIntent(OnboardingIntent.DebugReplayOnboarding)
+                                        }
+                                        is DebugEffect.OpenSystemSettings -> {
+                                            openSystemSettings(eff.destination)
+                                        }
+                                        DebugEffect.RequestCameraPermission -> {
+                                            currentOnRequestCameraPermission?.invoke()
+                                        }
+                                    }
+                                }
+                            }
+
+                            DebugScreen(
+                                state = debugState,
+                                onIntent = debugVm::onIntent,
+                            )
+                        }
                     }
                 }
             }

@@ -149,6 +149,55 @@ class IosAlarmScheduler(
             .toSet()
     }
 
+    suspend fun getScheduledSlotMinutes(): Set<EpochMinute> = syncMutex.withLock {
+        fetchPendingRequests()
+            .map { it.identifier }
+            .filter { it.startsWith(SLOT_ID_PREFIX) && !it.contains("_r") }
+            .mapNotNull { it.removePrefix(SLOT_ID_PREFIX).toLongOrNull()?.let(::EpochMinute) }
+            .toSet()
+    }
+
+    suspend fun scheduleDebugDelayedNotification(
+        scheduledAt: EpochMinute,
+        delaySeconds: Int,
+        isSnooze: Boolean,
+        useTimeSensitive: Boolean,
+    ): Boolean = syncMutex.withLock {
+        val prefs = runCatching { medicationRepository.getAlarmPreferences() }.getOrDefault(AlarmPreferences())
+        registerCategories(prefs.snoozeMinutes)
+        val trigger = UNTimeIntervalNotificationTrigger.triggerWithTimeInterval(
+            timeInterval = delaySeconds.coerceIn(1, 60).toDouble(),
+            repeats = false,
+        )
+        val id = "$DEBUG_ID_PREFIX${scheduledAt.value}"
+        val failed = addRequestAwaiting(
+            buildRequest(
+                identifier = id,
+                scheduledAt = scheduledAt,
+                isSnooze = isSnooze,
+                isFollowUp = false,
+                preferences = prefs,
+                useTimeSensitive = useTimeSensitive,
+                trigger = trigger,
+            ),
+        )
+        if (failed && useTimeSensitive) {
+            !addRequestAwaiting(
+                buildRequest(
+                    identifier = id,
+                    scheduledAt = scheduledAt,
+                    isSnooze = isSnooze,
+                    isFollowUp = false,
+                    preferences = prefs,
+                    useTimeSensitive = false,
+                    trigger = trigger,
+                ),
+            )
+        } else {
+            !failed
+        }
+    }
+
     override suspend fun cancelSlotAlarmAndNotification(scheduledAt: EpochMinute) = syncMutex.withLock {
         val ids = listOf(
             "$SLOT_ID_PREFIX${scheduledAt.value}",
@@ -284,6 +333,7 @@ class IosAlarmScheduler(
 
         private const val SLOT_ID_PREFIX = "pilllight-slot-"
         private const val SNOOZE_ID_PREFIX = "pilllight-snooze-"
+        private const val DEBUG_ID_PREFIX = "pilllight-debug-"
         private const val MAX_SLOTS_STANDARD = 30
         private const val MAX_SLOTS_STRONG_WITH_FOLLOWUPS = 18
     }

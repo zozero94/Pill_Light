@@ -42,4 +42,14 @@ class AlarmConstantsTest {
         assertTrue(AlarmConstants.showIntentRequestCode(negative) > 0)
         assertTrue(AlarmConstants.notificationId(negative) > 0)
     }
+
+    @Test
+    fun computeRetainedSnoozesKeepsPastActiveSnoozesAndDropsExpiredOnes() {
+        val now = 29_976_000L
+        val previous = setOf(now - 1L, now - 30L, now - 120L, now - 121L)
+        val retained = AndroidAlarmScheduler.computeRetainedSnoozes(previous, now)
+
+        assertEquals(setOf(now - 1L, now - 30L, now - 120L), retained)
+        assertTrue(AndroidAlarmScheduler.computeRetainedSnoozes(emptySet(), now).isEmpty())
+    }
 }

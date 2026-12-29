@@ -13,9 +13,11 @@ import zero.friends.pilllight.data.di.createDataComponent
 import zero.friends.pilllight.domain.repository.AlarmScheduler
 import zero.friends.pilllight.domain.repository.AlarmSoundPreviewPlayer
 import zero.friends.pilllight.domain.repository.BagScannerRepository
+import zero.friends.pilllight.domain.repository.DebugToolsController
 import zero.friends.pilllight.domain.repository.DrugCatalogRepository
 import zero.friends.pilllight.domain.repository.MedicationRepository
 import zero.friends.pilllight.domain.usecase.CompleteAlarmSlotUseCase
+import zero.friends.pilllight.domain.usecase.DebugSeedUseCase
 import zero.friends.pilllight.domain.usecase.EvaluateDurSignalUseCase
 import zero.friends.pilllight.domain.usecase.LoadAlarmTriggerPayloadUseCase
 import zero.friends.pilllight.domain.usecase.ResyncUpcomingAlarmsUseCase
@@ -23,6 +25,7 @@ import zero.friends.pilllight.domain.usecase.SearchDrugsByChoseongUseCase
 import zero.friends.pilllight.domain.usecase.SnoozeAlarmSlotUseCase
 import zero.friends.pilllight.feature.alarmalert.AlarmAlertViewModel
 import zero.friends.pilllight.feature.camera.CameraViewModel
+import zero.friends.pilllight.feature.debug.DebugViewModel
 import zero.friends.pilllight.feature.durresult.DurResultViewModel
 import zero.friends.pilllight.feature.home.HomeViewModel
 import zero.friends.pilllight.feature.home.MonthlyCalendarViewModel
@@ -34,6 +37,8 @@ import zero.friends.pilllight.feature.onboarding.OnboardingViewModel
 import zero.friends.pilllight.feature.settings.SettingsViewModel
 import zero.friends.pilllight.shared.bridge.AlarmSchedulerRegistry
 import zero.friends.pilllight.shared.bridge.AlarmSoundPreviewRegistry
+import zero.friends.pilllight.shared.bridge.DebugInterceptingBagScannerRepository
+import zero.friends.pilllight.shared.bridge.DebugToolsRegistry
 import zero.friends.pilllight.shared.util.PlatformClockProvider
 
 @Component
@@ -47,7 +52,25 @@ abstract class AppComponent(
     fun provideMedicationRepository(): MedicationRepository = dataComponent.medicationRepository
 
     @Provides
-    fun provideBagScannerRepository(): BagScannerRepository = dataComponent.bagScannerRepository
+    fun provideBagScannerRepository(): BagScannerRepository =
+        DebugInterceptingBagScannerRepository(dataComponent.bagScannerRepository)
+
+    @Provides
+    fun provideDebugToolsController(): DebugToolsController =
+        DebugToolsRegistry.delegatingController()
+
+    @Provides
+    fun provideDebugSeedUseCase(
+        medicationRepository: MedicationRepository,
+        drugCatalogRepository: DrugCatalogRepository,
+        alarmScheduler: AlarmScheduler,
+        resyncUpcomingAlarmsUseCase: ResyncUpcomingAlarmsUseCase,
+    ): DebugSeedUseCase = DebugSeedUseCase(
+        medicationRepository = medicationRepository,
+        drugCatalogRepository = drugCatalogRepository,
+        alarmScheduler = alarmScheduler,
+        resyncUpcomingAlarmsUseCase = resyncUpcomingAlarmsUseCase,
+    )
 
     @Provides
     fun provideAlarmScheduler(): AlarmScheduler = AlarmSchedulerRegistry.delegatingScheduler()
@@ -215,6 +238,25 @@ abstract class AppComponent(
     )
 
     @Provides
+    fun provideDebugViewModel(
+        medicationRepository: MedicationRepository,
+        alarmScheduler: AlarmScheduler,
+        alarmSoundPreviewPlayer: AlarmSoundPreviewPlayer,
+        debugToolsController: DebugToolsController,
+        debugSeedUseCase: DebugSeedUseCase,
+        resyncUpcomingAlarmsUseCase: ResyncUpcomingAlarmsUseCase,
+        clockProvider: ClockProvider,
+    ): DebugViewModel = DebugViewModel(
+        medicationRepository = medicationRepository,
+        alarmScheduler = alarmScheduler,
+        alarmSoundPreviewPlayer = alarmSoundPreviewPlayer,
+        debugToolsController = debugToolsController,
+        debugSeedUseCase = debugSeedUseCase,
+        resyncUpcomingAlarmsUseCase = resyncUpcomingAlarmsUseCase,
+        clockProvider = clockProvider,
+    )
+
+    @Provides
     fun provideAlarmAlertViewModelFactory(
         medicationRepository: MedicationRepository,
         alarmScheduler: AlarmScheduler,
@@ -243,6 +285,7 @@ abstract class AppComponent(
     abstract val durResultViewModelFactory: () -> DurResultViewModel
     abstract val medicineSearchViewModelFactory: (Int, SearchPurpose) -> MedicineSearchViewModel
     abstract val settingsViewModelFactory: () -> SettingsViewModel
+    abstract val debugViewModelFactory: () -> DebugViewModel
     abstract val alarmAlertViewModelFactory: (AlarmAlertLaunch) -> AlarmAlertViewModel
     abstract val loadAlarmTriggerPayloadUseCase: LoadAlarmTriggerPayloadUseCase
     abstract val completeAlarmSlotUseCase: CompleteAlarmSlotUseCase

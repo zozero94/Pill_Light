@@ -39,6 +39,10 @@ object AlarmConstants {
     const val EXTRA_ALARM_VIBRATE = "extra_alarm_vibrate"
     const val EXTRA_ALARM_BYPASS_SILENT = "extra_alarm_bypass_silent"
     const val EXTRA_ALARM_SHOW_DRUGS_LOCKSCREEN = "extra_alarm_show_drugs_lockscreen"
+    const val EXTRA_DEBUG_MODE_OVERRIDE = "extra_debug_mode_override"
+    const val EXTRA_DEBUG_FORCE_LOCKED = "extra_debug_force_locked"
+
+    const val DEBUG_TRIGGER_REQUEST_CODE = 1_999_001
 
     const val PREFS_NAME = "pilllight_alarm_scheduler"
     const val KEY_SCHEDULED_SLOTS = "scheduled_slot_minutes"

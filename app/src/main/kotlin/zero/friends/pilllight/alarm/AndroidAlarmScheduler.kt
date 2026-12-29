@@ -13,7 +13,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import timber.log.Timber
+import zero.friends.pilllight.BuildConfig
 import zero.friends.pilllight.core.model.AlarmMode
+import zero.friends.pilllight.core.model.DebugAlarmFireOverride
 import zero.friends.pilllight.core.model.DoseAlarmPlan
 import zero.friends.pilllight.core.model.EpochMinute
 import zero.friends.pilllight.core.model.PrescriptionId
@@ -61,24 +63,16 @@ class AndroidAlarmScheduler(
                 cancelPendingTrigger(alarmManager, AlarmConstants.slotRequestCode(EpochMinute(removed)))
             }
 
-            // Clean up expired snoozes; if full clear (emptyList), cancel all snoozes too.
+            // Clean up only snoozes older than the retention window; active/stale snoozes are pruned
+            // against DB state by ResyncUpcomingAlarmsUseCase / CompleteAlarmSlotUseCase / cancelAll.
             val previousSnoozes = readStoredMinutes(AlarmConstants.KEY_SCHEDULED_SNOOZES)
-            val activeSlotValues = slotMinutes.mapTo(HashSet(), EpochMinute::value)
-            val retainedSnoozes = if (slotMinutes.isEmpty()) {
-                emptySet()
-            } else {
-                previousSnoozes.filterTo(HashSet()) { it >= nowMinute - 120L && it in activeSlotValues }
-            }
+            val retainedSnoozes = computeRetainedSnoozes(previousSnoozes, nowMinute)
             for (removedSnooze in previousSnoozes - retainedSnoozes) {
                 cancelPendingTrigger(alarmManager, AlarmConstants.snoozeRequestCode(EpochMinute(removedSnooze)))
                 NotificationManagerCompat.from(context).cancel(AlarmConstants.notificationId(EpochMinute(removedSnooze)))
             }
             if (retainedSnoozes != previousSnoozes) {
                 writeStoredMinutes(AlarmConstants.KEY_SCHEDULED_SNOOZES, retainedSnoozes)
-            }
-
-            if (slotMinutes.isEmpty()) {
-                AlarmRingingService.stopAny(context)
             }
 
             val canExact = AlarmManagerCompat.canScheduleExactAlarms(alarmManager)
@@ -134,6 +128,49 @@ class AndroidAlarmScheduler(
         }
     }
 
+    suspend fun getScheduledSlotMinutes(): Set<EpochMinute> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            readStoredMinutes(AlarmConstants.KEY_SCHEDULED_SLOTS)
+                .map(::EpochMinute)
+                .toSet()
+        }
+    }
+
+    suspend fun scheduleDebugDelayedAlarm(
+        scheduledAt: EpochMinute,
+        delaySeconds: Int,
+        override: DebugAlarmFireOverride,
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!BuildConfig.DEBUG) return@withContext false
+        mutex.withLock {
+            val alarmManager = ContextCompat.getSystemService(context, AlarmManager::class.java)
+                ?: return@withLock false
+            val modeOverride = when (override) {
+                DebugAlarmFireOverride.STANDARD -> AlarmMode.STANDARD
+                DebugAlarmFireOverride.STRONG -> AlarmMode.STRONG
+                DebugAlarmFireOverride.CURRENT_PREFERENCES,
+                DebugAlarmFireOverride.SNOOZE,
+                -> null
+            }
+            val effectiveMode = modeOverride
+                ?: runCatching { medicationRepository.getAlarmPreferences().mode }.getOrDefault(AlarmMode.STANDARD)
+            val isSnooze = override == DebugAlarmFireOverride.SNOOZE
+            val canExact = AlarmManagerCompat.canScheduleExactAlarms(alarmManager)
+            val triggerAtMs = clockNowEpochMillis() + delaySeconds.coerceIn(1, 60) * 1_000L
+
+            scheduleSingleTrigger(
+                alarmManager = alarmManager,
+                requestCode = AlarmConstants.DEBUG_TRIGGER_REQUEST_CODE,
+                scheduledAt = scheduledAt,
+                triggerAtMs = triggerAtMs,
+                isSnooze = isSnooze,
+                mode = effectiveMode,
+                canExact = canExact,
+                debugModeOverride = modeOverride,
+            )
+        }
+    }
+
     override suspend fun cancelSlotAlarmAndNotification(scheduledAt: EpochMinute) = withContext(Dispatchers.IO) {
         mutex.withLock {
             val alarmManager = ContextCompat.getSystemService(context, AlarmManager::class.java)
@@ -182,11 +219,15 @@ class AndroidAlarmScheduler(
         isSnooze: Boolean,
         mode: AlarmMode,
         canExact: Boolean,
+        debugModeOverride: AlarmMode? = null,
     ): Boolean {
         val triggerIntent = Intent(context, AlarmTriggerReceiver::class.java).apply {
             action = AlarmConstants.ACTION_TRIGGER_SLOT
             putExtra(AlarmConstants.EXTRA_SCHEDULED_MINUTE, scheduledAt.value)
             putExtra(AlarmConstants.EXTRA_IS_SNOOZE, isSnooze)
+            if (BuildConfig.DEBUG && debugModeOverride != null) {
+                putExtra(AlarmConstants.EXTRA_DEBUG_MODE_OVERRIDE, debugModeOverride.name)
+            }
         }
         val operation = PendingIntentCompat.getBroadcast(
             context,
@@ -271,5 +312,13 @@ class AndroidAlarmScheduler(
 
     companion object {
         const val MAX_SCHEDULED_SLOTS = 30
+        private const val SNOOZE_RETENTION_WINDOW_MINUTES = 120L
+
+        internal fun computeRetainedSnoozes(
+            previousSnoozes: Set<Long>,
+            nowMinute: Long,
+        ): Set<Long> = previousSnoozes.filterTo(HashSet()) {
+            it >= nowMinute - SNOOZE_RETENTION_WINDOW_MINUTES
+        }
     }
 }

@@ -12,7 +12,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
+import zero.friends.pilllight.BuildConfig
 import zero.friends.pilllight.PillLightApplication
+import zero.friends.pilllight.core.model.AlarmMode
 import zero.friends.pilllight.core.model.EpochMinute
 import zero.friends.pilllight.shared.bridge.AnalyticsRegistry
 
@@ -37,11 +39,22 @@ class AlarmTriggerReceiver : BroadcastReceiver() {
                     AlarmChannelInitializer.ensureChannels(context)
                     val payload = app.appComponent.loadAlarmTriggerPayloadUseCase(scheduledAt)
                     if (payload != null) {
+                        val effectivePreferences = if (BuildConfig.DEBUG) {
+                            val overrideRaw = intent.getStringExtra(AlarmConstants.EXTRA_DEBUG_MODE_OVERRIDE)
+                            val overrideMode = AlarmMode.entries.firstOrNull { it.name == overrideRaw }
+                            if (overrideMode != null) {
+                                payload.preferences.copy(mode = overrideMode)
+                            } else {
+                                payload.preferences
+                            }
+                        } else {
+                            payload.preferences
+                        }
                         val serviceIntent = AlarmRingingService.startIntent(
                             context = context,
                             scheduledAt = scheduledAt,
                             isSnooze = isSnooze,
-                            preferences = payload.preferences,
+                            preferences = effectivePreferences,
                             summaryText = payload.drugSummaryText,
                             drugCount = payload.drugCount,
                             mealRelation = payload.mealRelation,
@@ -64,7 +77,7 @@ class AlarmTriggerReceiver : BroadcastReceiver() {
                                 context = context,
                                 scheduledAt = scheduledAt,
                                 isSnoozeTrigger = isSnooze,
-                                preferences = payload.preferences,
+                                preferences = effectivePreferences,
                                 drugSummaryText = payload.drugSummaryText,
                                 drugCount = payload.drugCount,
                                 mealRelation = payload.mealRelation,

@@ -16,6 +16,7 @@ import zero.friends.pilllight.analytics.AndroidAnalyticsTracker
 import zero.friends.pilllight.camera.AndroidCameraPreviewProvider
 import zero.friends.pilllight.core.model.EpochMinute
 import zero.friends.pilllight.data.source.initDatabaseContext
+import zero.friends.pilllight.debug.AndroidDebugToolsController
 import zero.friends.pilllight.di.AndroidAppComponent
 import zero.friends.pilllight.di.create
 import zero.friends.pilllight.shared.bridge.AlarmSchedulerRegistry
@@ -23,6 +24,7 @@ import zero.friends.pilllight.shared.bridge.AlarmSoundPreviewRegistry
 import zero.friends.pilllight.shared.bridge.AnalyticsRegistry
 import zero.friends.pilllight.shared.bridge.BannerAdSlotRegistry
 import zero.friends.pilllight.shared.bridge.CameraPreviewRegistry
+import zero.friends.pilllight.shared.bridge.DebugToolsRegistry
 import zero.friends.pilllight.shared.di.AppComponent
 import zero.friends.pilllight.shared.di.createAppComponent
 
@@ -33,6 +35,9 @@ class PillLightApplication : Application() {
         private set
 
     lateinit var androidAppComponent: AndroidAppComponent
+        private set
+
+    lateinit var androidAlarmScheduler: AndroidAlarmScheduler
         private set
 
     override fun onCreate() {
@@ -48,16 +53,24 @@ class PillLightApplication : Application() {
         appComponent = createAppComponent()
         androidAppComponent = AndroidAppComponent::class.create(appComponent.dataComponent, this)
 
-        AlarmSchedulerRegistry.install(
-            AndroidAlarmScheduler(
-                context = this,
-                medicationRepository = appComponent.dataComponent.medicationRepository,
-            ),
+        androidAlarmScheduler = AndroidAlarmScheduler(
+            context = this,
+            medicationRepository = appComponent.dataComponent.medicationRepository,
         )
+        AlarmSchedulerRegistry.install(androidAlarmScheduler)
         AlarmSoundPreviewRegistry.install(AndroidAlarmSoundPlayer(this))
         AnalyticsRegistry.install(AndroidAnalyticsTracker(this))
         BannerAdSlotRegistry.install(AndroidBannerAdSlotProvider())
         CameraPreviewRegistry.install(AndroidCameraPreviewProvider())
+        if (BuildConfig.DEBUG) {
+            DebugToolsRegistry.install(
+                AndroidDebugToolsController(
+                    context = this,
+                    androidAlarmScheduler = androidAlarmScheduler,
+                    loadAlarmTriggerPayloadUseCase = appComponent.loadAlarmTriggerPayloadUseCase,
+                ),
+            )
+        }
         MobileAdsSdkInitializer.ensureInitialized(this)
 
         appScope.launch {

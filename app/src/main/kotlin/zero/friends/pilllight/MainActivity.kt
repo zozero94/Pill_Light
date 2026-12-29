@@ -146,6 +146,7 @@ class MainActivity : ComponentActivity() {
                     fullScreenIntentStatus = fullScreenIntentState,
                     supportsSystemRingtonePicker = true,
                     appVersionName = BuildConfig.VERSION_NAME,
+                    isDebugBuild = BuildConfig.DEBUG,
                     notificationPermissionResultSeq = notificationPermissionResultSeq,
                     cameraPermissionResultSeq = cameraPermissionResultSeq,
                     onRequestNotificationPermission = {

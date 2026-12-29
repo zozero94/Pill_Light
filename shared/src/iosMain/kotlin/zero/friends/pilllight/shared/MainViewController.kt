@@ -12,6 +12,7 @@ import androidx.compose.ui.window.ComposeUIViewController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import platform.AVFoundation.AVAuthorizationStatusAuthorized
 import platform.AVFoundation.AVAuthorizationStatusDenied
@@ -45,14 +46,17 @@ import zero.friends.pilllight.core.model.BatteryOptimizationStatus
 import zero.friends.pilllight.core.model.CameraPermissionStatus
 import zero.friends.pilllight.core.model.DEFAULT_APP_VERSION_NAME
 import zero.friends.pilllight.core.model.EpochMinute
+import zero.friends.pilllight.core.model.PendingAlarmAlert
 import zero.friends.pilllight.core.model.SystemSettingsDestination
 import zero.friends.pilllight.core.model.isSafeExternalWebUrl
 import zero.friends.pilllight.shared.bridge.AlarmSchedulerRegistry
 import zero.friends.pilllight.shared.bridge.AlarmSoundPreviewRegistry
 import zero.friends.pilllight.shared.bridge.CameraPreviewRegistry
+import zero.friends.pilllight.shared.bridge.DebugToolsRegistry
 import zero.friends.pilllight.shared.bridge.IosAlarmScheduler
 import zero.friends.pilllight.shared.bridge.IosAlarmSoundPlayer
 import zero.friends.pilllight.shared.bridge.IosCameraPreviewProvider
+import zero.friends.pilllight.shared.bridge.IosDebugToolsController
 import zero.friends.pilllight.shared.bridge.IosNotificationDelegate
 import zero.friends.pilllight.shared.bridge.NoOpCameraPreviewProvider
 import zero.friends.pilllight.shared.di.AppComponent
@@ -60,6 +64,8 @@ import zero.friends.pilllight.shared.di.createAppComponent
 
 internal val sharedAppComponent: AppComponent by lazy { createAppComponent() }
 private val iosBootstrapScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+private val iosDebugPendingAlarmSlot = MutableStateFlow<PendingAlarmAlert?>(null)
+private var iosAlarmScheduler: IosAlarmScheduler? = null
 private var iosNotificationDelegate: IosNotificationDelegate? = null
 private var iosBridgesInstalled: Boolean = false
 
@@ -69,6 +75,7 @@ fun initializeIosAlarmBridge() {
     iosBridgesInstalled = true
     val repo = sharedAppComponent.dataComponent.medicationRepository
     val scheduler = IosAlarmScheduler(repo)
+    iosAlarmScheduler = scheduler
     scheduler.registerCategories()
     AlarmSchedulerRegistry.install(scheduler)
     AlarmSoundPreviewRegistry.install(IosAlarmSoundPlayer())
@@ -90,11 +97,25 @@ fun initializeIosAlarmBridge() {
 }
 
 @Suppress("unused")
-fun MainViewController(): UIViewController {
+fun MainViewController(isDebugBuild: Boolean = false): UIViewController {
     if (CameraPreviewRegistry.current() === NoOpCameraPreviewProvider) {
         CameraPreviewRegistry.install(IosCameraPreviewProvider)
     }
     initializeIosAlarmBridge()
+    if (isDebugBuild) {
+        val scheduler = iosAlarmScheduler
+        if (scheduler != null) {
+            DebugToolsRegistry.install(
+                IosDebugToolsController(
+                    iosAlarmScheduler = scheduler,
+                    medicationRepository = sharedAppComponent.dataComponent.medicationRepository,
+                    onOpenInAppAlertPreview = { alert -> iosDebugPendingAlarmSlot.value = alert },
+                ),
+            )
+        }
+    } else {
+        DebugToolsRegistry.reset()
+    }
     return ComposeUIViewController(
         configure = {
             enforceStrictPlistSanityCheck = false
@@ -150,7 +171,9 @@ fun MainViewController(): UIViewController {
                 ?: DEFAULT_APP_VERSION_NAME
         }
         val delegate = iosNotificationDelegate
-        val pendingAlarmSlot = delegate?.pendingAlarmSlot?.collectAsState()?.value
+        val delegatePendingAlarm = delegate?.pendingAlarmSlot?.collectAsState()?.value
+        val debugPendingAlarm = if (isDebugBuild) iosDebugPendingAlarmSlot.collectAsState().value else null
+        val pendingAlarmSlot = debugPendingAlarm ?: delegatePendingAlarm
 
         PillLightApp(
             appComponent = sharedAppComponent,
@@ -164,8 +187,15 @@ fun MainViewController(): UIViewController {
             supportsVibrateToggle = false,
             supportsLockScreenDrugPrivacyToggle = false,
             pendingAlarmSlot = pendingAlarmSlot,
-            onConsumePendingAlarmSlot = { delegate?.consumePendingAlarmSlot() },
+            onConsumePendingAlarmSlot = {
+                if (debugPendingAlarm != null) {
+                    iosDebugPendingAlarmSlot.value = null
+                } else {
+                    delegate?.consumePendingAlarmSlot()
+                }
+            },
             appVersionName = appVersionName,
+            isDebugBuild = isDebugBuild,
             notificationPermissionResultSeq = notificationPermissionResultSeq,
             cameraPermissionResultSeq = cameraPermissionResultSeq,
             onRequestNotificationPermission = {
