@@ -92,6 +92,8 @@ import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import zero.friends.pilllight.core.designsystem.CapturedBagThumbnail
+import zero.friends.pilllight.core.designsystem.CapturedBagZoomDialog
 import zero.friends.pilllight.core.designsystem.DurRouletteLottie
 import zero.friends.pilllight.core.designsystem.DurRoulettePhase
 import zero.friends.pilllight.core.designsystem.PillThumbnail
@@ -149,6 +151,7 @@ sealed interface DurSheetState {
     data object Hidden : DurSheetState
     data object CustomSchedule : DurSheetState
     data object MixedDosageGuideDialog : DurSheetState
+    data object CapturedBagPreview : DurSheetState
 }
 
 private fun DurAlert.isRegistrationBlocking(): Boolean =
@@ -245,6 +248,7 @@ data class DurResultUiState(
     val phase: DurAnalysisPhase = DurAnalysisPhase.Idle,
     val sheetState: DurSheetState = DurSheetState.Hidden,
     val todayEpochDay: Long = 0L,
+    val currentMinuteOfDay: Int? = null,
 ) : UiState {
     val evaluatedContent: DurEvaluatedContent?
         get() = when (val p = phase) {
@@ -318,6 +322,8 @@ sealed interface DurResultIntent : UiIntent {
     data class ApplyCustomSchedule(val spec: CustomScheduleSpec) : DurResultIntent
     data object OpenMixedDosageGuide : DurResultIntent
     data object DismissMixedDosageGuide : DurResultIntent
+    data object OpenCapturedBagPreview : DurResultIntent
+    data object DismissCapturedBagPreview : DurResultIntent
     data object DismissTooltip : DurResultIntent
     data class RemoveRecognizedDrug(val itemSeq: ItemSeq) : DurResultIntent
     data object RequestAddDrug : DurResultIntent
@@ -373,11 +379,18 @@ class DurResultViewModel(
             is DurResultIntent.SelectFirstDoseSlot -> selectSlot(intent.slot)
             DurResultIntent.OpenCustomScheduleSheet -> {
                 if (currentState.phase is DurAnalysisPhase.RegisteringAlarms || currentState.prescription == null) return
+                val hm = clockProvider.currentHourMinute()
                 val todayDay = DoseScheduleCalculator.todayLocalEpochDay(
                     clockProvider.nowEpochMinutes(),
-                    clockProvider.currentHourMinute(),
+                    hm,
                 )
-                updateState { copy(sheetState = DurSheetState.CustomSchedule, todayEpochDay = todayDay) }
+                updateState {
+                    copy(
+                        sheetState = DurSheetState.CustomSchedule,
+                        todayEpochDay = todayDay,
+                        currentMinuteOfDay = hm.first * 60 + hm.second,
+                    )
+                }
             }
             DurResultIntent.DismissCustomScheduleSheet -> {
                 updateState { copy(sheetState = DurSheetState.Hidden) }
@@ -389,6 +402,17 @@ class DurResultViewModel(
             }
             DurResultIntent.DismissMixedDosageGuide -> {
                 if (currentState.sheetState is DurSheetState.MixedDosageGuideDialog) {
+                    updateState { copy(sheetState = DurSheetState.Hidden) }
+                }
+            }
+            DurResultIntent.OpenCapturedBagPreview -> {
+                if (currentState.phase is DurAnalysisPhase.RegisteringAlarms) return
+                val hasImage = currentState.prescription?.capturedBagImage?.bytes?.isNotEmpty() == true
+                if (!hasImage) return
+                updateState { copy(sheetState = DurSheetState.CapturedBagPreview) }
+            }
+            DurResultIntent.DismissCapturedBagPreview -> {
+                if (currentState.sheetState is DurSheetState.CapturedBagPreview) {
                     updateState { copy(sheetState = DurSheetState.Hidden) }
                 }
             }
@@ -519,6 +543,7 @@ class DurResultViewModel(
                         copy(
                             phase = DurAnalysisPhase.SpinningToResult(content = content, generation = generation),
                             todayEpochDay = todayDay,
+                            currentMinuteOfDay = hour * 60 + minute,
                         )
                     } else {
                         this
@@ -1105,21 +1130,39 @@ fun DurResultScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Column(
-                                    modifier = Modifier.padding(top = 4.dp, start = 4.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                val capturedBytes = state.prescription?.capturedBagImage?.bytes?.takeIf { it.isNotEmpty() }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 4.dp, start = 4.dp, end = 4.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Text(
-                                        text = "인식된 약봉투 약품 (${drugs.size}종)",
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = YakColors.TextPrimary,
-                                    )
-                                    Text(
-                                        text = "빠진 약은 추가하고 잘못 들어온 약은 제외해 주세요",
-                                        fontSize = 12.sp,
-                                        color = YakColors.TextMuted,
-                                    )
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(end = if (capturedBytes != null) 12.dp else 0.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = "인식된 약봉투 약품 (${drugs.size}종)",
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = YakColors.TextPrimary,
+                                        )
+                                        Text(
+                                            text = "빠진 약은 추가하고 잘못 들어온 약은 제외해 주세요",
+                                            fontSize = 12.sp,
+                                            color = YakColors.TextMuted,
+                                        )
+                                    }
+                                    if (capturedBytes != null) {
+                                        CapturedBagThumbnail(
+                                            imageBytes = capturedBytes,
+                                            enabled = !state.isRegisteringAlarms,
+                                            onClick = { onIntent(DurResultIntent.OpenCapturedBagPreview) },
+                                        )
+                                    }
                                 }
                                 drugs.forEach { drug ->
                                     ScannedDrugCard(
@@ -1178,6 +1221,7 @@ fun DurResultScreen(
             YakCustomScheduleScreen(
                 todayEpochDay = state.todayEpochDay,
                 initialSpec = initialSpec,
+                currentMinuteOfDay = state.currentMinuteOfDay,
                 onApply = { spec -> onIntent(DurResultIntent.ApplyCustomSchedule(spec)) },
                 onBack = { onIntent(DurResultIntent.DismissCustomScheduleSheet) },
             )
@@ -1225,6 +1269,16 @@ fun DurResultScreen(
                 shape = RoundedCornerShape(20.dp),
                 backgroundColor = YakColors.CardWhite,
             )
+        }
+
+        if (state.sheetState is DurSheetState.CapturedBagPreview) {
+            val previewBytes = state.prescription?.capturedBagImage?.bytes?.takeIf { it.isNotEmpty() }
+            if (previewBytes != null) {
+                CapturedBagZoomDialog(
+                    imageBytes = previewBytes,
+                    onDismiss = { onIntent(DurResultIntent.DismissCapturedBagPreview) },
+                )
+            }
         }
     }
 }

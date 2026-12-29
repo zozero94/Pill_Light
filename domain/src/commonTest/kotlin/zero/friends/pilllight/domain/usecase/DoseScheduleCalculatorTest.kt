@@ -364,4 +364,55 @@ class DoseScheduleCalculatorTest {
             plan.alarmEpochMinutes,
         )
     }
+
+    @Test
+    fun resolveEffectiveStartDayOffsetUsesEarliestPendingAlarmRelativeToToday() {
+        val day0Start = 20_814L * 1440L
+        val now = EpochMinute(day0Start + 11 * 60L + 45L)
+        val localHm = 11 to 45
+
+        assertEquals(
+            0,
+            DoseScheduleCalculator.resolveEffectiveStartDayOffset(
+                pendingAlarms = listOf(EpochMinute(day0Start + 12 * 60L)),
+                now = now,
+                localHourMinute = localHm,
+            ),
+        )
+        assertEquals(
+            0,
+            DoseScheduleCalculator.resolveEffectiveStartDayOffset(
+                pendingAlarms = listOf(EpochMinute(day0Start - 1440L + 9 * 60L)),
+                now = now,
+                localHourMinute = localHm,
+            ),
+        )
+        assertEquals(
+            1,
+            DoseScheduleCalculator.resolveEffectiveStartDayOffset(
+                pendingAlarms = listOf(
+                    EpochMinute(day0Start + 2 * 1440L + 12 * 60L),
+                    EpochMinute(day0Start + 1440L + 12 * 60L),
+                ),
+                now = now,
+                localHourMinute = localHm,
+            ),
+        )
+        assertEquals(
+            3,
+            DoseScheduleCalculator.resolveEffectiveStartDayOffset(
+                pendingAlarms = listOf(EpochMinute(day0Start + 3 * 1440L + 8 * 60L)),
+                now = now,
+                localHourMinute = localHm,
+            ),
+        )
+        assertEquals(
+            0,
+            DoseScheduleCalculator.resolveEffectiveStartDayOffset(
+                pendingAlarms = emptyList(),
+                now = now,
+                localHourMinute = localHm,
+            ),
+        )
+    }
 }

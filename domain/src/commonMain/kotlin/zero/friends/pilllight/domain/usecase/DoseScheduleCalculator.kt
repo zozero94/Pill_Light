@@ -483,6 +483,25 @@ object DoseScheduleCalculator {
         }
     }
 
+    /**
+     * Computes the live relative startDayOffset from [pendingAlarms] relative to today's local date.
+     * Prevents a persisted historical `startDayOffset` (e.g. `1` saved two days ago) from sticking
+     * to "tomorrow" forever when the user later opens schedule editing.
+     */
+    fun resolveEffectiveStartDayOffset(
+        pendingAlarms: List<EpochMinute>,
+        now: EpochMinute,
+        localHourMinute: Pair<Int, Int>,
+    ): Int {
+        val earliestPending = pendingAlarms.minOrNull() ?: return 0
+        val (todayStart, _) = resolveLocalDayAnchor(now, localHourMinute)
+        val todayDay = todayLocalEpochDay(now, localHourMinute)
+        val earliestDay = todayDay + resolveLocalDayTime(earliestPending, todayStart).dayDelta
+        return (earliestDay - todayDay)
+            .toInt()
+            .coerceIn(0, CustomScheduleSpec.MAX_START_DAY_OFFSET)
+    }
+
     fun formatMinuteOfDayKorean(minuteOfDay: Int): String = formatKoreanClockMinute(minuteOfDay)
 
     fun formatSlotScheduleLabel(

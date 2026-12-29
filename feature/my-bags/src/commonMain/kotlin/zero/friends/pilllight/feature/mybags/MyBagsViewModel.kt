@@ -22,6 +22,7 @@ import zero.friends.pilllight.domain.repository.AlarmScheduler
 import zero.friends.pilllight.domain.repository.MedicationRepository
 import zero.friends.pilllight.domain.usecase.DoseScheduleCalculator
 import zero.friends.pilllight.domain.usecase.EvaluateDurSignalUseCase
+import zero.friends.pilllight.domain.usecase.ResyncUpcomingAlarmsUseCase
 import zero.friends.pilllight.domain.usecase.resolveDefaultBagTitle
 
 class MyBagsViewModel(
@@ -400,8 +401,7 @@ class MyBagsViewModel(
 
     private suspend fun syncUpcomingAlarms(nowMin: EpochMinute) {
         val scheduler = alarmScheduler ?: return
-        val upcomingSlots = medicationRepository.getUpcomingPendingAlarmMinutes(nowMin)
-        scheduler.syncUnifiedSlotAlarms(upcomingSlots)
+        ResyncUpcomingAlarmsUseCase(medicationRepository, scheduler)(nowMin)
     }
 
     private suspend fun rebuildState(

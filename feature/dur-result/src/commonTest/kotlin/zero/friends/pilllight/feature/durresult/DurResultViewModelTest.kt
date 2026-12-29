@@ -1,5 +1,6 @@
 package zero.friends.pilllight.feature.durresult
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
@@ -8,9 +9,11 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import zero.friends.pilllight.core.model.ActiveMedication
+import zero.friends.pilllight.core.model.CapturedBagImage
 import zero.friends.pilllight.core.model.BagScanStage
 import zero.friends.pilllight.core.model.DosageSchedule
 import zero.friends.pilllight.core.model.BagDrugRef
@@ -30,6 +33,7 @@ import zero.friends.pilllight.core.testing.FakeBagScannerRepository
 import zero.friends.pilllight.core.testing.FakeClockProvider
 import zero.friends.pilllight.core.testing.FakeDrugCatalogRepository
 import zero.friends.pilllight.core.testing.FakeMedicationRepository
+import zero.friends.pilllight.domain.repository.MedicationRepository
 import zero.friends.pilllight.domain.repository.BagScannerRepository
 import zero.friends.pilllight.domain.usecase.EvaluateDurSignalUseCase
 import kotlin.test.AfterTest
@@ -1143,5 +1147,170 @@ class DurResultViewModelTest {
             ),
             effects,
         )
+    }
+
+    @Test
+    fun capturedBagPreviewTransitionsAndPersistsAcrossDrugMutations() = runTest(dispatcher) {
+        val previewBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 1, 2, 3)
+        val vm = DurResultViewModel(
+            bagScannerRepository = FakeBagScannerRepository(
+                ScannedPrescription(
+                    drugs = listOf(DrugSummary(ItemSeq("1"), "펠루비서방정")),
+                    dailyCount = 2,
+                    totalDays = 7,
+                    capturedBagImage = CapturedBagImage(previewBytes),
+                ),
+            ),
+            medicationRepository = FakeMedicationRepository(),
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(10 * 60L), hour = 10, minute = 0),
+        )
+        vm.onIntent(DurResultIntent.StartAnalysis)
+        advanceUntilIdle()
+        vm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+        advanceUntilIdle()
+
+        vm.onIntent(DurResultIntent.OpenCapturedBagPreview)
+        assertEquals(DurSheetState.CapturedBagPreview, vm.state.value.sheetState)
+
+        vm.onIntent(DurResultIntent.DismissCapturedBagPreview)
+        assertEquals(DurSheetState.Hidden, vm.state.value.sheetState)
+
+        vm.onIntent(DurResultIntent.AddRecognizedDrug(DrugSummary(ItemSeq("2"), "위캡정10밀리그램")))
+        advanceUntilIdle()
+        vm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+        advanceUntilIdle()
+
+        assertEquals(CapturedBagImage(previewBytes), vm.state.value.prescription?.capturedBagImage)
+    }
+
+    @Test
+    fun openCapturedBagPreviewIsIgnoredWhenImageIsNull() = runTest(dispatcher) {
+        val vm = DurResultViewModel(
+            bagScannerRepository = FakeBagScannerRepository(
+                ScannedPrescription(
+                    drugs = listOf(DrugSummary(ItemSeq("1"), "펠루비서방정")),
+                    dailyCount = 2,
+                    totalDays = 7,
+                    capturedBagImage = null,
+                ),
+            ),
+            medicationRepository = FakeMedicationRepository(),
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(10 * 60L), hour = 10, minute = 0),
+        )
+        vm.onIntent(DurResultIntent.StartAnalysis)
+        advanceUntilIdle()
+        vm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+        advanceUntilIdle()
+
+        vm.onIntent(DurResultIntent.OpenCapturedBagPreview)
+        assertEquals(DurSheetState.Hidden, vm.state.value.sheetState)
+    }
+
+    @Test
+    fun capturedBagPreviewGuardsEmptyBytesRegisteringStateOtherSheetsAndSurvivesReplaceRemove() = runTest(dispatcher) {
+        val emptyVm = DurResultViewModel(
+            bagScannerRepository = FakeBagScannerRepository(
+                ScannedPrescription(
+                    drugs = listOf(DrugSummary(ItemSeq("1"), "펠루비서방정")),
+                    dailyCount = 2,
+                    totalDays = 7,
+                    capturedBagImage = CapturedBagImage(ByteArray(0)),
+                ),
+            ),
+            medicationRepository = FakeMedicationRepository(),
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(10 * 60L), hour = 10, minute = 0),
+        )
+        emptyVm.onIntent(DurResultIntent.StartAnalysis)
+        advanceUntilIdle()
+        emptyVm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+        advanceUntilIdle()
+        emptyVm.onIntent(DurResultIntent.OpenCapturedBagPreview)
+        assertEquals(DurSheetState.Hidden, emptyVm.state.value.sheetState)
+
+        val previewBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 9, 8, 7)
+        val vm = DurResultViewModel(
+            bagScannerRepository = FakeBagScannerRepository(
+                ScannedPrescription(
+                    drugs = listOf(
+                        DrugSummary(ItemSeq("1"), "펠루비서방정"),
+                        DrugSummary(ItemSeq("2"), "조인스정200밀리그램"),
+                    ),
+                    dailyCount = 2,
+                    totalDays = 7,
+                    capturedBagImage = CapturedBagImage(previewBytes),
+                ),
+            ),
+            medicationRepository = FakeMedicationRepository(),
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(10 * 60L), hour = 10, minute = 0),
+        )
+        vm.onIntent(DurResultIntent.StartAnalysis)
+        advanceUntilIdle()
+        vm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+        advanceUntilIdle()
+
+        // 등록 진행 중(RegisteringAlarms)에는 원본 약봉투 미리보기가 열리지 않아야 함
+        val gate = CompletableDeferred<Unit>()
+        val gatedRepo = object : MedicationRepository by FakeMedicationRepository() {
+            override suspend fun registerPrescriptionSchedule(
+                medications: List<ActiveMedication>,
+                alarmEpochMinutes: List<EpochMinute>,
+                mealRelation: String,
+            ) {
+                gate.await()
+            }
+        }
+        val registeringVm = DurResultViewModel(
+            bagScannerRepository = FakeBagScannerRepository(
+                ScannedPrescription(
+                    drugs = listOf(DrugSummary(ItemSeq("1"), "펠루비서방정")),
+                    dailyCount = 2,
+                    totalDays = 7,
+                    capturedBagImage = CapturedBagImage(previewBytes),
+                ),
+            ),
+            medicationRepository = gatedRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(10 * 60L), hour = 10, minute = 0),
+        )
+        registeringVm.onIntent(DurResultIntent.StartAnalysis)
+        advanceUntilIdle()
+        registeringVm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+        advanceUntilIdle()
+        registeringVm.onIntent(DurResultIntent.ConfirmRegisterAlarms)
+        runCurrent()
+        assertTrue(registeringVm.state.value.phase is DurAnalysisPhase.RegisteringAlarms)
+        registeringVm.onIntent(DurResultIntent.OpenCapturedBagPreview)
+        assertEquals(DurSheetState.Hidden, registeringVm.state.value.sheetState)
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        // 다른 시트가 열린 상태에서 DismissCapturedBagPreview는 무시되어야 함
+        vm.onIntent(DurResultIntent.OpenCustomScheduleSheet)
+        assertEquals(DurSheetState.CustomSchedule, vm.state.value.sheetState)
+        vm.onIntent(DurResultIntent.DismissCapturedBagPreview)
+        assertEquals(DurSheetState.CustomSchedule, vm.state.value.sheetState)
+        vm.onIntent(DurResultIntent.DismissCustomScheduleSheet)
+
+        // 교체·제외 후에도 원본 약봉투 이미지는 유지되어야 함
+        vm.onIntent(DurResultIntent.ReplaceRecognizedDrug(ItemSeq("1"), DrugSummary(ItemSeq("3"), "위캡정10밀리그램")))
+        advanceUntilIdle()
+        vm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+        advanceUntilIdle()
+        assertEquals(CapturedBagImage(previewBytes), vm.state.value.prescription?.capturedBagImage)
+
+        vm.onIntent(DurResultIntent.RemoveRecognizedDrug(ItemSeq("2")))
+        advanceUntilIdle()
+        vm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+        advanceUntilIdle()
+        assertEquals(CapturedBagImage(previewBytes), vm.state.value.prescription?.capturedBagImage)
     }
 }

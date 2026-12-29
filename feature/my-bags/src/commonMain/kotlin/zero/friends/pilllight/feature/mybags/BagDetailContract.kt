@@ -38,6 +38,7 @@ data class BagDetailUiState(
     val alarmTimesSummary: String = "",
     val savedScheduleSpec: CustomScheduleSpec? = null,
     val todayEpochDay: Long = 0L,
+    val currentMinuteOfDay: Int? = null,
     val primaryPrescriptionId: PrescriptionId = PrescriptionId(""),
     val sheetState: BagDetailSheetState = BagDetailSheetState.Hidden,
     val feedbackBanner: String? = null,

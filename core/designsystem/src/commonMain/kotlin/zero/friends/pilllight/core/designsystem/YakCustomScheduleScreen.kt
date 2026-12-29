@@ -85,6 +85,7 @@ import zero.friends.pilllight.core.model.epochDayToCivilDate
 import zero.friends.pilllight.core.model.evaluateWindowPreview
 import zero.friends.pilllight.core.model.formatKoreanClockMinute
 import zero.friends.pilllight.core.model.formatMonthDayShortKorean
+import zero.friends.pilllight.core.model.hasRemainingSlotToday
 
 private val DEFAULT_ADDITIONAL_SLOT_GAP_MINUTES: Int = 3.hours.inWholeMinutes.toInt()
 private val LATEST_PICKER_MINUTE_OF_DAY: Int = clockTime(23, 59).inWholeMinutes.toInt()
@@ -105,6 +106,11 @@ private enum class RecurrenceTab(val label: String, val tagSuffix: String) {
     DAILY("매일", "daily"),
     WEEKLY("매주", "weekly"),
     INTERVAL("간격", "interval"),
+}
+
+private enum class StartDaySelectionMode {
+    AUTO,
+    MANUAL,
 }
 
 private fun seedSixSlotTimes(initialSpec: CustomScheduleSpec): List<Int> {
@@ -155,6 +161,7 @@ private fun pickNextNonCollidingSlotMinute(
 fun YakCustomScheduleScreen(
     todayEpochDay: Long,
     initialSpec: CustomScheduleSpec = CustomScheduleSpec(),
+    currentMinuteOfDay: Int? = null,
     onApply: (CustomScheduleSpec) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -163,10 +170,27 @@ fun YakCustomScheduleScreen(
         "${initialSpec.startDayOffset}|${initialSpec.totalDays}|${initialSpec.recurrence}|" +
             initialSpec.dailyTimesMinuteOfDay.joinToString(",")
     }
+    val initialClampedOffset = initialSpec.startDayOffset.coerceIn(0, CustomScheduleSpec.MAX_START_DAY_OFFSET)
+    val initialSeededTimes = seedSixSlotTimes(initialSpec)
+    val initialActiveTimes = initialSeededTimes.take(
+        initialSpec.dailyCount.coerceIn(1, CustomScheduleSpec.MAX_DAILY_COUNT),
+    )
+    val initialCanStartToday = hasRemainingSlotToday(initialActiveTimes, currentMinuteOfDay)
+    val initialEffectiveOffset = if (initialClampedOffset == 0 && !initialCanStartToday) 1 else initialClampedOffset
+    val initialSelectionMode = if (initialClampedOffset >= 1) {
+        StartDaySelectionMode.MANUAL
+    } else {
+        StartDaySelectionMode.AUTO
+    }
 
     var startDayOffset by rememberSaveable(initialSpecKey) {
-        mutableIntStateOf(initialSpec.startDayOffset.coerceIn(0, CustomScheduleSpec.MAX_START_DAY_OFFSET))
+        mutableIntStateOf(initialEffectiveOffset)
     }
+    var startDaySelectionModeName by rememberSaveable(initialSpecKey) {
+        mutableStateOf(initialSelectionMode.name)
+    }
+    val startDaySelectionMode = StartDaySelectionMode.entries
+        .firstOrNull { it.name == startDaySelectionModeName } ?: StartDaySelectionMode.AUTO
     var totalDays by rememberSaveable(initialSpecKey) {
         mutableIntStateOf(initialSpec.totalDays.coerceIn(1, CustomScheduleSpec.MAX_TOTAL_DAYS))
     }
@@ -186,9 +210,8 @@ fun YakCustomScheduleScreen(
             ?.filter { it in 0..6 }
             ?.toSet()
             .orEmpty()
-        val clampedOffset = initialSpec.startDayOffset.coerceIn(0, CustomScheduleSpec.MAX_START_DAY_OFFSET)
         mutableStateOf(
-            initialSet.ifEmpty { setOf(dayOfWeekSunday0(todayEpochDay + clampedOffset.toLong())) },
+            initialSet.ifEmpty { setOf(dayOfWeekSunday0(todayEpochDay + initialEffectiveOffset.toLong())) },
         )
     }
     var intervalDays by rememberSaveable(initialSpecKey) {
@@ -201,12 +224,13 @@ fun YakCustomScheduleScreen(
         mutableIntStateOf(initialSpec.dailyCount.coerceIn(1, CustomScheduleSpec.MAX_DAILY_COUNT))
     }
     var timesList by rememberSaveable(initialSpecKey, stateSaver = IntListSaver) {
-        mutableStateOf(seedSixSlotTimes(initialSpec))
+        mutableStateOf(initialSeededTimes)
     }
 
     var showCalendarDialog by rememberSaveable { mutableStateOf(false) }
     var editingSlotIndex by rememberSaveable { mutableIntStateOf(-1) }
 
+    val canStartToday = hasRemainingSlotToday(timesList.take(dailyCount), currentMinuteOfDay)
     val startEpochDay = todayEpochDay + startDayOffset.toLong()
     val activeRecurrence: DoseRecurrence = remember(selectedTab, selectedWeekdays, intervalDays, startEpochDay) {
         when (selectedTab) {
@@ -224,6 +248,27 @@ fun YakCustomScheduleScreen(
             totalDays = totalDays,
             recurrence = activeRecurrence,
         ).evaluateWindowPreview(todayEpochDay)
+    }
+
+    fun syncStartDayForTimes(nextActiveTimes: List<Int>) {
+        val nextCanStartToday = hasRemainingSlotToday(nextActiveTimes, currentMinuteOfDay)
+        val nextOffset = when {
+            !nextCanStartToday && startDayOffset == 0 -> {
+                startDaySelectionModeName = StartDaySelectionMode.AUTO.name
+                1
+            }
+            nextCanStartToday && startDaySelectionMode == StartDaySelectionMode.AUTO && startDayOffset == 1 -> 0
+            else -> startDayOffset
+        }
+        if (nextOffset != startDayOffset) {
+            if (selectedTab == RecurrenceTab.WEEKLY && selectedWeekdays.size == 1) {
+                val prevStartWeekday = dayOfWeekSunday0(todayEpochDay + startDayOffset.toLong())
+                if (selectedWeekdays.single() == prevStartWeekday) {
+                    selectedWeekdays = setOf(dayOfWeekSunday0(todayEpochDay + nextOffset.toLong()))
+                }
+            }
+            startDayOffset = nextOffset
+        }
     }
 
     fun updateDailyCount(nextCount: Int) {
@@ -248,6 +293,7 @@ fun YakCustomScheduleScreen(
         }
         timesList = mutable
         dailyCount = clamped
+        syncStartDayForTimes(mutable.take(clamped))
     }
 
     Box(
@@ -458,24 +504,41 @@ fun YakCustomScheduleScreen(
                             Triple(0, "오늘", YakTestTags.CUSTOM_SCHEDULE_START_TODAY_BTN),
                             Triple(1, "내일", YakTestTags.CUSTOM_SCHEDULE_START_TOMORROW_BTN),
                         ).forEach { (offset, label, tag) ->
+                            val enabled = offset != 0 || canStartToday
                             val selected = startDayOffset == offset
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(if (selected) YakColors.SafeGreen else YakColors.CanvasBg)
+                                    .background(
+                                        when {
+                                            !enabled -> YakColors.CanvasBg
+                                            selected -> YakColors.SafeGreen
+                                            else -> YakColors.CanvasBg
+                                        },
+                                    )
                                     .border(
                                         1.dp,
-                                        if (selected) YakColors.SafeGreen else YakColors.BorderSubtle,
+                                        when {
+                                            !enabled -> YakColors.DividerSubtle
+                                            selected -> YakColors.SafeGreen
+                                            else -> YakColors.BorderSubtle
+                                        },
                                         RoundedCornerShape(12.dp),
                                     )
                                     .selectable(
                                         selected = selected,
+                                        enabled = enabled,
                                         role = Role.RadioButton,
                                         onClick = {
                                             focusManager.clearFocus()
                                             startDayOffset = offset
+                                            startDaySelectionModeName = if (offset == 0) {
+                                                StartDaySelectionMode.AUTO.name
+                                            } else {
+                                                StartDaySelectionMode.MANUAL.name
+                                            }
                                         },
                                     )
                                     .testTag(tag),
@@ -485,7 +548,11 @@ fun YakCustomScheduleScreen(
                                     text = label,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (selected) Color.White else YakColors.TextSecondary,
+                                    color = when {
+                                        !enabled -> YakColors.TextMuted
+                                        selected -> Color.White
+                                        else -> YakColors.TextSecondary
+                                    },
                                     maxLines = 1,
                                 )
                             }
@@ -526,6 +593,15 @@ fun YakCustomScheduleScreen(
                                 maxLines = 1,
                             )
                         }
+                    }
+
+                    if (!canStartToday) {
+                        Text(
+                            text = "오늘 설정한 시간이 모두 지나 내일부터 시작해요",
+                            fontSize = 12.sp,
+                            color = YakColors.TextSecondary,
+                            modifier = Modifier.testTag(YakTestTags.CUSTOM_SCHEDULE_TODAY_PASSED_HINT),
+                        )
                     }
 
                     // 1-Row Fixed Duration Direct-Input Stepper
@@ -821,6 +897,7 @@ fun YakCustomScheduleScreen(
         MonthlyCalendarDialog(
             todayEpochDay = todayEpochDay,
             selectedEpochDay = startEpochDay,
+            minSelectableEpochDay = if (canStartToday) todayEpochDay else todayEpochDay + 1L,
             maxEpochDay = todayEpochDay + CustomScheduleSpec.MAX_START_DAY_OFFSET.toLong(),
             onSelectDate = { pickedEpochDay ->
                 val nextOffset = (pickedEpochDay - todayEpochDay)
@@ -833,6 +910,11 @@ fun YakCustomScheduleScreen(
                     }
                 }
                 startDayOffset = nextOffset
+                startDaySelectionModeName = if (nextOffset == 0) {
+                    StartDaySelectionMode.AUTO.name
+                } else {
+                    StartDaySelectionMode.MANUAL.name
+                }
                 showCalendarDialog = false
             },
             onDismiss = { showCalendarDialog = false },
@@ -857,6 +939,7 @@ fun YakCustomScheduleScreen(
                 if (slotIdx in updated.indices) {
                     updated[slotIdx] = pickedMinute
                     timesList = updated
+                    syncStartDayForTimes(updated.take(dailyCount))
                 }
                 editingSlotIndex = -1
             },
@@ -1002,6 +1085,7 @@ private fun MonthlyCalendarDialog(
     todayEpochDay: Long,
     selectedEpochDay: Long,
     maxEpochDay: Long,
+    minSelectableEpochDay: Long = todayEpochDay,
     onSelectDate: (Long) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1081,6 +1165,7 @@ private fun MonthlyCalendarDialog(
                     pageMonthIndex = pageMonthIndex,
                     todayEpochDay = todayEpochDay,
                     selectedEpochDay = selectedEpochDay,
+                    minSelectableEpochDay = minSelectableEpochDay,
                     maxEpochDay = maxEpochDay,
                     attachDayTestTags = isTargetPage,
                     onSelectDate = onSelectDate,
@@ -1203,6 +1288,7 @@ private fun MonthlyCalendarDialogPage(
     todayEpochDay: Long,
     selectedEpochDay: Long,
     maxEpochDay: Long,
+    minSelectableEpochDay: Long = todayEpochDay,
     attachDayTestTags: Boolean,
     onSelectDate: (Long) -> Unit,
 ) {
@@ -1233,7 +1319,7 @@ private fun MonthlyCalendarDialogPage(
                         Spacer(modifier = Modifier.weight(1f).height(48.dp))
                     } else {
                         val cellEpoch = firstDayEpoch + (dayNum - 1).toLong()
-                        val enabled = cellEpoch in todayEpochDay..maxEpochDay
+                        val enabled = cellEpoch in minSelectableEpochDay..maxEpochDay
                         val isToday = cellEpoch == todayEpochDay
                         val isSelected = cellEpoch == selectedEpochDay
 

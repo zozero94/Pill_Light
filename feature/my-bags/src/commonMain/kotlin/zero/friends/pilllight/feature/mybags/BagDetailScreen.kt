@@ -580,6 +580,7 @@ fun BagDetailScreen(
             YakCustomScheduleScreen(
                 todayEpochDay = state.todayEpochDay,
                 initialSpec = initialSpec,
+                currentMinuteOfDay = state.currentMinuteOfDay,
                 onApply = { spec -> onIntent(BagDetailIntent.ApplySchedule(spec)) },
                 onBack = { onIntent(BagDetailIntent.DismissSheet) },
             )

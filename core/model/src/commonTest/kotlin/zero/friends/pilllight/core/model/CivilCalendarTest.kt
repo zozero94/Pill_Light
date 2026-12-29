@@ -66,4 +66,15 @@ class CivilCalendarTest {
         assertEquals(today + 2L + 9L, interval.endEpochDay)
         assertEquals(8, interval.totalDoses)
     }
+
+    @Test
+    fun hasRemainingSlotTodayRequiresStrictlyFutureSlot() {
+        val now = 12 * 60 // 12:00
+        assertTrue(hasRemainingSlotToday(listOf(12 * 60 + 1), now))
+        assertFalse(hasRemainingSlotToday(listOf(12 * 60), now))
+        assertFalse(hasRemainingSlotToday(listOf(8 * 60, 11 * 60 + 59), now))
+        assertTrue(hasRemainingSlotToday(listOf(8 * 60, 18 * 60 + 30), now))
+        assertFalse(hasRemainingSlotToday(emptyList(), now))
+        assertTrue(hasRemainingSlotToday(listOf(8 * 60), null))
+    }
 }

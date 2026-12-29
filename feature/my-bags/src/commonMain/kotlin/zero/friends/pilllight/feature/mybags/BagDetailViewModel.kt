@@ -23,6 +23,7 @@ import zero.friends.pilllight.domain.repository.AlarmScheduler
 import zero.friends.pilllight.domain.repository.MedicationRepository
 import zero.friends.pilllight.domain.usecase.DoseScheduleCalculator
 import zero.friends.pilllight.domain.usecase.EvaluateDurSignalUseCase
+import zero.friends.pilllight.domain.usecase.ResyncUpcomingAlarmsUseCase
 import zero.friends.pilllight.domain.usecase.resolveDefaultBagTitle
 
 class BagDetailViewModel(
@@ -123,7 +124,16 @@ class BagDetailViewModel(
 
             BagDetailIntent.OpenScheduleSheet -> {
                 if (currentState.isMutating || currentState.isCompleted) return
-                updateState { copy(sheetState = BagDetailSheetState.EditSchedule) }
+                val nowMin = clockProvider.nowEpochMinutes()
+                val localHm = clockProvider.currentHourMinute()
+                val todayDay = DoseScheduleCalculator.todayLocalEpochDay(nowMin, localHm)
+                updateState {
+                    copy(
+                        sheetState = BagDetailSheetState.EditSchedule,
+                        todayEpochDay = todayDay,
+                        currentMinuteOfDay = localHm.first * 60 + localHm.second,
+                    )
+                }
             }
 
             is BagDetailIntent.ApplySchedule -> applyCustomSchedule(intent.spec)
@@ -294,7 +304,7 @@ class BagDetailViewModel(
                 syncUpcomingAlarms(nowMin)
                 updateState { copy(feedbackBanner = "알람을 껐어요") }
             } else {
-                val restoreSpec = resolveRestoreScheduleSpec(resetStartOffset = false)
+                val restoreSpec = resolveRestoreScheduleSpec(resetStartOffset = true)
                 lastKnownScheduleSpec = restoreSpec
                 val plan = DoseScheduleCalculator.buildCustomAlarmPlan(
                     spec = restoreSpec,
@@ -349,10 +359,7 @@ class BagDetailViewModel(
 
     private suspend fun syncUpcomingAlarms(nowMin: EpochMinute) {
         val scheduler = alarmScheduler ?: return
-        withContext(NonCancellable) {
-            val upcoming = medicationRepository.getUpcomingPendingAlarmMinutes(nowMin)
-            scheduler.syncUnifiedSlotAlarms(upcoming)
-        }
+        ResyncUpcomingAlarmsUseCase(medicationRepository, scheduler)(nowMin)
     }
 
     private suspend fun rebuildState(
@@ -391,9 +398,19 @@ class BagDetailViewModel(
         val nowMin = clockProvider.nowEpochMinutes()
         val localHm = clockProvider.currentHourMinute()
         val todayEpochDay = DoseScheduleCalculator.todayLocalEpochDay(nowMin, localHm)
+        val currentMinuteOfDay = localHm.first * 60 + localHm.second
 
         val resolvedSpec: CustomScheduleSpec? = when {
-            persistedSpec != null -> persistedSpec
+            persistedSpec != null && alarmEnabled -> {
+                val pendingAlarms = medicationRepository.getPendingAlarmMinutesForPrescriptions(distinctRxIds)
+                val liveOffset = DoseScheduleCalculator.resolveEffectiveStartDayOffset(
+                    pendingAlarms = pendingAlarms,
+                    now = nowMin,
+                    localHourMinute = localHm,
+                )
+                persistedSpec.copy(startDayOffset = liveOffset)
+            }
+            persistedSpec != null -> persistedSpec.copy(startDayOffset = 0)
             alarmEnabled -> {
                 val pendingAlarms = medicationRepository.getPendingAlarmMinutesForPrescriptions(distinctRxIds)
                 DoseScheduleCalculator.inferSpecFromPendingAlarms(
@@ -453,6 +470,7 @@ class BagDetailViewModel(
                 alarmTimesSummary = timesSummary,
                 savedScheduleSpec = resolvedSpec,
                 todayEpochDay = todayEpochDay,
+                currentMinuteOfDay = currentMinuteOfDay,
                 primaryPrescriptionId = first.effectivePrescriptionId,
                 isLoaded = true,
             )

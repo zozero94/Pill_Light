@@ -635,4 +635,54 @@ class BagDetailViewModelTest {
         val weeklyRestored = weeklyRepo.getActiveMedications().single().scheduledOrNull!!
         assertEquals(1 + weeklyRestored.remainingDoses, weeklyRestored.totalDoses)
     }
+
+    @Test
+    fun staleStartDayOffsetResolvesFromPendingAlarmsAndResetsOnReenable() = runTest(dispatcher) {
+        val medRepo = FakeMedicationRepository()
+        val day0 = 20_814L * 1440L
+        val todayNoon = EpochMinute(day0 + 12 * 60L)
+        val tomorrowNoon = EpochMinute(day0 + 1440L + 12 * 60L)
+        medRepo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("m-stale"),
+                    prescriptionId = PrescriptionId("rx-stale"),
+                    drug = DrugSummary(ItemSeq("1"), "비타민C"),
+                    schedule = DosageSchedule.Scheduled(2, 2, 1, todayNoon),
+                    cardGroupId = CardGroupId("g-stale"),
+                    customScheduleSpec = CustomScheduleSpec(
+                        startDayOffset = 1,
+                        dailyTimesMinuteOfDay = listOf(12 * 60),
+                        totalDays = 2,
+                    ),
+                ),
+            ),
+            alarmEpochMinutes = listOf(todayNoon, tomorrowNoon),
+        )
+
+        val vm = BagDetailViewModel(
+            cardGroupId = CardGroupId("g-stale"),
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(day0 + 11 * 60L + 45L), hour = 11, minute = 45),
+            alarmScheduler = FakeAlarmScheduler(),
+            durDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+
+        // Persisted startDayOffset=1 must resolve to 0 when earliest pending alarm is today
+        assertEquals(0, vm.state.value.startDayOffset)
+        assertEquals(11 * 60 + 45, vm.state.value.currentMinuteOfDay)
+
+        // Turning alarm off and back on must reset stale startDayOffset to 0
+        vm.onIntent(BagDetailIntent.ToggleAlarm(false))
+        advanceUntilIdle()
+        assertEquals(0, vm.state.value.startDayOffset)
+
+        vm.onIntent(BagDetailIntent.ToggleAlarm(true))
+        advanceUntilIdle()
+        assertTrue(vm.state.value.alarmEnabled)
+        assertEquals(0, vm.state.value.startDayOffset)
+        assertEquals(todayNoon, medRepo.getPendingAlarmMinutesForPrescriptions(listOf(PrescriptionId("rx-stale"))).minOrNull())
+    }
 }

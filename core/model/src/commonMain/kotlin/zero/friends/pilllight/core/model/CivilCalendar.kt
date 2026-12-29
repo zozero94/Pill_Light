@@ -170,3 +170,15 @@ fun CustomScheduleSpec.evaluateWindowPreview(todayEpochDay: Long): ScheduleWindo
         }
     }
 }
+
+/**
+ * Returns true if at least one slot in [dailyTimesMinuteOfDay] is strictly ahead of
+ * [currentMinuteOfDay] today. Returns true when [currentMinuteOfDay] is null.
+ */
+fun hasRemainingSlotToday(
+    dailyTimesMinuteOfDay: List<Int>,
+    currentMinuteOfDay: Int?,
+): Boolean {
+    if (currentMinuteOfDay == null) return true
+    return dailyTimesMinuteOfDay.any { it > currentMinuteOfDay }
+}
