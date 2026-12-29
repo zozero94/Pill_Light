@@ -68,6 +68,7 @@ export class GeminiRegionProxy extends DurableObject<WorkerEnv> {
     mimeType: string,
     tier: GeminiOcrTier = "fast",
     budgetMs: number = GEMINI_TOTAL_BUDGET_MS,
+    retryFocusNames?: string[],
   ): Promise<{ model: string; result: GeminiExtractedPrescription } | null> {
     const outcome = await extractPrescriptionWithGemini(
       this.env.GEMINI_API_KEY,
@@ -75,6 +76,7 @@ export class GeminiRegionProxy extends DurableObject<WorkerEnv> {
       mimeType,
       tier,
       budgetMs,
+      retryFocusNames,
     );
     return outcome.extracted;
   }
@@ -719,6 +721,9 @@ async function executeBagParsePipeline(params: {
   if (pass1UnmatchedCount > 0 && !alreadyEscalated && Date.now() - startedAt < 18_000) {
     alreadyEscalated = true;
     await onStatus?.("deep_scan");
+    const unmatchedFocusNames = enrichedResults
+      .map((r, idx) => (r.drug.itemSeq.startsWith("ocr_") ? (uniqueNames[idx] ?? "") : ""))
+      .filter((name) => name.length > 0);
     const pass2Budget = Math.min(15_000, 30_000 - (Date.now() - startedAt));
     const pass2Route = await extractWithGeoRouting(
       request,
@@ -728,6 +733,7 @@ async function executeBagParsePipeline(params: {
       mimeType,
       "accurate",
       pass2Budget,
+      unmatchedFocusNames,
     );
     if (pass2Route.extracted) {
       const pass2Verification = verifyExtractedDrugs(pass2Route.extracted.result);
@@ -1452,6 +1458,25 @@ async function rollbackQuota(
   }
 }
 
+function sanitizeRetryFocusNames(names: string[] | undefined): string[] {
+  if (!names || names.length === 0) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of names) {
+    const cleaned = raw
+      .normalize("NFC")
+      .replace(/[\r\n\t"'`\\<>]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 40);
+    if (cleaned.length < 2 || seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    out.push(cleaned);
+    if (out.length >= 4) break;
+  }
+  return out;
+}
+
 async function extractWithGeoRouting(
   request: Request,
   env: WorkerEnv,
@@ -1460,6 +1485,7 @@ async function extractWithGeoRouting(
   mimeType: string,
   tier: GeminiOcrTier = "fast",
   budgetMs: number = GEMINI_TOTAL_BUDGET_MS,
+  retryFocusNames?: string[],
 ): Promise<{
   extracted: { model: string; result: GeminiExtractedPrescription } | null;
   colo: string;
@@ -1476,7 +1502,7 @@ async function extractWithGeoRouting(
         locationHint: "wnam",
         retry: { maxRetries: 0, timeoutMs: Math.min(24_000, budgetMs + 4_000) },
       });
-      return await stub.extractBag(cleanBase64, mimeType, tier, budgetMs);
+      return await stub.extractBag(cleanBase64, mimeType, tier, budgetMs, retryFocusNames);
     } catch (err) {
       console.error(
         JSON.stringify({
@@ -1502,6 +1528,7 @@ async function extractWithGeoRouting(
     mimeType,
     tier,
     budgetMs,
+    retryFocusNames,
   );
   if (direct.extracted) {
     return { extracted: direct.extracted, colo, usedProxy: false, lastHttpStatus: 200 };
@@ -1534,6 +1561,7 @@ async function extractPrescriptionWithGemini(
   mimeType: string,
   tier: GeminiOcrTier = "fast",
   totalBudgetMs: number = GEMINI_TOTAL_BUDGET_MS,
+  retryFocusNames?: string[],
 ): Promise<{
   extracted: { model: string; result: GeminiExtractedPrescription } | null;
   lastHttpStatus: number;
@@ -1545,11 +1573,18 @@ async function extractPrescriptionWithGemini(
     "특히 복약 주의사항 문구(예: '타이레놀 등 타 진통제와 중복 복용 금지', '아스피린 복용 환자 주의')에 예시로 적힌 약이나 성분 설명은 조제 약품이 아니므로 반드시 CAUTION_NOTE 또는 INGREDIENT_DESC로 분류하세요. " +
     "사진에 성분명(예: 아세트아미노펜)만 적혀 있을 때 임의의 유명 상표명(예: 타이레놀)으로 바꾸지 마세요.";
 
+  const sanitizedFocusNames = sanitizeRetryFocusNames(retryFocusNames);
+  const retryFocusInstruction =
+    sanitizedFocusNames.length > 0
+      ? `\n5) [2차 집중 재판독] 아래 JSON 목록의 문자열은 1차 OCR에서 식약처 목록과 일치하지 않은 오독 의심 항목입니다: ${JSON.stringify(sanitizedFocusNames)}. 그대로 따라 적지 말고 사진에서 해당 줄의 실제 초성·중성·받침과 용량 숫자를 다시 확대해 판독하세요. 실제로 그 이름 그대로 인쇄돼 있다면 억지로 추측해 다른 약으로 바꾸지 마세요.`
+      : "";
+
   const prompt =
     "1) 이 사진이 실제로 글자가 읽히는 한국 약국 약봉투·처방전 사진인지 is_pharmacy_bag(boolean)로 판별하세요. 빈 이미지·흐린 사진·약봉투가 아닌 사진이면 반드시 false로 하고 drugs를 빈 배열로 반환하세요.\n" +
     "2) 사진에서 실제로 눈에 보이는 인쇄 글자만 추측 없이 visible_text에 그대로 전사하세요.\n" +
     `3) 조제된 의약품 목록을 drugs 배열에 추출하세요. 각 항목은 printed_name(용량 mg 포함, 수량 '1정/1캡슐' 제외), evidence_line(해당 약 이름이 적힌 visible_text의 원본 한 줄 그대로), bag_guidance(해당 약 옆이나 아래에 인쇄된 효능·복약안내 문구 그대로, 없으면 빈 문자열 ""), daily_count(해당 약 행에 적힌 1일 복용 횟수 ${MIN_DAILY_COUNT}~${MAX_DAILY_COUNT}, 안 보이면 0), total_days(해당 약 행에 적힌 총 투약 일수 ${MIN_TOTAL_DAYS}~${MAX_TOTAL_DAYS}, '4주분'이면 28 환산, 안 보이면 0), source_section(PRESCRIBED_LIST | CAUTION_NOTE | INGREDIENT_DESC | OTHER), is_uncertain(흐리거나 추측이 섞였으면 true)을 채우세요.\n` +
-    `4) 1일 복용 횟수(daily_count, ${MIN_DAILY_COUNT}~${MAX_DAILY_COUNT}, 안 보이면 ${DEFAULT_DAILY_COUNT}), 총 투약 일수(total_days, ${MIN_TOTAL_DAYS}~${MAX_TOTAL_DAYS}, '4주분'이면 28처럼 일수로 환산, 안 보이면 ${DEFAULT_TOTAL_DAYS}), 복용 시점(meal_relation, 안 보이면 '식후 30분')을 추출하세요.`;
+    `4) 1일 복용 횟수(daily_count, ${MIN_DAILY_COUNT}~${MAX_DAILY_COUNT}, 안 보이면 ${DEFAULT_DAILY_COUNT}), 총 투약 일수(total_days, ${MIN_TOTAL_DAYS}~${MAX_TOTAL_DAYS}, '4주분'이면 28처럼 일수로 환산, 안 보이면 ${DEFAULT_TOTAL_DAYS}), 복용 시점(meal_relation, 안 보이면 '식후 30분')을 추출하세요.` +
+    retryFocusInstruction;
 
   const responseFormat = {
     type: "text",

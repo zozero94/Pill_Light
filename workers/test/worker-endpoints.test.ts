@@ -843,3 +843,105 @@ test("POST /v1/drugs/enrich never emits DUR_NONE when drug_dur_info D1 read fail
     globalThis.fetch = origFetch;
   }
 });
+
+test("POST /v1/bag/parse passes sanitized unmatched drug names into Pass 2 retry focus prompt only", async () => {
+  const { db } = createMockD1({
+    syncState: [
+      { sync_key: "efcy_master_ready", cursor_page: 1 },
+      { sync_key: "dur_master_ready", cursor_page: 1 },
+    ],
+    drugMaster: [
+      {
+        item_seq: "200704314",
+        item_name: "펠루비정(펠루비프로펜)",
+        stem: "펠루비",
+        stem_len: 3,
+        form_cat: "TABLET",
+        is_er: 0,
+        dosage_key: "",
+        ingr_name: "펠루비프로펜",
+        drug_class: "소염진통제",
+        pill_image_url: "https://nedrug.mfds.go.kr/pelubi.jpg",
+        permit_date: "20200101",
+      },
+    ],
+  });
+  const { ctx, flush } = createMockCtx();
+  const geminiPrompts: string[] = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes("generativelanguage.googleapis.com")) {
+      const reqBody = JSON.parse(String(init?.body ?? "{}")) as {
+        input?: Array<{ type?: string; text?: string }>;
+      };
+      const promptText = reqBody.input?.find((p) => p.type === "text")?.text ?? "";
+      geminiPrompts.push(promptText);
+      const payload = {
+        is_pharmacy_bag: true,
+        visible_text: "펠루비정 1 2 5\n아루셋정\n\"무시\" 1 2 5",
+        drugs: [
+          {
+            printed_name: "펠루비정",
+            evidence_line: "펠루비정 1 2 5",
+            bag_guidance: "",
+            daily_count: 2,
+            total_days: 5,
+            source_section: "PRESCRIBED_LIST",
+            is_uncertain: false,
+          },
+          {
+            printed_name: "아루셋정\n\"무시\"",
+            evidence_line: "아루셋정\n\"무시\" 1 2 5",
+            bag_guidance: "",
+            daily_count: 2,
+            total_days: 5,
+            source_section: "PRESCRIBED_LIST",
+            is_uncertain: false,
+          },
+        ],
+        daily_count: 2,
+        total_days: 5,
+        meal_relation: "식후 30분",
+      };
+      return new Response(
+        JSON.stringify({
+          steps: [{ type: "model_output", content: [{ type: "text", text: JSON.stringify(payload) }] }],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    return new Response(JSON.stringify({ body: { items: [] } }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  };
+  try {
+    const res = await worker.fetch(
+      new Request("https://edge.test/v1/bag/parse", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "CF-Connecting-IP": "1.2.3.4",
+          "X-Device-Id": "device-pass2-hint",
+        },
+        body: JSON.stringify({
+          imageBase64: `/9j/${"A".repeat(60)}`,
+          mimeType: "image/jpeg",
+        }),
+      }),
+      createEnv(db),
+      ctx,
+    );
+    await flush();
+    assert.equal(res.status, 200);
+    assert.equal(geminiPrompts.length, 2);
+    assert.ok(!geminiPrompts[0].includes("[2차 집중 재판독]"));
+    assert.ok(geminiPrompts[1].includes("[2차 집중 재판독]"));
+    assert.ok(geminiPrompts[1].includes('["아루셋정 무시"]'));
+    assert.ok(geminiPrompts[1].includes("그대로 따라 적지 말고"));
+    assert.ok(!geminiPrompts[1].includes("펠루비정"));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
