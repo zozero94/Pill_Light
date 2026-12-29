@@ -23,6 +23,7 @@ import zero.friends.pilllight.core.testing.FakeClockProvider
 import zero.friends.pilllight.core.testing.FakeDrugCatalogRepository
 import zero.friends.pilllight.core.testing.FakeMedicationRepository
 import zero.friends.pilllight.domain.repository.DrugCatalogRepository
+import zero.friends.pilllight.domain.usecase.LoadAlarmTriggerPayloadUseCase
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -1161,5 +1162,50 @@ class HomeViewModelTest {
         vm.onIntent(HomeIntent.OnPagerCardVisible(DoseCardId("slot-$slot1")))
         advanceUntilIdle()
         assertEquals(DoseActionNotice.None, vm.state.value.doseActionNotice)
+    }
+
+    @Test
+    fun preTakeBeforeAlarmCancelsSlotAndFutureUndoRestoresIt() = runTest(dispatcher) {
+        val lunch = EpochMinute(12 * 60L)
+        val dinner = EpochMinute(18 * 60L + 30L)
+        val med = ActiveMedication(
+            id = MedicationId("med-pre"),
+            prescriptionId = PrescriptionId("rx-pre"),
+            drug = DrugSummary(ItemSeq("10"), "비타민C"),
+            schedule = DosageSchedule.Scheduled(
+                dailyCount = 2,
+                remainingDoses = 2,
+                totalDoses = 2,
+                nextAlarmAt = lunch,
+            ),
+        )
+        val medRepo = FakeMedicationRepository()
+        medRepo.registerPrescriptionSchedule(listOf(med), listOf(lunch, dinner))
+        val alarmScheduler = FakeAlarmScheduler()
+        alarmScheduler.syncUnifiedSlotAlarms(listOf(lunch, dinner))
+        val clock = FakeClockProvider(epochMinutes = EpochMinute(11 * 60L + 50L), hour = 11, minute = 50)
+        val loadPayload = LoadAlarmTriggerPayloadUseCase(medRepo)
+
+        val vm = HomeViewModel(medRepo, alarmScheduler, clock, calendarDispatcher = dispatcher)
+        advanceUntilIdle()
+
+        val lunchCard = vm.state.value.doseCards.first { it.scheduledAt == lunch }
+        vm.onIntent(HomeIntent.TakeDoseCard(lunchCard.id))
+        advanceUntilIdle()
+
+        val shiftedDinner = EpochMinute(19 * 60L + 50L) // dailyCount=2 enforces 8h min interval after 11:50
+        assertTrue(lunch in alarmScheduler.cancelledSlots)
+        assertFalse(lunch in alarmScheduler.activeSlotAlarms)
+        assertFalse(dinner in alarmScheduler.activeSlotAlarms)
+        assertTrue(shiftedDinner in alarmScheduler.activeSlotAlarms)
+        assertEquals(null, loadPayload(lunch))
+
+        clock.epochMinutes = EpochMinute(11 * 60L + 55L)
+        clock.minute = 55
+        vm.onIntent(HomeIntent.UndoDoseCard(lunchCard.id))
+        advanceUntilIdle()
+
+        assertTrue(lunch in alarmScheduler.activeSlotAlarms)
+        assertTrue(loadPayload(lunch) != null)
     }
 }

@@ -2,8 +2,10 @@ package zero.friends.pilllight.shared.regression
 
 import androidx.room.Room
 import kotlinx.coroutines.Dispatchers
+import kotlin.time.Duration
 import kotlinx.coroutines.test.TestDispatcher
 import org.robolectric.RuntimeEnvironment
+import zero.friends.pilllight.core.model.AlarmAlertLaunch
 import zero.friends.pilllight.core.model.BagDetailTarget
 import zero.friends.pilllight.core.model.DrugSummary
 import zero.friends.pilllight.core.model.EpochDay
@@ -19,10 +21,16 @@ import zero.friends.pilllight.data.RoomMedicationRepository
 import zero.friends.pilllight.data.source.MIGRATION_3_4
 import zero.friends.pilllight.data.source.MIGRATION_4_5
 import zero.friends.pilllight.data.source.MIGRATION_5_6
+import zero.friends.pilllight.data.source.MIGRATION_6_7
 import zero.friends.pilllight.data.source.PillLightDatabase
 import zero.friends.pilllight.domain.repository.DrugCatalogRepository
+import zero.friends.pilllight.domain.usecase.CompleteAlarmSlotUseCase
 import zero.friends.pilllight.domain.usecase.EvaluateDurSignalUseCase
+import zero.friends.pilllight.domain.usecase.LoadAlarmTriggerPayloadUseCase
+import zero.friends.pilllight.domain.usecase.ResyncUpcomingAlarmsUseCase
 import zero.friends.pilllight.domain.usecase.SearchDrugsByChoseongUseCase
+import zero.friends.pilllight.domain.usecase.SnoozeAlarmSlotUseCase
+import zero.friends.pilllight.feature.alarmalert.AlarmAlertViewModel
 import zero.friends.pilllight.feature.durresult.DurResultViewModel
 import zero.friends.pilllight.feature.home.HomeViewModel
 import zero.friends.pilllight.feature.home.MonthlyCalendarViewModel
@@ -70,7 +78,7 @@ class PillLightRegressionHarness(
         .allowMainThreadQueries()
         .setQueryExecutor { command -> command.run() }
         .setTransactionExecutor { command -> command.run() }
-        .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+        .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
         .build()
 
     val medicationRepository = RoomMedicationRepository(database.medicationDao())
@@ -80,6 +88,10 @@ class PillLightRegressionHarness(
     val bagScannerRepository = FakeBagScannerRepository(nextResult = parsedPrescription)
     val evaluateDurSignalUseCase = EvaluateDurSignalUseCase(drugCatalogRepository)
     val searchDrugsUseCase = SearchDrugsByChoseongUseCase(drugCatalogRepository)
+    val completeAlarmSlotUseCase = CompleteAlarmSlotUseCase(medicationRepository, alarmScheduler)
+    val snoozeAlarmSlotUseCase = SnoozeAlarmSlotUseCase(medicationRepository, alarmScheduler)
+    val loadAlarmTriggerPayloadUseCase = LoadAlarmTriggerPayloadUseCase(medicationRepository)
+    val resyncUpcomingAlarmsUseCase = ResyncUpcomingAlarmsUseCase(medicationRepository, alarmScheduler)
 
     fun createDurResultVm(): DurResultViewModel = DurResultViewModel(
         bagScannerRepository = bagScannerRepository,
@@ -95,6 +107,18 @@ class PillLightRegressionHarness(
         clockProvider = clock,
         drugCatalogRepository = drugCatalogRepository,
         calendarDispatcher = dispatcher,
+        completeAlarmSlotUseCase = completeAlarmSlotUseCase,
+    )
+
+    fun createAlarmAlertVm(launch: AlarmAlertLaunch): AlarmAlertViewModel = AlarmAlertViewModel(
+        initialLaunch = launch,
+        medicationRepository = medicationRepository,
+        alarmScheduler = alarmScheduler,
+        completeAlarmSlotUseCase = completeAlarmSlotUseCase,
+        snoozeAlarmSlotUseCase = snoozeAlarmSlotUseCase,
+        clockProvider = clock,
+        completionCloseDelay = Duration.ZERO,
+        snoozeCloseDelay = Duration.ZERO,
     )
 
     fun createMonthlyCalendarVm(initialEpochDay: EpochDay? = null): MonthlyCalendarViewModel =

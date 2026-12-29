@@ -12,6 +12,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import zero.friends.pilllight.core.model.ActiveMedication
 import zero.friends.pilllight.core.model.AddDrugToBagOutcome
+import zero.friends.pilllight.core.model.AlarmMode
+import zero.friends.pilllight.core.model.AlarmPreferences
+import zero.friends.pilllight.core.model.AlarmSound
 import zero.friends.pilllight.core.model.AppThemeMode
 import zero.friends.pilllight.core.model.BagDetailTarget
 import zero.friends.pilllight.core.model.BagFolder
@@ -39,6 +42,7 @@ import zero.friends.pilllight.core.model.UtcOffsetMinutes
 import zero.friends.pilllight.core.model.clockTime
 import zero.friends.pilllight.core.mvi.ClockProvider
 import zero.friends.pilllight.domain.repository.AlarmScheduler
+import zero.friends.pilllight.domain.repository.AlarmSoundPreviewPlayer
 import zero.friends.pilllight.domain.repository.BagScannerRepository
 import zero.friends.pilllight.domain.repository.DrugCatalogRepository
 import zero.friends.pilllight.domain.repository.MedicationRepository
@@ -58,6 +62,12 @@ class FakeAlarmScheduler : AlarmScheduler {
     val scheduledPlans = mutableListOf<Pair<PrescriptionId, DoseAlarmPlan>>()
     val rescheduledAlarms = mutableListOf<Pair<PrescriptionId, EpochMinute>>()
     val syncedUnifiedSlots = mutableListOf<List<EpochMinute>>()
+    val snoozedAlarms = mutableListOf<Pair<EpochMinute, EpochMinute>>()
+    val cancelledSlots = mutableListOf<EpochMinute>()
+    val refreshedForPreferences = mutableListOf<List<EpochMinute>>()
+    val activeSlotAlarms = linkedSetOf<EpochMinute>()
+    val activeSnoozeAlarms = linkedMapOf<EpochMinute, EpochMinute>()
+    var cancelAllCount: Int = 0
 
     override suspend fun schedulePlan(prescriptionId: PrescriptionId, plan: DoseAlarmPlan) {
         scheduledPlans += prescriptionId to plan
@@ -68,7 +78,50 @@ class FakeAlarmScheduler : AlarmScheduler {
     }
 
     override suspend fun syncUnifiedSlotAlarms(slotMinutes: List<EpochMinute>) {
-        syncedUnifiedSlots += slotMinutes.distinct().sorted()
+        val sorted = slotMinutes.distinct().sorted()
+        syncedUnifiedSlots += sorted
+        activeSlotAlarms.clear()
+        activeSlotAlarms.addAll(sorted)
+    }
+
+    override suspend fun scheduleSnoozeAlarm(scheduledAt: EpochMinute, snoozeUntil: EpochMinute) {
+        snoozedAlarms += scheduledAt to snoozeUntil
+        activeSnoozeAlarms[scheduledAt] = snoozeUntil
+    }
+
+    override suspend fun getScheduledSnoozeSlots(): Set<EpochMinute> = activeSnoozeAlarms.keys.toSet()
+
+    override suspend fun cancelSlotAlarmAndNotification(scheduledAt: EpochMinute) {
+        cancelledSlots += scheduledAt
+        activeSlotAlarms.remove(scheduledAt)
+        activeSnoozeAlarms.remove(scheduledAt)
+    }
+
+    override suspend fun cancelAllAlarmsAndNotifications() {
+        cancelAllCount += 1
+        activeSlotAlarms.clear()
+        activeSnoozeAlarms.clear()
+    }
+
+    override suspend fun refreshAlarmsForPreferencesChange(slotMinutes: List<EpochMinute>) {
+        val sorted = slotMinutes.distinct().sorted()
+        refreshedForPreferences += sorted
+        syncedUnifiedSlots += sorted
+        activeSlotAlarms.clear()
+        activeSlotAlarms.addAll(sorted)
+    }
+}
+
+class FakeAlarmSoundPreviewPlayer : AlarmSoundPreviewPlayer {
+    val previews = mutableListOf<Pair<AlarmSound, AlarmMode>>()
+    var stopCount: Int = 0
+
+    override fun preview(sound: AlarmSound, mode: AlarmMode) {
+        previews += sound to mode
+    }
+
+    override fun stopPreview() {
+        stopCount += 1
     }
 }
 
@@ -86,6 +139,7 @@ class FakeMedicationRepository(
     initialSchedules: List<DoseScheduleRecord> = emptyList(),
     initialFolders: List<BagFolder> = emptyList(),
     initialThemeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    initialAlarmPreferences: AlarmPreferences = AlarmPreferences(),
 ) : MedicationRepository {
     private val alarmOrder = compareBy<ActiveMedication, EpochMinute?>(nullsLast()) {
         it.scheduledOrNull?.nextAlarmAt
@@ -98,6 +152,7 @@ class FakeMedicationRepository(
     private val timelineVersionFlow = MutableStateFlow(0L)
     private val streakFlow = MutableStateFlow(streak)
     private val themeModeFlow = MutableStateFlow(initialThemeMode)
+    private val alarmPreferencesFlow = MutableStateFlow(initialAlarmPreferences.normalized())
     private var folderSeq = 0
     private var addedMedSeq = 0L
 
@@ -1042,6 +1097,12 @@ class FakeMedicationRepository(
     override suspend fun getThemeMode(): AppThemeMode = themeModeFlow.value
     override suspend fun updateThemeMode(mode: AppThemeMode) {
         themeModeFlow.value = mode
+    }
+
+    override fun observeAlarmPreferences(): Flow<AlarmPreferences> = alarmPreferencesFlow.asStateFlow()
+    override suspend fun getAlarmPreferences(): AlarmPreferences = alarmPreferencesFlow.value
+    override suspend fun updateAlarmPreferences(preferences: AlarmPreferences) {
+        alarmPreferencesFlow.value = preferences.normalized()
     }
 
     override suspend fun clearAllMedicationData() {
