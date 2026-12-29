@@ -1,6 +1,7 @@
 package zero.friends.pilllight.feature.alarmalert
 
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.StartOffset
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -23,7 +24,6 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.Button
@@ -49,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import zero.friends.pilllight.core.designsystem.YakBrandIcon
 import zero.friends.pilllight.core.designsystem.YakColors
 import zero.friends.pilllight.core.designsystem.YakTestTags
 import zero.friends.pilllight.core.model.DrugSummary
@@ -312,69 +313,102 @@ fun AlarmAlertScreen(
 
 @Composable
 private fun AlarmPulseHeader(isRinging: Boolean) {
-    if (!isRinging) {
-        Box(
-            modifier = Modifier
-                .size(76.dp)
-                .clip(CircleShape)
-                .background(YakColors.SafeGreenTint),
-            contentAlignment = Alignment.Center,
-        ) {
-            TrafficLightDots()
-        }
-        return
-    }
-
-    val pulseTransition = rememberInfiniteTransition(label = "alarm_pulse")
-    val pulseScaleState = pulseTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = 1.09f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 850),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "alarm_pulse_scale",
-    )
+    val iconSize = 80.dp
+    val iconCorner = 22.dp
+    val haloShape = RoundedCornerShape(24.dp)
 
     Box(
-        modifier = Modifier
-            .graphicsLayer {
-                val s = pulseScaleState.value
-                scaleX = s
-                scaleY = s
-            }
-            .size(76.dp)
-            .clip(CircleShape)
-            .background(YakColors.SafeGreenTint),
+        modifier = Modifier.size(112.dp),
         contentAlignment = Alignment.Center,
     ) {
-        TrafficLightDots()
-    }
-}
+        if (!isRinging) {
+            YakBrandIcon(
+                size = iconSize,
+                cornerRadius = iconCorner,
+                contentDescription = null,
+            )
+            return@Box
+        }
 
-@Composable
-private fun TrafficLightDots() {
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+        val pulseTransition = rememberInfiniteTransition(label = "alarm_pulse")
+        val ring1Scale = pulseTransition.animateFloat(
+            initialValue = 1f,
+            targetValue = 1.42f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1200),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "alarm_ring1_scale",
+        )
+        val ring1Alpha = pulseTransition.animateFloat(
+            initialValue = 0.40f,
+            targetValue = 0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1200),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "alarm_ring1_alpha",
+        )
+        val ring2Scale = pulseTransition.animateFloat(
+            initialValue = 1f,
+            targetValue = 1.42f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1200),
+                repeatMode = RepeatMode.Restart,
+                initialStartOffset = StartOffset(600),
+            ),
+            label = "alarm_ring2_scale",
+        )
+        val ring2Alpha = pulseTransition.animateFloat(
+            initialValue = 0.40f,
+            targetValue = 0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1200),
+                repeatMode = RepeatMode.Restart,
+                initialStartOffset = StartOffset(600),
+            ),
+            label = "alarm_ring2_alpha",
+        )
+        val iconScale = pulseTransition.animateFloat(
+            initialValue = 1f,
+            targetValue = 1.07f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 850),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "alarm_pulse_scale",
+        )
+
         Box(
             modifier = Modifier
-                .size(12.dp)
-                .clip(CircleShape)
-                .background(YakColors.DangerRed),
+                .size(iconSize)
+                .graphicsLayer {
+                    scaleX = ring1Scale.value
+                    scaleY = ring1Scale.value
+                    alpha = ring1Alpha.value
+                }
+                .background(YakColors.SafeGreenTint, haloShape)
+                .border(2.dp, YakColors.SafeGreenBright, haloShape),
         )
         Box(
             modifier = Modifier
-                .size(12.dp)
-                .clip(CircleShape)
-                .background(YakColors.WarnYellow),
+                .size(iconSize)
+                .graphicsLayer {
+                    scaleX = ring2Scale.value
+                    scaleY = ring2Scale.value
+                    alpha = ring2Alpha.value
+                }
+                .background(YakColors.SafeGreenTint, haloShape)
+                .border(2.dp, YakColors.SafeGreenBright, haloShape),
         )
-        Box(
-            modifier = Modifier
-                .size(12.dp)
-                .clip(CircleShape)
-                .background(YakColors.SafeGreen),
+        YakBrandIcon(
+            size = iconSize,
+            cornerRadius = iconCorner,
+            contentDescription = null,
+            modifier = Modifier.graphicsLayer {
+                scaleX = iconScale.value
+                scaleY = iconScale.value
+            },
         )
     }
 }

@@ -2,6 +2,7 @@ package zero.friends.pilllight.core.designsystem
 
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -14,9 +15,11 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -37,6 +40,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -47,6 +51,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import org.jetbrains.compose.resources.painterResource
+import zero.friends.pilllight.core.designsystem.resources.Res
+import zero.friends.pilllight.core.designsystem.resources.ic_brand_pilllight
+import zero.friends.pilllight.core.designsystem.resources.ic_topbar_pilllight
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -77,27 +85,39 @@ internal fun resolveSnapTopBarOffset(
 }
 
 @Composable
+fun YakBrandIcon(
+    modifier: Modifier = Modifier,
+    size: Dp = 38.dp,
+    cornerRadius: Dp = 10.dp,
+    contentDescription: String? = "약신호등",
+) {
+    val shape = RoundedCornerShape(cornerRadius)
+    Image(
+        painter = painterResource(Res.drawable.ic_brand_pilllight),
+        contentDescription = contentDescription,
+        contentScale = ContentScale.Crop,
+        modifier = modifier
+            .then(if (contentDescription == null) Modifier.clearAndSetSemantics {} else Modifier)
+            .size(size)
+            .clip(shape)
+            .border(1.dp, YakColors.TrafficHousingBorder, shape),
+    )
+}
+
+@Composable
 fun YakTrafficLightEmblem(
     modifier: Modifier = Modifier,
     decorativeOnly: Boolean = false,
 ) {
-    Row(
+    Image(
+        painter = painterResource(Res.drawable.ic_topbar_pilllight),
+        contentDescription = if (decorativeOnly) null else "약신호등",
+        contentScale = ContentScale.Fit,
         modifier = modifier
-            .clearAndSetSemantics {
-                if (!decorativeOnly) {
-                    contentDescription = "약신호등"
-                }
-            }
-            .background(YakColors.TrafficHousing, RoundedCornerShape(999.dp))
-            .border(1.dp, YakColors.TrafficHousingBorder, RoundedCornerShape(999.dp))
-            .padding(horizontal = 12.dp, vertical = 7.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(Modifier.size(10.dp).background(YakColors.DotRed, CircleShape))
-        Box(Modifier.size(10.dp).background(YakColors.DotYellow, CircleShape))
-        Box(Modifier.size(10.dp).background(YakColors.DotGreen, CircleShape))
-    }
+            .then(if (decorativeOnly) Modifier.clearAndSetSemantics {} else Modifier)
+            .width(74.dp)
+            .height(32.dp),
+    )
 }
 
 @Composable
