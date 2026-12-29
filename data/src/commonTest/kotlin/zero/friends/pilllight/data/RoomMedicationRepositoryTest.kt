@@ -255,6 +255,10 @@ class RoomMedicationRepositoryTest {
             }
         }
 
+        override fun observeAppMeta(): Flow<AppMetaEntity?> = meta
+
+        override suspend fun getAppMeta(): AppMetaEntity? = meta.value
+
         override suspend fun upsertMeta(meta: AppMetaEntity) {
             this.meta.value = meta
         }

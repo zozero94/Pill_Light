@@ -27,15 +27,36 @@ sealed interface CameraPermissionStatus {
     data object Denied : CameraPermissionStatus
 }
 
+sealed interface ExactAlarmPermissionStatus {
+    data object NotApplicable : ExactAlarmPermissionStatus
+    data object Granted : ExactAlarmPermissionStatus
+    data object Denied : ExactAlarmPermissionStatus
+}
+
+sealed interface FullScreenIntentPermissionStatus {
+    data object NotApplicable : FullScreenIntentPermissionStatus
+    data object Granted : FullScreenIntentPermissionStatus
+    data object Denied : FullScreenIntentPermissionStatus
+}
+
 data class DeviceSettingsPermissions(
     val notificationGranted: Boolean = false,
     val cameraPermission: CameraPermissionStatus = CameraPermissionStatus.NotApplicable,
     val batteryOptimization: BatteryOptimizationStatus = BatteryOptimizationStatus.NotApplicable,
+    val exactAlarm: ExactAlarmPermissionStatus = ExactAlarmPermissionStatus.NotApplicable,
+    val fullScreenIntent: FullScreenIntentPermissionStatus = FullScreenIntentPermissionStatus.NotApplicable,
+    val supportsSystemRingtonePicker: Boolean = false,
+    val supportsFullScreenAlarm: Boolean = true,
+    val supportsSilentModeBypass: Boolean = true,
+    val supportsVibrateToggle: Boolean = true,
+    val supportsLockScreenDrugPrivacyToggle: Boolean = true,
 )
 
 enum class SystemSettingsDestination {
     NOTIFICATION_SETTINGS,
     APP_DETAILS_SETTINGS,
+    EXACT_ALARM_SETTINGS,
+    FULL_SCREEN_INTENT_SETTINGS,
 }
 
 fun isSafeExternalWebUrl(rawUrl: String): Boolean {

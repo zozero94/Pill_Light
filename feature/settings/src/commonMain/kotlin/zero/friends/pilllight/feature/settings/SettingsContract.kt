@@ -1,5 +1,9 @@
 package zero.friends.pilllight.feature.settings
 
+import zero.friends.pilllight.core.model.AlarmMode
+import zero.friends.pilllight.core.model.AlarmPreferences
+import zero.friends.pilllight.core.model.AlarmRingBehavior
+import zero.friends.pilllight.core.model.AlarmSound
 import zero.friends.pilllight.core.model.AppThemeMode
 import zero.friends.pilllight.core.model.DEFAULT_APP_VERSION_NAME
 import zero.friends.pilllight.core.model.DeviceSettingsPermissions
@@ -11,6 +15,10 @@ import zero.friends.pilllight.core.mvi.UiState
 sealed interface SettingsSheetState {
     data object Hidden : SettingsSheetState
     data object BatteryOptimizationGuide : SettingsSheetState
+    data object ExactAlarmGuide : SettingsSheetState
+    data object FullScreenIntentGuide : SettingsSheetState
+    data object AlarmSoundPicker : SettingsSheetState
+    data object AlarmSnoozePicker : SettingsSheetState
     data object PrivacyPolicySummary : SettingsSheetState
     data object DataSourceAndDisclaimer : SettingsSheetState
 }
@@ -38,6 +46,8 @@ sealed interface SettingsFeedback {
 data class SettingsUiState(
     val permissions: DeviceSettingsPermissions = DeviceSettingsPermissions(),
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    val alarmPreferences: AlarmPreferences = AlarmPreferences(),
+    val previewingSound: AlarmSound? = null,
     val storedDrugCount: Int = 0,
     val storedFolderCount: Int = 0,
     val appVersionName: String = DEFAULT_APP_VERSION_NAME,
@@ -64,8 +74,23 @@ sealed interface SettingsIntent : UiIntent {
     data object ClickNotificationPermission : SettingsIntent
     data object ClickBatteryOptimization : SettingsIntent
     data object ConfirmOpenBatteryAppSettings : SettingsIntent
+    data object ClickExactAlarmPermission : SettingsIntent
+    data object ConfirmOpenExactAlarmSettings : SettingsIntent
+    data object ClickFullScreenIntentPermission : SettingsIntent
+    data object ConfirmOpenFullScreenIntentSettings : SettingsIntent
     data object ClickCameraPermission : SettingsIntent
     data class SelectThemeMode(val mode: AppThemeMode) : SettingsIntent
+    data class SelectAlarmMode(val mode: AlarmMode) : SettingsIntent
+    data class SelectAlarmRingBehavior(val behavior: AlarmRingBehavior) : SettingsIntent
+    data object ClickAlarmSoundRow : SettingsIntent
+    data class SelectAlarmSound(val sound: AlarmSound) : SettingsIntent
+    data object ClickPickDeviceRingtone : SettingsIntent
+    data class OnDeviceRingtonePicked(val uri: String, val displayName: String) : SettingsIntent
+    data object ClickAlarmSnoozeRow : SettingsIntent
+    data class SelectAlarmSnoozeMinutes(val minutes: Int) : SettingsIntent
+    data class ToggleAlarmVibrate(val enabled: Boolean) : SettingsIntent
+    data class ToggleStrongBypassSilentMode(val enabled: Boolean) : SettingsIntent
+    data class ToggleShowDrugNamesOnLockScreen(val enabled: Boolean) : SettingsIntent
     data object ClickResetAllData : SettingsIntent
     data object ConfirmResetAllData : SettingsIntent
     data object DismissDialog : SettingsIntent
@@ -79,5 +104,6 @@ sealed interface SettingsEffect : UiEffect {
     data object NavigateBack : SettingsEffect
     data class OpenSystemSettings(val destination: SystemSettingsDestination) : SettingsEffect
     data object RequestCameraPermission : SettingsEffect
+    data class LaunchDeviceRingtonePicker(val currentUri: String?) : SettingsEffect
     data class OpenExternalUrl(val url: String) : SettingsEffect
 }

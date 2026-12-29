@@ -3,6 +3,7 @@ package zero.friends.pilllight.shared.di
 import kotlinx.coroutines.flow.Flow
 import me.tatarka.inject.annotations.Component
 import me.tatarka.inject.annotations.Provides
+import zero.friends.pilllight.core.model.AlarmAlertLaunch
 import zero.friends.pilllight.core.model.AppThemeMode
 import zero.friends.pilllight.core.model.BagDetailTarget
 import zero.friends.pilllight.core.model.MonthlyCalendarLaunch
@@ -10,11 +11,17 @@ import zero.friends.pilllight.core.mvi.ClockProvider
 import zero.friends.pilllight.data.di.DataComponent
 import zero.friends.pilllight.data.di.createDataComponent
 import zero.friends.pilllight.domain.repository.AlarmScheduler
+import zero.friends.pilllight.domain.repository.AlarmSoundPreviewPlayer
 import zero.friends.pilllight.domain.repository.BagScannerRepository
 import zero.friends.pilllight.domain.repository.DrugCatalogRepository
 import zero.friends.pilllight.domain.repository.MedicationRepository
+import zero.friends.pilllight.domain.usecase.CompleteAlarmSlotUseCase
 import zero.friends.pilllight.domain.usecase.EvaluateDurSignalUseCase
+import zero.friends.pilllight.domain.usecase.LoadAlarmTriggerPayloadUseCase
+import zero.friends.pilllight.domain.usecase.ResyncUpcomingAlarmsUseCase
 import zero.friends.pilllight.domain.usecase.SearchDrugsByChoseongUseCase
+import zero.friends.pilllight.domain.usecase.SnoozeAlarmSlotUseCase
+import zero.friends.pilllight.feature.alarmalert.AlarmAlertViewModel
 import zero.friends.pilllight.feature.camera.CameraViewModel
 import zero.friends.pilllight.feature.durresult.DurResultViewModel
 import zero.friends.pilllight.feature.home.HomeViewModel
@@ -26,6 +33,7 @@ import zero.friends.pilllight.feature.mybags.MyBagsViewModel
 import zero.friends.pilllight.feature.onboarding.OnboardingViewModel
 import zero.friends.pilllight.feature.settings.SettingsViewModel
 import zero.friends.pilllight.shared.bridge.AlarmSchedulerRegistry
+import zero.friends.pilllight.shared.bridge.AlarmSoundPreviewRegistry
 import zero.friends.pilllight.shared.util.PlatformClockProvider
 
 @Component
@@ -43,6 +51,44 @@ abstract class AppComponent(
 
     @Provides
     fun provideAlarmScheduler(): AlarmScheduler = AlarmSchedulerRegistry.delegatingScheduler()
+
+    @Provides
+    fun provideAlarmSoundPreviewPlayer(): AlarmSoundPreviewPlayer =
+        AlarmSoundPreviewRegistry.delegatingPlayer()
+
+    @Provides
+    fun provideLoadAlarmTriggerPayloadUseCase(
+        medicationRepository: MedicationRepository,
+    ): LoadAlarmTriggerPayloadUseCase = LoadAlarmTriggerPayloadUseCase(
+        medicationRepository = medicationRepository,
+    )
+
+    @Provides
+    fun provideCompleteAlarmSlotUseCase(
+        medicationRepository: MedicationRepository,
+        alarmScheduler: AlarmScheduler,
+    ): CompleteAlarmSlotUseCase = CompleteAlarmSlotUseCase(
+        medicationRepository = medicationRepository,
+        alarmScheduler = alarmScheduler,
+    )
+
+    @Provides
+    fun provideSnoozeAlarmSlotUseCase(
+        medicationRepository: MedicationRepository,
+        alarmScheduler: AlarmScheduler,
+    ): SnoozeAlarmSlotUseCase = SnoozeAlarmSlotUseCase(
+        medicationRepository = medicationRepository,
+        alarmScheduler = alarmScheduler,
+    )
+
+    @Provides
+    fun provideResyncUpcomingAlarmsUseCase(
+        medicationRepository: MedicationRepository,
+        alarmScheduler: AlarmScheduler,
+    ): ResyncUpcomingAlarmsUseCase = ResyncUpcomingAlarmsUseCase(
+        medicationRepository = medicationRepository,
+        alarmScheduler = alarmScheduler,
+    )
 
     @Provides
     fun provideClockProvider(): ClockProvider = PlatformClockProvider
@@ -71,11 +117,13 @@ abstract class AppComponent(
         alarmScheduler: AlarmScheduler,
         clockProvider: ClockProvider,
         drugCatalogRepository: DrugCatalogRepository,
+        completeAlarmSlotUseCase: CompleteAlarmSlotUseCase,
     ): HomeViewModel = HomeViewModel(
         medicationRepository = medicationRepository,
         alarmScheduler = alarmScheduler,
         clockProvider = clockProvider,
         drugCatalogRepository = drugCatalogRepository,
+        completeAlarmSlotUseCase = completeAlarmSlotUseCase,
     )
 
     @Provides
@@ -157,10 +205,32 @@ abstract class AppComponent(
     fun provideSettingsViewModel(
         medicationRepository: MedicationRepository,
         alarmScheduler: AlarmScheduler,
+        alarmSoundPreviewPlayer: AlarmSoundPreviewPlayer,
+        clockProvider: ClockProvider,
     ): SettingsViewModel = SettingsViewModel(
         medicationRepository = medicationRepository,
         alarmScheduler = alarmScheduler,
+        alarmSoundPreviewPlayer = alarmSoundPreviewPlayer,
+        clockProvider = clockProvider,
     )
+
+    @Provides
+    fun provideAlarmAlertViewModelFactory(
+        medicationRepository: MedicationRepository,
+        alarmScheduler: AlarmScheduler,
+        completeAlarmSlotUseCase: CompleteAlarmSlotUseCase,
+        snoozeAlarmSlotUseCase: SnoozeAlarmSlotUseCase,
+        clockProvider: ClockProvider,
+    ): (AlarmAlertLaunch) -> AlarmAlertViewModel = { launch ->
+        AlarmAlertViewModel(
+            initialLaunch = launch,
+            medicationRepository = medicationRepository,
+            alarmScheduler = alarmScheduler,
+            completeAlarmSlotUseCase = completeAlarmSlotUseCase,
+            snoozeAlarmSlotUseCase = snoozeAlarmSlotUseCase,
+            clockProvider = clockProvider,
+        )
+    }
 
     fun observeThemeMode(): Flow<AppThemeMode> = dataComponent.medicationRepository.observeThemeMode()
 
@@ -173,6 +243,11 @@ abstract class AppComponent(
     abstract val durResultViewModelFactory: () -> DurResultViewModel
     abstract val medicineSearchViewModelFactory: (Int, SearchPurpose) -> MedicineSearchViewModel
     abstract val settingsViewModelFactory: () -> SettingsViewModel
+    abstract val alarmAlertViewModelFactory: (AlarmAlertLaunch) -> AlarmAlertViewModel
+    abstract val loadAlarmTriggerPayloadUseCase: LoadAlarmTriggerPayloadUseCase
+    abstract val completeAlarmSlotUseCase: CompleteAlarmSlotUseCase
+    abstract val snoozeAlarmSlotUseCase: SnoozeAlarmSlotUseCase
+    abstract val resyncUpcomingAlarmsUseCase: ResyncUpcomingAlarmsUseCase
 }
 
 expect fun createAppComponent(

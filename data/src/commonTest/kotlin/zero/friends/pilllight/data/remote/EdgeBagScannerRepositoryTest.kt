@@ -99,11 +99,13 @@ class EdgeBagScannerRepositoryTest {
             demoFallback = LocalDemoBagScannerRepository(catalog),
         )
 
-        repo.stageCapturedBag(byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8))
+        val capturedBytes = byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8)
+        repo.stageCapturedBag(capturedBytes)
         val scanned = repo.scanLatestCapturedBag()
 
         assertEquals(1, transport.postCalls)
         assertEquals(1, scanned.drugs.size)
+        assertTrue(scanned.capturedBagImage?.bytes?.contentEquals(capturedBytes) == true)
         assertEquals(ItemSeq("202000123"), scanned.drugs.first().itemSeq)
         assertEquals(IngredientCode("M040001"), scanned.drugs.first().ingredientCode)
         assertEquals("이부프로펜정 400mg", scanned.drugs.first().name)
@@ -146,6 +148,7 @@ class EdgeBagScannerRepositoryTest {
 
         assertEquals(0, transport.postCalls)
         assertEquals(2, scanned.drugs.size)
+        assertEquals(null, scanned.capturedBagImage)
     }
 
     @Test

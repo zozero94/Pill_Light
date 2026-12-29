@@ -112,6 +112,7 @@ import zero.friends.pilllight.domain.repository.AlarmScheduler
 import zero.friends.pilllight.domain.repository.DrugCatalogRepository
 import zero.friends.pilllight.domain.repository.MedicationRepository
 import zero.friends.pilllight.domain.usecase.CalendarStatsCalculator
+import zero.friends.pilllight.domain.usecase.CompleteAlarmSlotUseCase
 import zero.friends.pilllight.domain.usecase.DEFAULT_COLLAPSED_DRUG_LIMIT
 import zero.friends.pilllight.domain.usecase.formatCombinedBagTitle
 import zero.friends.pilllight.domain.usecase.DoseScheduleCalculator
@@ -281,6 +282,8 @@ class HomeViewModel(
     private val clockProvider: ClockProvider,
     private val drugCatalogRepository: DrugCatalogRepository? = null,
     private val calendarDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val completeAlarmSlotUseCase: CompleteAlarmSlotUseCase =
+        CompleteAlarmSlotUseCase(medicationRepository, alarmScheduler),
 ) : MviViewModel<HomeUiState, HomeIntent, HomeEffect>(HomeUiState()) {
 
     private var loadedSlots: List<DoseTimelineSlot> = emptyList()
@@ -840,20 +843,10 @@ class HomeViewModel(
         viewModelScope.launch {
             try {
                 val nowMin = clockProvider.nowEpochMinutes()
-                val outcome = withContext(NonCancellable) {
-                    val result = medicationRepository.takeTimelineSlot(
-                        scheduledAt = activeCard.scheduledAt,
-                        takenAt = nowMin,
-                    )
-                    if (result.takenScheduleCount > 0) {
-                        result.shiftedAlarms.forEach { (rxId, adjustedMinute) ->
-                            alarmScheduler.rescheduleNextAlarm(rxId, adjustedMinute)
-                        }
-                        val upcomingSlots = medicationRepository.getUpcomingPendingAlarmMinutes(nowMin)
-                        alarmScheduler.syncUnifiedSlotAlarms(upcomingSlots)
-                    }
-                    result
-                }
+                val outcome = completeAlarmSlotUseCase(
+                    scheduledAt = activeCard.scheduledAt,
+                    takenAt = nowMin,
+                )
                 if (outcome.takenScheduleCount == 0) return@launch
                 updateState {
                     copy(

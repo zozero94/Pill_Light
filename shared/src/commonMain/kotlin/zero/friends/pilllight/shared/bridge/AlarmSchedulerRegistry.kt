@@ -30,5 +30,20 @@ object AlarmSchedulerRegistry {
 
         override suspend fun syncUnifiedSlotAlarms(slotMinutes: List<EpochMinute>) =
             current().syncUnifiedSlotAlarms(slotMinutes)
+
+        override suspend fun scheduleSnoozeAlarm(scheduledAt: EpochMinute, snoozeUntil: EpochMinute) =
+            current().scheduleSnoozeAlarm(scheduledAt, snoozeUntil)
+
+        override suspend fun getScheduledSnoozeSlots(): Set<EpochMinute> =
+            current().getScheduledSnoozeSlots()
+
+        override suspend fun cancelSlotAlarmAndNotification(scheduledAt: EpochMinute) =
+            current().cancelSlotAlarmAndNotification(scheduledAt)
+
+        override suspend fun cancelAllAlarmsAndNotifications() =
+            current().cancelAllAlarmsAndNotifications()
+
+        override suspend fun refreshAlarmsForPreferencesChange(slotMinutes: List<EpochMinute>) =
+            current().refreshAlarmsForPreferencesChange(slotMinutes)
     }
 }

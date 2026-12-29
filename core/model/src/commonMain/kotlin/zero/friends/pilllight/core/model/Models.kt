@@ -6,6 +6,7 @@ import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 
 @Serializable
 @JvmInline
@@ -480,6 +481,19 @@ data class ScannedDrugDosage(
     }
 }
 
+class CapturedBagImage(val bytes: ByteArray) {
+    private val cachedHashCode: Int by lazy(LazyThreadSafetyMode.NONE) {
+        bytes.contentHashCode()
+    }
+
+    override fun equals(other: Any?): Boolean =
+        this === other || (other is CapturedBagImage && bytes.contentEquals(other.bytes))
+
+    override fun hashCode(): Int = cachedHashCode
+
+    override fun toString(): String = "CapturedBagImage(size=${bytes.size})"
+}
+
 @Serializable
 data class ScannedPrescription(
     val drugs: List<DrugSummary>,
@@ -490,6 +504,8 @@ data class ScannedPrescription(
     val drugDosages: List<ScannedDrugDosage> = emptyList(),
     val headerDailyCount: Int = dailyCount,
     val headerTotalDays: Int = totalDays,
+    @Transient
+    val capturedBagImage: CapturedBagImage? = null,
 ) {
     val totalDoses: Int get() = (dailyCount * totalDays).coerceAtLeast(1)
 

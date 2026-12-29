@@ -11,6 +11,10 @@
 		9B0000032C50000000000001 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B0000042C50000000000001 /* ContentView.swift */; };
 		9B0000202C50000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 9B00001F2C50000000000001 /* Assets.xcassets */; };
 		9B0000222C50000000000001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 9B0000212C50000000000001 /* PrivacyInfo.xcprivacy */; };
+		9B0000312C50000000000001 /* alarm_chime.wav in Resources */ = {isa = PBXBuildFile; fileRef = 9B0000302C50000000000001 /* alarm_chime.wav */; };
+		9B0000332C50000000000001 /* alarm_bell.wav in Resources */ = {isa = PBXBuildFile; fileRef = 9B0000322C50000000000001 /* alarm_bell.wav */; };
+		9B0000352C50000000000001 /* alarm_bright.wav in Resources */ = {isa = PBXBuildFile; fileRef = 9B0000342C50000000000001 /* alarm_bright.wav */; };
+		9B0000372C50000000000001 /* alarm_urgent.wav in Resources */ = {isa = PBXBuildFile; fileRef = 9B0000362C50000000000001 /* alarm_urgent.wav */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -19,6 +23,11 @@
 		9B0000052C50000000000001 /* iosApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = iosApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		9B00001F2C50000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		9B0000212C50000000000001 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		9B0000302C50000000000001 /* alarm_chime.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; name = alarm_chime.wav; path = Sounds/alarm_chime.wav; sourceTree = "<group>"; };
+		9B0000322C50000000000001 /* alarm_bell.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; name = alarm_bell.wav; path = Sounds/alarm_bell.wav; sourceTree = "<group>"; };
+		9B0000342C50000000000001 /* alarm_bright.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; name = alarm_bright.wav; path = Sounds/alarm_bright.wav; sourceTree = "<group>"; };
+		9B0000362C50000000000001 /* alarm_urgent.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; name = alarm_urgent.wav; path = Sounds/alarm_urgent.wav; sourceTree = "<group>"; };
+		9B0000382C50000000000001 /* iosApp.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = iosApp.entitlements; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -47,6 +56,11 @@
 				9B0000042C50000000000001 /* ContentView.swift */,
 				9B00001F2C50000000000001 /* Assets.xcassets */,
 				9B0000212C50000000000001 /* PrivacyInfo.xcprivacy */,
+				9B0000382C50000000000001 /* iosApp.entitlements */,
+				9B0000302C50000000000001 /* alarm_chime.wav */,
+				9B0000322C50000000000001 /* alarm_bell.wav */,
+				9B0000342C50000000000001 /* alarm_bright.wav */,
+				9B0000362C50000000000001 /* alarm_urgent.wav */,
 			);
 			path = iosApp;
 			sourceTree = "<group>";
@@ -121,6 +135,10 @@
 			files = (
 				9B0000202C50000000000001 /* Assets.xcassets in Resources */,
 				9B0000222C50000000000001 /* PrivacyInfo.xcprivacy in Resources */,
+				9B0000312C50000000000001 /* alarm_chime.wav in Resources */,
+				9B0000332C50000000000001 /* alarm_bell.wav in Resources */,
+				9B0000352C50000000000001 /* alarm_bright.wav in Resources */,
+				9B0000372C50000000000001 /* alarm_urgent.wav in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -193,6 +211,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = iosApp/iosApp.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
@@ -229,6 +248,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = iosApp/iosApp.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;

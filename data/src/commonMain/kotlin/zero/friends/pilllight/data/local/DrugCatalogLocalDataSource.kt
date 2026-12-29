@@ -67,15 +67,15 @@ internal fun normalizeContraindicationRules(
 
     for ((rawA, rawB) in pairs) {
         val key = canonicalPairKey(rawA, rawB) ?: continue
-        merged.putIfAbsent(key, "")
+        if (key !in merged) merged[key] = ""
     }
     for ((rawPair, rawReason) in reasons) {
         val key = canonicalPairKey(rawPair.first, rawPair.second) ?: continue
         val cleanReason = sanitizeDurReason(rawReason)
         if (cleanReason.isNotEmpty()) {
             merged[key] = cleanReason
-        } else {
-            merged.putIfAbsent(key, "")
+        } else if (key !in merged) {
+            merged[key] = ""
         }
     }
 

@@ -11,7 +11,12 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import zero.friends.pilllight.core.model.ActiveMedication
 import zero.friends.pilllight.core.model.AddDrugToBagOutcome
+import zero.friends.pilllight.core.model.AlarmMode
+import zero.friends.pilllight.core.model.AlarmPreferences
+import zero.friends.pilllight.core.model.AlarmRingBehavior
+import zero.friends.pilllight.core.model.AlarmSound
 import zero.friends.pilllight.core.model.AppThemeMode
+import zero.friends.pilllight.core.model.BuiltInAlarmSound
 import zero.friends.pilllight.core.model.BagDetailTarget
 import zero.friends.pilllight.core.model.CardGroupId
 import zero.friends.pilllight.core.model.DosageSchedule
@@ -34,6 +39,7 @@ import zero.friends.pilllight.data.remote.RemoteDrugEnrichResult
 import zero.friends.pilllight.data.source.MIGRATION_3_4
 import zero.friends.pilllight.data.source.MIGRATION_4_5
 import zero.friends.pilllight.data.source.MIGRATION_5_6
+import zero.friends.pilllight.data.source.MIGRATION_6_7
 import zero.friends.pilllight.data.source.PillLightDatabase
 import zero.friends.pilllight.data.source.dao.DurRuleDao
 import zero.friends.pilllight.data.source.entity.DurContraindicationRuleEntity
@@ -69,7 +75,7 @@ class RealSqliteMedicationDaoTest {
         val context = RuntimeEnvironment.getApplication()
         db = Room.inMemoryDatabaseBuilder(context, PillLightDatabase::class.java)
             .allowMainThreadQueries()
-            .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+            .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
             .build()
         repo = RoomMedicationRepository(db.medicationDao())
     }
@@ -366,7 +372,7 @@ class RealSqliteMedicationDaoTest {
             // Reopen with Room v6 + MIGRATION_3_4 -> MIGRATION_4_5 -> MIGRATION_5_6 (validates full schema hash + preserved row)
             val migratedDb = Room.databaseBuilder(context, PillLightDatabase::class.java, tempFile.absolutePath)
                 .allowMainThreadQueries()
-                .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                 .build()
             try {
                 val migratedRepo = RoomMedicationRepository(migratedDb.medicationDao())
@@ -415,7 +421,7 @@ class RealSqliteMedicationDaoTest {
 
             val migratedDb = Room.databaseBuilder(context, PillLightDatabase::class.java, tempFile.absolutePath)
                 .allowMainThreadQueries()
-                .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                 .build()
             try {
                 val migratedRepo = RoomMedicationRepository(migratedDb.medicationDao())
@@ -455,6 +461,92 @@ class RealSqliteMedicationDaoTest {
         assertNull(repo.getFirstPendingSlotMinute())
         assertEquals(0, repo.getStreakDays())
         assertEquals(AppThemeMode.DARK, repo.getThemeMode())
+    }
+
+    @Test
+    fun alarmPreferencesPersistAcrossThemeAndStreakUpdatesAndSurviveClearAll() = runTest {
+        val expected = AlarmPreferences(
+            mode = AlarmMode.STRONG,
+            ringBehavior = AlarmRingBehavior.ONCE,
+            sound = AlarmSound.BuiltIn(BuiltInAlarmSound.CHIME),
+            snoozeMinutes = 15,
+            vibrateEnabled = true,
+            strongBypassSilentMode = true,
+            showDrugNamesOnLockScreen = true,
+        )
+        repo.updateAlarmPreferences(expected)
+        repo.updateThemeMode(AppThemeMode.DARK)
+        assertEquals(1, repo.incrementStreakDays())
+
+        assertEquals(expected, repo.getAlarmPreferences())
+        assertEquals(AppThemeMode.DARK, repo.getThemeMode())
+        assertEquals(1, repo.getStreakDays())
+
+        repo.clearAllMedicationData()
+
+        assertEquals(expected, repo.getAlarmPreferences())
+        assertEquals(AppThemeMode.DARK, repo.getThemeMode())
+        assertEquals(0, repo.getStreakDays())
+    }
+
+    @Test
+    fun migration6To7AddsAlarmPreferencesAndPreservesMetaAndDurRules() = runTest {
+        val context = RuntimeEnvironment.getApplication()
+        val tempFile = File.createTempFile("pilllight_mig_6_7_", ".db", context.cacheDir)
+        try {
+            SQLiteDatabase.openOrCreateDatabase(tempFile, null).use { rawDb ->
+                rawDb.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `active_medication` (`id` TEXT NOT NULL, `itemSeq` TEXT NOT NULL, `name` TEXT NOT NULL, `ingredientCode` TEXT NOT NULL, `ingredientName` TEXT NOT NULL, `efficacyGroup` TEXT NOT NULL, `oneLineEfficacy` TEXT NOT NULL, `cautionTag` TEXT, `isExtendedRelease` INTEGER NOT NULL, `pillImageUrl` TEXT, `catalogRevision` TEXT, `drugClass` TEXT NOT NULL, `remainingDoses` INTEGER NOT NULL, `totalDoses` INTEGER NOT NULL, `dailyCount` INTEGER NOT NULL, `nextAlarmEpochMinute` INTEGER NOT NULL, `syncedAtEpochMinute` INTEGER NOT NULL, `prescriptionId` TEXT NOT NULL, `mealRelation` TEXT NOT NULL, `bagTitle` TEXT NOT NULL, `cardGroupId` TEXT NOT NULL, `folderId` TEXT, `originalFolderId` TEXT, `sortOrder` INTEGER NOT NULL, `alarmEnabled` INTEGER NOT NULL, `lastTakenAtEpochMinute` INTEGER, `completedAtEpochMinute` INTEGER, `scheduleSpecJson` TEXT NOT NULL, PRIMARY KEY(`id`))",
+                )
+                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_active_medication_nextAlarmEpochMinute` ON `active_medication` (`nextAlarmEpochMinute`)")
+                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_active_medication_prescriptionId` ON `active_medication` (`prescriptionId`)")
+                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_active_medication_cardGroupId` ON `active_medication` (`cardGroupId`)")
+                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_active_medication_folderId` ON `active_medication` (`folderId`)")
+                rawDb.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `dose_schedule` (`id` TEXT NOT NULL, `prescriptionId` TEXT NOT NULL, `doseNumber` INTEGER NOT NULL, `totalDoses` INTEGER NOT NULL, `dailyCount` INTEGER NOT NULL, `mealRelation` TEXT NOT NULL, `scheduledEpochMinute` INTEGER NOT NULL, `status` TEXT NOT NULL, `takenAtEpochMinute` INTEGER, PRIMARY KEY(`id`))",
+                )
+                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_dose_schedule_scheduledEpochMinute` ON `dose_schedule` (`scheduledEpochMinute`)")
+                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_dose_schedule_status_scheduledEpochMinute` ON `dose_schedule` (`status`, `scheduledEpochMinute`)")
+                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_dose_schedule_prescriptionId_status_scheduledEpochMinute` ON `dose_schedule` (`prescriptionId`, `status`, `scheduledEpochMinute`)")
+                rawDb.execSQL("CREATE TABLE IF NOT EXISTS `app_meta` (`key` TEXT NOT NULL, `streakDays` INTEGER NOT NULL, `themeMode` TEXT NOT NULL, PRIMARY KEY(`key`))")
+                rawDb.execSQL("CREATE TABLE IF NOT EXISTS `bag_folder` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `sortOrder` INTEGER NOT NULL, `createdAtEpochMinute` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                rawDb.execSQL("CREATE TABLE IF NOT EXISTS `dur_contraindication_rule` (`codeA` TEXT NOT NULL, `codeB` TEXT NOT NULL, `reason` TEXT NOT NULL, `updatedAtEpochSeconds` INTEGER NOT NULL, PRIMARY KEY(`codeA`, `codeB`))")
+                rawDb.execSQL("CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY, identity_hash TEXT)")
+                rawDb.execSQL("INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES(42, 'b6f3daae219ae1765a964555e646a678')")
+                rawDb.execSQL("INSERT INTO app_meta (`key`, streakDays, themeMode) VALUES ('singleton', 12, 'DARK')")
+                rawDb.execSQL("INSERT INTO dur_contraindication_rule (codeA, codeB, reason, updatedAtEpochSeconds) VALUES ('D1', 'D2', '병용금기', 100)")
+                rawDb.version = 6
+            }
+
+            val migratedDb = Room.databaseBuilder(context, PillLightDatabase::class.java, tempFile.absolutePath)
+                .allowMainThreadQueries()
+                .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                .build()
+            try {
+                val migratedRepo = RoomMedicationRepository(migratedDb.medicationDao())
+                assertEquals(12, migratedRepo.getStreakDays())
+                assertEquals(AppThemeMode.DARK, migratedRepo.getThemeMode())
+                assertEquals(AlarmPreferences(), migratedRepo.getAlarmPreferences())
+                assertEquals(1, migratedDb.durRuleDao().getAll().size)
+
+                val deviceSound = AlarmSound.DeviceUri(uri = "content://media/internal/audio/media/42", displayName = "아침 벨")
+                val updated = AlarmPreferences(
+                    mode = AlarmMode.STRONG,
+                    sound = deviceSound,
+                    snoozeMinutes = 20,
+                )
+                migratedRepo.updateAlarmPreferences(updated)
+                assertEquals(updated, migratedRepo.getAlarmPreferences())
+                assertEquals(12, migratedRepo.getStreakDays())
+                assertEquals(AppThemeMode.DARK, migratedRepo.getThemeMode())
+            } finally {
+                migratedDb.close()
+            }
+        } finally {
+            tempFile.delete()
+            File("${tempFile.absolutePath}-wal").delete()
+            File("${tempFile.absolutePath}-shm").delete()
+        }
     }
 
     @Test
@@ -612,7 +704,7 @@ class RealSqliteMedicationDaoTest {
 
             val migratedDb = Room.databaseBuilder(context, PillLightDatabase::class.java, tempFile.absolutePath)
                 .allowMainThreadQueries()
-                .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                 .build()
             try {
                 val migratedRepo = RoomMedicationRepository(migratedDb.medicationDao())

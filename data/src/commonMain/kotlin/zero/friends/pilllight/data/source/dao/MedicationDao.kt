@@ -9,6 +9,7 @@ import androidx.room.Update
 import kotlin.random.Random
 import kotlinx.coroutines.flow.Flow
 import zero.friends.pilllight.core.model.AddDrugToBagOutcome
+import zero.friends.pilllight.core.model.AlarmPreferences
 import zero.friends.pilllight.core.model.DoseScheduleStatus
 import zero.friends.pilllight.core.model.DrugSummary
 import zero.friends.pilllight.core.model.EpochMinute
@@ -519,18 +520,29 @@ interface MedicationDao {
     @Query("SELECT COUNT(*) FROM bag_folder")
     fun observeFolderCount(): Flow<Int>
 
+    @Query("SELECT * FROM app_meta WHERE `key` = '${AppMetaEntity.SINGLETON_KEY}' LIMIT 1")
+    fun observeAppMeta(): Flow<AppMetaEntity?>
+
+    @Query("SELECT * FROM app_meta WHERE `key` = '${AppMetaEntity.SINGLETON_KEY}' LIMIT 1")
+    suspend fun getAppMeta(): AppMetaEntity?
+
+    @Transaction
+    suspend fun upsertAlarmPreferencesAtomic(preferences: AlarmPreferences) {
+        val current = getAppMeta() ?: AppMetaEntity()
+        upsertMeta(current.withAlarmPreferences(preferences))
+    }
+
     @Query("SELECT streakDays FROM app_meta WHERE `key` = '${AppMetaEntity.SINGLETON_KEY}' LIMIT 1")
     fun observeStreakDays(): Flow<Int?>
 
     @Query("SELECT streakDays FROM app_meta WHERE `key` = '${AppMetaEntity.SINGLETON_KEY}' LIMIT 1")
     suspend fun getStreakDays(): Int?
 
-    @Query(
-        "INSERT INTO app_meta(`key`, streakDays, themeMode) " +
-            "VALUES ('${AppMetaEntity.SINGLETON_KEY}', 1, '${AppMetaEntity.DEFAULT_THEME_MODE}') " +
-            "ON CONFLICT(`key`) DO UPDATE SET streakDays = streakDays + 1",
-    )
-    suspend fun incrementStreakAtomic()
+    @Transaction
+    suspend fun incrementStreakAtomic() {
+        val current = getAppMeta() ?: AppMetaEntity()
+        upsertMeta(current.copy(streakDays = current.streakDays + 1))
+    }
 
     @Query("SELECT themeMode FROM app_meta WHERE `key` = '${AppMetaEntity.SINGLETON_KEY}' LIMIT 1")
     fun observeThemeModeRaw(): Flow<String?>
@@ -538,11 +550,11 @@ interface MedicationDao {
     @Query("SELECT themeMode FROM app_meta WHERE `key` = '${AppMetaEntity.SINGLETON_KEY}' LIMIT 1")
     suspend fun getThemeModeRaw(): String?
 
-    @Query(
-        "INSERT INTO app_meta(`key`, streakDays, themeMode) VALUES ('${AppMetaEntity.SINGLETON_KEY}', 0, :themeMode) " +
-            "ON CONFLICT(`key`) DO UPDATE SET themeMode = :themeMode",
-    )
-    suspend fun upsertThemeModeAtomic(themeMode: String)
+    @Transaction
+    suspend fun upsertThemeModeAtomic(themeMode: String) {
+        val current = getAppMeta() ?: AppMetaEntity()
+        upsertMeta(current.copy(themeMode = themeMode))
+    }
 
     @Query("DELETE FROM dose_schedule")
     suspend fun deleteAllSchedules()

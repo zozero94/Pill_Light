@@ -1,5 +1,7 @@
 package zero.friends.pilllight.core.model
 
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -141,5 +143,31 @@ class ScannedPrescriptionTest {
             ),
         )
         assertFalse(uniformPartialRx.hasMixedDrugDosages())
+    }
+
+    @Test
+    fun capturedBagImageSupportsContentEqualityAndSurvivesWithUpdatedDrugs() {
+        val imgA = CapturedBagImage(byteArrayOf(1, 2, 3))
+        val imgB = CapturedBagImage(byteArrayOf(1, 2, 3))
+        val imgC = CapturedBagImage(byteArrayOf(1, 2, 4))
+
+        assertEquals(imgA, imgB)
+        assertEquals(imgA.hashCode(), imgB.hashCode())
+        assertFalse(imgA == imgC)
+        assertEquals("CapturedBagImage(size=3)", imgA.toString())
+
+        val rx = ScannedPrescription(
+            drugs = listOf(oralA, oralB),
+            dailyCount = 2,
+            totalDays = 7,
+            capturedBagImage = imgA,
+        )
+        val updated = rx.withUpdatedDrugs(listOf(oralA))
+        assertEquals(imgB, updated.capturedBagImage)
+
+        val encoded = Json.encodeToString(rx)
+        assertFalse(encoded.contains("capturedBagImage"))
+        val decoded = Json.decodeFromString<ScannedPrescription>(encoded)
+        assertNull(decoded.capturedBagImage)
     }
 }

@@ -17,21 +17,28 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import zero.friends.pilllight.core.model.ActiveMedication
+import zero.friends.pilllight.core.model.AlarmMode
+import zero.friends.pilllight.core.model.AlarmRingBehavior
+import zero.friends.pilllight.core.model.AlarmSound
 import zero.friends.pilllight.core.model.AppThemeMode
 import zero.friends.pilllight.core.model.BagFolder
 import zero.friends.pilllight.core.model.BatteryOptimizationStatus
+import zero.friends.pilllight.core.model.BuiltInAlarmSound
 import zero.friends.pilllight.core.model.CameraPermissionStatus
 import zero.friends.pilllight.core.model.DeviceSettingsPermissions
 import zero.friends.pilllight.core.model.DosageSchedule
 import zero.friends.pilllight.core.model.DrugSummary
 import zero.friends.pilllight.core.model.EpochMinute
 import zero.friends.pilllight.core.model.FolderId
+import zero.friends.pilllight.core.model.FullScreenIntentPermissionStatus
 import zero.friends.pilllight.core.model.ItemSeq
 import zero.friends.pilllight.core.model.MedicationId
 import zero.friends.pilllight.core.model.PrescriptionId
 import zero.friends.pilllight.core.model.SystemSettingsDestination
 import zero.friends.pilllight.core.model.isSafeExternalWebUrl
 import zero.friends.pilllight.core.testing.FakeAlarmScheduler
+import zero.friends.pilllight.core.testing.FakeAlarmSoundPreviewPlayer
+import zero.friends.pilllight.core.testing.FakeClockProvider
 import zero.friends.pilllight.core.testing.FakeMedicationRepository
 import zero.friends.pilllight.domain.repository.AlarmScheduler
 import zero.friends.pilllight.domain.repository.MedicationRepository
@@ -376,5 +383,65 @@ class SettingsViewModelTest {
             SettingsEffect.OpenExternalUrl("https://example.com/privacy"),
             vm.effect.first(),
         )
+    }
+
+    @Test
+    fun alarmPreferencesSaveAndPreviewSoundAndGuideFullScreenPermission() = runTest(dispatcher) {
+        val repo = FakeMedicationRepository()
+        val scheduler = FakeAlarmScheduler()
+        val previewPlayer = FakeAlarmSoundPreviewPlayer()
+        val vm = SettingsViewModel(
+            medicationRepository = repo,
+            alarmScheduler = scheduler,
+            alarmSoundPreviewPlayer = previewPlayer,
+            clockProvider = FakeClockProvider(),
+        )
+        advanceUntilIdle()
+
+        vm.onIntent(
+            SettingsIntent.SyncPlatformEnvironment(
+                permissions = DeviceSettingsPermissions(
+                    notificationGranted = true,
+                    fullScreenIntent = FullScreenIntentPermissionStatus.Denied,
+                ),
+                appVersionName = "1.0.0",
+                privacyPolicyUrl = "",
+            ),
+        )
+        vm.onIntent(SettingsIntent.SelectAlarmMode(AlarmMode.STRONG))
+        advanceUntilIdle()
+
+        assertEquals(AlarmMode.STRONG, repo.getAlarmPreferences().mode)
+        assertEquals(SettingsSheetState.FullScreenIntentGuide, vm.state.value.sheetState)
+        assertEquals(1, scheduler.refreshedForPreferences.size)
+
+        vm.onIntent(SettingsIntent.SelectAlarmRingBehavior(AlarmRingBehavior.ONCE))
+        vm.onIntent(SettingsIntent.ClickAlarmSoundRow)
+        assertEquals(SettingsSheetState.AlarmSoundPicker, vm.state.value.sheetState)
+
+        val chime = AlarmSound.BuiltIn(BuiltInAlarmSound.CHIME)
+        vm.onIntent(SettingsIntent.SelectAlarmSound(chime))
+        advanceUntilIdle()
+        assertEquals<AlarmSound>(chime, repo.getAlarmPreferences().sound)
+        assertEquals(listOf<Pair<AlarmSound, AlarmMode>>(chime to AlarmMode.STRONG), previewPlayer.previews)
+
+        vm.onIntent(SettingsIntent.DismissSheet)
+        assertEquals(1, previewPlayer.stopCount)
+        advanceUntilIdle()
+        assertTrue(scheduler.refreshedForPreferences.size >= 2)
+
+        vm.onIntent(SettingsIntent.SelectAlarmSnoozeMinutes(15))
+        advanceUntilIdle()
+        assertEquals(15, repo.getAlarmPreferences().snoozeMinutes)
+        assertEquals(AlarmRingBehavior.ONCE, repo.getAlarmPreferences().ringBehavior)
+
+        vm.onIntent(SettingsIntent.ToggleAlarmVibrate(false))
+        vm.onIntent(SettingsIntent.ToggleStrongBypassSilentMode(false))
+        vm.onIntent(SettingsIntent.ToggleShowDrugNamesOnLockScreen(true))
+        advanceUntilIdle()
+        val updated = repo.getAlarmPreferences()
+        assertFalse(updated.vibrateEnabled)
+        assertFalse(updated.strongBypassSilentMode)
+        assertTrue(updated.showDrugNamesOnLockScreen)
     }
 }

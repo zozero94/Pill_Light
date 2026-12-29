@@ -36,6 +36,7 @@ import kotlin.time.TimeSource
 import zero.friends.pilllight.core.designsystem.YakColors
 import zero.friends.pilllight.core.designsystem.YakSplashScreen
 import zero.friends.pilllight.core.designsystem.YakTheme
+import zero.friends.pilllight.core.model.AlarmAlertLaunch
 import zero.friends.pilllight.core.model.AppThemeMode
 import zero.friends.pilllight.core.model.BagDetailTarget
 import zero.friends.pilllight.core.model.BagDrugRef
@@ -46,11 +47,17 @@ import zero.friends.pilllight.core.model.DEFAULT_APP_VERSION_NAME
 import zero.friends.pilllight.core.model.DeviceSettingsPermissions
 import zero.friends.pilllight.core.model.DrugSummary
 import zero.friends.pilllight.core.model.EpochDay
+import zero.friends.pilllight.core.model.ExactAlarmPermissionStatus
 import zero.friends.pilllight.core.model.FolderId
+import zero.friends.pilllight.core.model.FullScreenIntentPermissionStatus
 import zero.friends.pilllight.core.model.ItemSeq
 import zero.friends.pilllight.core.model.MonthlyCalendarLaunch
+import zero.friends.pilllight.core.model.PendingAlarmAlert
 import zero.friends.pilllight.core.model.PrescriptionId
 import zero.friends.pilllight.core.model.SystemSettingsDestination
+import zero.friends.pilllight.feature.alarmalert.AlarmAlertEffect
+import zero.friends.pilllight.feature.alarmalert.AlarmAlertScreen
+import zero.friends.pilllight.feature.alarmalert.AlarmAlertViewModel
 import zero.friends.pilllight.feature.camera.CameraEffect
 import zero.friends.pilllight.feature.camera.CameraIntent
 import zero.friends.pilllight.feature.camera.CameraScreen
@@ -293,6 +300,15 @@ fun PillLightApp(
     cameraSettingsStatus: CameraPermissionStatus = CameraPermissionStatus.NotApplicable,
     initialNotificationGranted: Boolean = false,
     batteryOptimizationStatus: BatteryOptimizationStatus = BatteryOptimizationStatus.NotApplicable,
+    exactAlarmStatus: ExactAlarmPermissionStatus = ExactAlarmPermissionStatus.NotApplicable,
+    fullScreenIntentStatus: FullScreenIntentPermissionStatus = FullScreenIntentPermissionStatus.NotApplicable,
+    supportsSystemRingtonePicker: Boolean = false,
+    supportsFullScreenAlarm: Boolean = true,
+    supportsSilentModeBypass: Boolean = true,
+    supportsVibrateToggle: Boolean = true,
+    supportsLockScreenDrugPrivacyToggle: Boolean = true,
+    pendingAlarmSlot: PendingAlarmAlert? = null,
+    onConsumePendingAlarmSlot: (() -> Unit)? = null,
     appVersionName: String = DEFAULT_APP_VERSION_NAME,
     privacyPolicyUrl: String = "",
     notificationPermissionResultSeq: Int = 0,
@@ -300,6 +316,8 @@ fun PillLightApp(
     onRequestNotificationPermission: (() -> Unit)? = null,
     onRequestCameraPermission: (() -> Unit)? = null,
     onOpenAppSettings: ((openNotificationSettings: Boolean) -> Unit)? = null,
+    onOpenSystemSettings: ((SystemSettingsDestination) -> Unit)? = null,
+    onLaunchDeviceRingtonePicker: ((currentUri: String?, onPicked: (String, String) -> Unit) -> Unit)? = null,
     onOpenExternalUrl: ((String) -> Unit)? = null,
     backHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit = { _, _ -> },
     onDarkSystemBarsChanged: ((useDarkBarsForDarkBackground: Boolean) -> Unit)? = null,
@@ -316,8 +334,20 @@ fun PillLightApp(
     val currentOnRequestNotificationPermission by rememberUpdatedState(onRequestNotificationPermission)
     val currentOnRequestCameraPermission by rememberUpdatedState(onRequestCameraPermission)
     val currentOnOpenAppSettings by rememberUpdatedState(onOpenAppSettings)
+    val currentOnOpenSystemSettings by rememberUpdatedState(onOpenSystemSettings)
+    val currentOnLaunchDeviceRingtonePicker by rememberUpdatedState(onLaunchDeviceRingtonePicker)
+    val currentOnConsumePendingAlarmSlot by rememberUpdatedState(onConsumePendingAlarmSlot)
     val currentOnOpenExternalUrl by rememberUpdatedState(onOpenExternalUrl)
     val currentOnDarkSystemBarsChanged by rememberUpdatedState(onDarkSystemBarsChanged)
+    val latestPendingAlarmSlot by rememberUpdatedState(pendingAlarmSlot)
+    val openSystemSettings: (SystemSettingsDestination) -> Unit = { destination ->
+        val handler = currentOnOpenSystemSettings
+        if (handler != null) {
+            handler(destination)
+        } else {
+            currentOnOpenAppSettings?.invoke(destination == SystemSettingsDestination.NOTIFICATION_SETTINGS)
+        }
+    }
     val cameraProvider = CameraPreviewRegistry.current()
 
     val themeMode by remember(appComponent) {
@@ -489,7 +519,7 @@ fun PillLightApp(
                         name = "permission_settings_opened",
                         params = mapOf("target" to "notification_settings"),
                     )
-                    currentOnOpenAppSettings?.invoke(true)
+                    openSystemSettings(SystemSettingsDestination.NOTIFICATION_SETTINGS)
                 }
 
                 OnboardingEffect.ContinueToHome -> {
@@ -585,7 +615,7 @@ fun PillLightApp(
         Crossfade(
             targetState = currentRoute,
             label = "root_route_crossfade",
-            modifier = if (isQuickSearchOpen) {
+            modifier = if (isQuickSearchOpen || pendingAlarmSlot != null) {
                 Modifier.clearAndSetSemantics { hideFromAccessibility() }
             } else {
                 Modifier
@@ -982,7 +1012,7 @@ fun PillLightApp(
                                             name = "permission_settings_opened",
                                             params = mapOf("target" to "camera_settings"),
                                         )
-                                        currentOnOpenAppSettings?.invoke(false)
+                                        openSystemSettings(SystemSettingsDestination.APP_DETAILS_SETTINGS)
                                     } else {
                                         cameraPermissionFlowName = InAppCameraPermissionFlow.AWAITING_SYSTEM_RESULT.name
                                         requester()
@@ -1045,6 +1075,8 @@ fun PillLightApp(
                                 durVm.onIntent(DurResultIntent.DismissCustomScheduleSheet)
                             DurSheetState.MixedDosageGuideDialog ->
                                 durVm.onIntent(DurResultIntent.DismissMixedDosageGuide)
+                            DurSheetState.CapturedBagPreview ->
+                                durVm.onIntent(DurResultIntent.DismissCapturedBagPreview)
                             DurSheetState.Hidden ->
                                 mainSubRouteName = MainSubRoute.HOME.name
                         }
@@ -1262,6 +1294,13 @@ fun PillLightApp(
                             initialNotificationGranted,
                             cameraSettingsStatus,
                             batteryOptimizationStatus,
+                            exactAlarmStatus,
+                            fullScreenIntentStatus,
+                            supportsSystemRingtonePicker,
+                            supportsFullScreenAlarm,
+                            supportsSilentModeBypass,
+                            supportsVibrateToggle,
+                            supportsLockScreenDrugPrivacyToggle,
                             appVersionName,
                             privacyPolicyUrl,
                         ) {
@@ -1271,6 +1310,13 @@ fun PillLightApp(
                                         notificationGranted = initialNotificationGranted,
                                         cameraPermission = cameraSettingsStatus,
                                         batteryOptimization = batteryOptimizationStatus,
+                                        exactAlarm = exactAlarmStatus,
+                                        fullScreenIntent = fullScreenIntentStatus,
+                                        supportsSystemRingtonePicker = supportsSystemRingtonePicker,
+                                        supportsFullScreenAlarm = supportsFullScreenAlarm,
+                                        supportsSilentModeBypass = supportsSilentModeBypass,
+                                        supportsVibrateToggle = supportsVibrateToggle,
+                                        supportsLockScreenDrugPrivacyToggle = supportsLockScreenDrugPrivacyToggle,
                                     ),
                                     appVersionName = appVersionName,
                                     privacyPolicyUrl = privacyPolicyUrl,
@@ -1298,16 +1344,25 @@ fun PillLightApp(
                                         }
                                     }
                                     is SettingsEffect.OpenSystemSettings -> {
-                                        val isNotif = eff.destination == SystemSettingsDestination.NOTIFICATION_SETTINGS
                                         AnalyticsRegistry.current().logEvent(
                                             name = "permission_settings_opened",
                                             params = mapOf("target" to eff.destination.name.lowercase()),
                                         )
-                                        currentOnOpenAppSettings?.invoke(isNotif)
+                                        openSystemSettings(eff.destination)
                                     }
                                     SettingsEffect.RequestCameraPermission -> {
                                         AnalyticsRegistry.current().logEvent("settings_camera_permission_requested")
                                         currentOnRequestCameraPermission?.invoke()
+                                    }
+                                    is SettingsEffect.LaunchDeviceRingtonePicker -> {
+                                        currentOnLaunchDeviceRingtonePicker?.invoke(eff.currentUri) { uri, title ->
+                                            settingsVm.onIntent(
+                                                SettingsIntent.OnDeviceRingtonePicked(
+                                                    uri = uri,
+                                                    displayName = title,
+                                                ),
+                                            )
+                                        }
                                     }
                                     is SettingsEffect.OpenExternalUrl -> {
                                         currentOnOpenExternalUrl?.invoke(eff.url)
@@ -1445,6 +1500,59 @@ fun PillLightApp(
                         )
                     }
                 }
+                }
+            }
+        }
+
+        if (pendingAlarmSlot != null) {
+            val alertStoreKey = "pending_alarm_${pendingAlarmSlot.scheduledAt.value}_${pendingAlarmSlot.isSnoozeTrigger}"
+            val alertScopedOwner = remember(routeStores, alertStoreKey) {
+                routeStores.ownerFor(alertStoreKey)
+            }
+            DisposableEffect(routeStores, alertStoreKey) {
+                onDispose {
+                    val active = latestPendingAlarmSlot
+                    val activeKey = if (active != null) {
+                        "pending_alarm_${active.scheduledAt.value}_${active.isSnoozeTrigger}"
+                    } else {
+                        null
+                    }
+                    if (activeKey != alertStoreKey) {
+                        routeStores.clearKey(alertStoreKey)
+                    }
+                }
+            }
+            CompositionLocalProvider(LocalViewModelStoreOwner provides alertScopedOwner) {
+                val alertVm: AlarmAlertViewModel = viewModel(key = alertStoreKey) {
+                    appComponent.alarmAlertViewModelFactory(
+                        AlarmAlertLaunch(
+                            scheduledAt = pendingAlarmSlot.scheduledAt,
+                            isSnoozeTrigger = pendingAlarmSlot.isSnoozeTrigger,
+                            isLockedDevice = false,
+                        ),
+                    )
+                }
+                val alertState by alertVm.state.collectAsState()
+                LaunchedEffect(alertVm) {
+                    alertVm.effect.collect { eff ->
+                        when (eff) {
+                            AlarmAlertEffect.StopRinging,
+                            AlarmAlertEffect.RequestUnlockToRevealDrugs,
+                            -> Unit
+                            AlarmAlertEffect.CloseScreen -> currentOnConsumePendingAlarmSlot?.invoke()
+                        }
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(YakColors.CanvasBg)
+                        .pointerInput(Unit) { detectTapGestures {} },
+                ) {
+                    AlarmAlertScreen(
+                        state = alertState,
+                        onIntent = alertVm::onIntent,
+                    )
                 }
             }
         }

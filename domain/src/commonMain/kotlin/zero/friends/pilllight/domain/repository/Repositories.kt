@@ -6,6 +6,9 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import zero.friends.pilllight.core.model.ActiveMedication
 import zero.friends.pilllight.core.model.AddDrugToBagOutcome
+import zero.friends.pilllight.core.model.AlarmMode
+import zero.friends.pilllight.core.model.AlarmPreferences
+import zero.friends.pilllight.core.model.AlarmSound
 import zero.friends.pilllight.core.model.AppThemeMode
 import zero.friends.pilllight.core.model.BagDetailTarget
 import zero.friends.pilllight.core.model.BagFolder
@@ -146,6 +149,11 @@ interface MedicationRepository {
     fun observeThemeMode(): Flow<AppThemeMode> = flowOf(AppThemeMode.SYSTEM)
     suspend fun getThemeMode(): AppThemeMode = AppThemeMode.SYSTEM
     suspend fun updateThemeMode(mode: AppThemeMode) = Unit
+    fun observeAlarmPreferences(): Flow<AlarmPreferences> = flowOf(AlarmPreferences())
+    suspend fun getAlarmPreferences(): AlarmPreferences = AlarmPreferences()
+    suspend fun updateAlarmPreferences(preferences: AlarmPreferences) = Unit
+    suspend fun loadTimelineSlotAt(scheduledAt: EpochMinute): DoseTimelineSlot? =
+        loadTimelineSlotsInRange(scheduledAt, EpochMinute(scheduledAt.value + 1L)).firstOrNull()
     fun observeStoredMedicationCount(): Flow<Int> =
         observeActiveMedications().map { it.size }.distinctUntilChanged()
     fun observeStoredFolderCount(): Flow<Int> =
@@ -168,4 +176,15 @@ interface AlarmScheduler {
     suspend fun schedulePlan(prescriptionId: PrescriptionId, plan: DoseAlarmPlan)
     suspend fun rescheduleNextAlarm(prescriptionId: PrescriptionId, newAlarmAt: EpochMinute)
     suspend fun syncUnifiedSlotAlarms(slotMinutes: List<EpochMinute>) = Unit
+    suspend fun scheduleSnoozeAlarm(scheduledAt: EpochMinute, snoozeUntil: EpochMinute) = Unit
+    suspend fun getScheduledSnoozeSlots(): Set<EpochMinute> = emptySet()
+    suspend fun cancelSlotAlarmAndNotification(scheduledAt: EpochMinute) = Unit
+    suspend fun cancelAllAlarmsAndNotifications() = Unit
+    suspend fun refreshAlarmsForPreferencesChange(slotMinutes: List<EpochMinute>) =
+        syncUnifiedSlotAlarms(slotMinutes)
+}
+
+interface AlarmSoundPreviewPlayer {
+    fun preview(sound: AlarmSound, mode: AlarmMode)
+    fun stopPreview()
 }

@@ -14,10 +14,14 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withTimeoutOrNull
 import zero.friends.pilllight.core.model.ActiveMedication
 import zero.friends.pilllight.core.model.AddDrugToBagOutcome
+import zero.friends.pilllight.core.model.AlarmMode
+import zero.friends.pilllight.core.model.AlarmPreferences
+import zero.friends.pilllight.core.model.AlarmSound
 import zero.friends.pilllight.core.model.AppThemeMode
 import zero.friends.pilllight.core.model.BagDetailTarget
 import zero.friends.pilllight.core.model.BagFolder
 import zero.friends.pilllight.core.model.BagScanStage
+import zero.friends.pilllight.core.model.CapturedBagImage
 import zero.friends.pilllight.core.model.CardGroupId
 import zero.friends.pilllight.core.model.CustomScheduleSpec
 import zero.friends.pilllight.core.model.DosageSchedule
@@ -54,6 +58,7 @@ import zero.friends.pilllight.data.source.entity.UNSCHEDULED_SORT_KEY
 import zero.friends.pilllight.data.source.entity.encodeScheduleSpecJson
 import zero.friends.pilllight.data.source.entity.toEntity
 import zero.friends.pilllight.domain.repository.AlarmScheduler
+import zero.friends.pilllight.domain.repository.AlarmSoundPreviewPlayer
 import zero.friends.pilllight.domain.repository.BagScannerRepository
 import zero.friends.pilllight.domain.repository.DrugCatalogRepository
 import zero.friends.pilllight.domain.repository.MedicationRepository
@@ -145,7 +150,7 @@ class RoomMedicationRepository(
         dao.observeTimelineVersion()
 
     override fun observeStreakDays(): Flow<Int> =
-        dao.observeStreakDays().map { it ?: 0 }
+        dao.observeStreakDays().map { it ?: 0 }.distinctUntilChanged()
 
     override fun observeFolders(): Flow<List<BagFolder>> =
         dao.observeFolders().map { entities -> entities.map { it.toDomain() } }
@@ -826,6 +831,18 @@ class RoomMedicationRepository(
         dao.upsertThemeModeAtomic(mode.name)
     }
 
+    override fun observeAlarmPreferences(): Flow<AlarmPreferences> =
+        dao.observeAppMeta()
+            .map { meta -> meta?.toAlarmPreferences() ?: AlarmPreferences() }
+            .distinctUntilChanged()
+
+    override suspend fun getAlarmPreferences(): AlarmPreferences =
+        dao.getAppMeta()?.toAlarmPreferences() ?: AlarmPreferences()
+
+    override suspend fun updateAlarmPreferences(preferences: AlarmPreferences) {
+        dao.upsertAlarmPreferencesAtomic(preferences)
+    }
+
     override fun observeStoredMedicationCount(): Flow<Int> =
         dao.observeTotalMedicationCount().distinctUntilChanged()
 
@@ -987,7 +1004,7 @@ class EdgeBagScannerRepository(
     override suspend fun scanLatestCapturedBag(
         onStageChanged: (BagScanStage) -> Unit,
     ): ScannedPrescription {
-        // Consume and immediately clear staged bytes so prescription images never linger in RAM
+        // Consume and clear staged bytes immediately from the singleton repository; preview bytes live only in the route-scoped DurResultViewModel
         val capture = stagedCapture
         stagedCapture = null
 
@@ -1042,6 +1059,7 @@ class EdgeBagScannerRepository(
             mealRelation = parsed.mealRelation.trim().take(30).ifBlank { "식후 30분" },
             diagnostics = diagnostics,
             drugDosages = drugDosages,
+            capturedBagImage = CapturedBagImage(capture.bytes),
         )
     }
 
@@ -1070,6 +1088,11 @@ class EdgeBagScannerRepository(
 class NoOpAlarmScheduler : AlarmScheduler {
     override suspend fun schedulePlan(prescriptionId: PrescriptionId, plan: DoseAlarmPlan) = Unit
     override suspend fun rescheduleNextAlarm(prescriptionId: PrescriptionId, newAlarmAt: EpochMinute) = Unit
+}
+
+object NoOpAlarmSoundPreviewPlayer : AlarmSoundPreviewPlayer {
+    override fun preview(sound: AlarmSound, mode: AlarmMode) = Unit
+    override fun stopPreview() = Unit
 }
 
 private val ENRICH_TIMEOUT: Duration = 4.seconds

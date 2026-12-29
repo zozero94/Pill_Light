@@ -26,12 +26,15 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.AlertDialog
 import androidx.compose.material.Button
 import androidx.compose.material.ButtonDefaults
+import androidx.compose.material.Switch
+import androidx.compose.material.SwitchDefaults
 import androidx.compose.material.Text
 import androidx.compose.material.TextButton
 import androidx.compose.runtime.Composable
@@ -53,6 +56,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -64,10 +68,18 @@ import zero.friends.pilllight.core.designsystem.YakChevronRightIcon
 import zero.friends.pilllight.core.designsystem.YakCloseIconButton
 import zero.friends.pilllight.core.designsystem.YakColors
 import zero.friends.pilllight.core.designsystem.YakTestTags
+import zero.friends.pilllight.core.model.ALLOWED_ALARM_SNOOZE_MINUTES
+import zero.friends.pilllight.core.model.AlarmMode
+import zero.friends.pilllight.core.model.AlarmPreferences
+import zero.friends.pilllight.core.model.AlarmRingBehavior
+import zero.friends.pilllight.core.model.AlarmSound
 import zero.friends.pilllight.core.model.AppThemeMode
 import zero.friends.pilllight.core.model.BatteryOptimizationStatus
+import zero.friends.pilllight.core.model.BuiltInAlarmSound
 import zero.friends.pilllight.core.model.CameraPermissionStatus
 import zero.friends.pilllight.core.model.DeviceSettingsPermissions
+import zero.friends.pilllight.core.model.ExactAlarmPermissionStatus
+import zero.friends.pilllight.core.model.FullScreenIntentPermissionStatus
 
 private val SettingsCardShape = RoundedCornerShape(20.dp)
 private val ThemeTrackShape = RoundedCornerShape(14.dp)
@@ -79,6 +91,9 @@ private val THEME_MODE_OPTIONS = listOf(
     AppThemeMode.LIGHT to "라이트",
     AppThemeMode.DARK to "다크",
 )
+
+private val ALARM_MODE_OPTIONS = AlarmMode.entries.map { it to it.displayName }
+private val ALARM_RING_BEHAVIOR_OPTIONS = AlarmRingBehavior.entries.map { it to it.displayName }
 
 private val PRIVACY_POLICY_SUMMARY_ITEMS = listOf(
     "복약 기록·약봉투·알람 내역은 기기 내부 DB에만 저장됩니다.",
@@ -153,8 +168,22 @@ fun SettingsScreen(
                 PermissionsCheckCard(
                     permissions = state.permissions,
                     onClickNotification = { onIntent(SettingsIntent.ClickNotificationPermission) },
+                    onClickExactAlarm = { onIntent(SettingsIntent.ClickExactAlarmPermission) },
+                    onClickFullScreenIntent = { onIntent(SettingsIntent.ClickFullScreenIntentPermission) },
                     onClickBattery = { onIntent(SettingsIntent.ClickBatteryOptimization) },
                     onClickCamera = { onIntent(SettingsIntent.ClickCameraPermission) },
+                )
+
+                AlarmSettingsCard(
+                    preferences = state.alarmPreferences,
+                    permissions = state.permissions,
+                    onSelectMode = { onIntent(SettingsIntent.SelectAlarmMode(it)) },
+                    onSelectRingBehavior = { onIntent(SettingsIntent.SelectAlarmRingBehavior(it)) },
+                    onClickSound = { onIntent(SettingsIntent.ClickAlarmSoundRow) },
+                    onClickSnooze = { onIntent(SettingsIntent.ClickAlarmSnoozeRow) },
+                    onToggleVibrate = { onIntent(SettingsIntent.ToggleAlarmVibrate(it)) },
+                    onToggleBypassSilent = { onIntent(SettingsIntent.ToggleStrongBypassSilentMode(it)) },
+                    onToggleShowDrugsOnLockScreen = { onIntent(SettingsIntent.ToggleShowDrugNamesOnLockScreen(it)) },
                 )
 
                 ThemeDisplayCard(
@@ -199,6 +228,40 @@ fun SettingsScreen(
                 SettingsSheetState.BatteryOptimizationGuide -> BatteryOptimizationGuideSheetContent(
                     isAlreadyUnrestricted = state.permissions.batteryOptimization is BatteryOptimizationStatus.Unrestricted,
                     onOpenSettings = { onIntent(SettingsIntent.ConfirmOpenBatteryAppSettings) },
+                    onDismiss = { onIntent(SettingsIntent.DismissSheet) },
+                )
+                SettingsSheetState.ExactAlarmGuide -> SimplePermissionGuideSheetContent(
+                    title = if (state.permissions.exactAlarm is ExactAlarmPermissionStatus.Granted) {
+                        "정확한 알람이 이미 허용돼 있어요"
+                    } else {
+                        "정확한 시각에 알람이 울리도록 허용해 주세요"
+                    },
+                    description = "권한이 꺼져 있으면 기기 절전 상황에 따라 복약 알람이 몇 분 늦어질 수 있어요.",
+                    isAlreadyGranted = state.permissions.exactAlarm is ExactAlarmPermissionStatus.Granted,
+                    onOpenSettings = { onIntent(SettingsIntent.ConfirmOpenExactAlarmSettings) },
+                    onDismiss = { onIntent(SettingsIntent.DismissSheet) },
+                )
+                SettingsSheetState.FullScreenIntentGuide -> SimplePermissionGuideSheetContent(
+                    title = if (state.permissions.fullScreenIntent is FullScreenIntentPermissionStatus.Granted) {
+                        "전체 화면 알림이 이미 허용돼 있어요"
+                    } else {
+                        "잠금화면에서 바로 알람 화면을 띄워주세요"
+                    },
+                    description = "강화 알람이 울릴 때 화면이 꺼져 있거나 잠겨 있으면 전면 복약 화면을 바로 보여주기 위해 필요한 권한이에요.",
+                    isAlreadyGranted = state.permissions.fullScreenIntent is FullScreenIntentPermissionStatus.Granted,
+                    onOpenSettings = { onIntent(SettingsIntent.ConfirmOpenFullScreenIntentSettings) },
+                    onDismiss = { onIntent(SettingsIntent.DismissSheet) },
+                )
+                SettingsSheetState.AlarmSoundPicker -> AlarmSoundPickerSheetContent(
+                    selectedSound = state.alarmPreferences.sound,
+                    supportsDeviceRingtonePicker = state.permissions.supportsSystemRingtonePicker,
+                    onSelectSound = { onIntent(SettingsIntent.SelectAlarmSound(it)) },
+                    onClickDeviceRingtone = { onIntent(SettingsIntent.ClickPickDeviceRingtone) },
+                    onDismiss = { onIntent(SettingsIntent.DismissSheet) },
+                )
+                SettingsSheetState.AlarmSnoozePicker -> AlarmSnoozePickerSheetContent(
+                    selectedMinutes = state.alarmPreferences.snoozeMinutes,
+                    onSelectMinutes = { onIntent(SettingsIntent.SelectAlarmSnoozeMinutes(it)) },
                     onDismiss = { onIntent(SettingsIntent.DismissSheet) },
                 )
                 SettingsSheetState.PrivacyPolicySummary -> PrivacyPolicySummarySheetContent(
@@ -311,6 +374,8 @@ private fun SettingsFeedbackBanner(
 private fun PermissionsCheckCard(
     permissions: DeviceSettingsPermissions,
     onClickNotification: () -> Unit,
+    onClickExactAlarm: () -> Unit,
+    onClickFullScreenIntent: () -> Unit,
     onClickBattery: () -> Unit,
     onClickCamera: () -> Unit,
 ) {
@@ -355,6 +420,38 @@ private fun PermissionsCheckCard(
             onClick = onClickNotification,
         )
 
+        if (permissions.exactAlarm !is ExactAlarmPermissionStatus.NotApplicable) {
+            SettingsDivider()
+            val granted = permissions.exactAlarm is ExactAlarmPermissionStatus.Granted
+            SettingsStatusRow(
+                title = "정확한 알람",
+                subtitle = "정각에 놓치지 않고 울리도록 허용",
+                badge = if (granted) {
+                    StatusBadgeSpec.Safe("허용됨")
+                } else {
+                    StatusBadgeSpec.Caution("허용 권장")
+                },
+                testTag = YakTestTags.SETTINGS_ALARM_EXACT_ALARM_ROW,
+                onClick = onClickExactAlarm,
+            )
+        }
+
+        if (permissions.fullScreenIntent !is FullScreenIntentPermissionStatus.NotApplicable) {
+            SettingsDivider()
+            val granted = permissions.fullScreenIntent is FullScreenIntentPermissionStatus.Granted
+            SettingsStatusRow(
+                title = "전체 화면 알림",
+                subtitle = "강화 알람 시 잠금화면 위에 바로 표시",
+                badge = if (granted) {
+                    StatusBadgeSpec.Safe("허용됨")
+                } else {
+                    StatusBadgeSpec.Caution("허용 필요")
+                },
+                testTag = YakTestTags.SETTINGS_ALARM_FULL_SCREEN_INTENT_ROW,
+                onClick = onClickFullScreenIntent,
+            )
+        }
+
         if (permissions.batteryOptimization !is BatteryOptimizationStatus.NotApplicable) {
             SettingsDivider()
             val isUnrestricted = permissions.batteryOptimization is BatteryOptimizationStatus.Unrestricted
@@ -379,6 +476,122 @@ private fun PermissionsCheckCard(
                 badge = cameraBadge,
                 testTag = YakTestTags.SETTINGS_CAMERA_ROW,
                 onClick = onClickCamera,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AlarmSettingsCard(
+    preferences: AlarmPreferences,
+    permissions: DeviceSettingsPermissions,
+    onSelectMode: (AlarmMode) -> Unit,
+    onSelectRingBehavior: (AlarmRingBehavior) -> Unit,
+    onClickSound: () -> Unit,
+    onClickSnooze: () -> Unit,
+    onToggleVibrate: (Boolean) -> Unit,
+    onToggleBypassSilent: (Boolean) -> Unit,
+    onToggleShowDrugsOnLockScreen: (Boolean) -> Unit,
+) {
+    SettingsCard {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = "복약 알람 설정",
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                color = YakColors.TextPrimary,
+                modifier = Modifier.semantics { heading() },
+            )
+            Text(
+                text = if (permissions.supportsFullScreenAlarm) {
+                    "일반 알람도 계속 울리게 할 수 있고, 강화 알람은 잠금화면 위에 전면 화면을 띄워요"
+                } else {
+                    "강화 알람은 중요 알림(Time Sensitive)과 반복 알림으로 알려요"
+                },
+                fontSize = 13.sp,
+                lineHeight = 1.42.em,
+                color = YakColors.TextMuted,
+            )
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        Text(
+            text = "알람 방식",
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = YakColors.TextSecondary,
+        )
+        Spacer(Modifier.height(8.dp))
+        SegmentedOptionSelector(
+            options = ALARM_MODE_OPTIONS,
+            selected = preferences.mode,
+            onSelect = onSelectMode,
+            testTagPrefix = YakTestTags.SETTINGS_ALARM_MODE_PREFIX,
+            keyOf = { it.name.lowercase() },
+        )
+
+        Spacer(Modifier.height(14.dp))
+
+        Text(
+            text = "울림 방식",
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = YakColors.TextSecondary,
+        )
+        Spacer(Modifier.height(8.dp))
+        SegmentedOptionSelector(
+            options = ALARM_RING_BEHAVIOR_OPTIONS,
+            selected = preferences.ringBehavior,
+            onSelect = onSelectRingBehavior,
+            testTagPrefix = YakTestTags.SETTINGS_ALARM_RING_BEHAVIOR_PREFIX,
+            keyOf = { it.name.lowercase() },
+        )
+
+        Spacer(Modifier.height(8.dp))
+        SettingsDivider()
+
+        SettingsValueRow(
+            title = "알람음",
+            value = preferences.sound.label,
+            testTag = YakTestTags.SETTINGS_ALARM_SOUND_ROW,
+            onClick = onClickSound,
+        )
+        SettingsDivider()
+        SettingsValueRow(
+            title = "다시 알림 간격",
+            value = "${preferences.snoozeMinutes}분 뒤",
+            testTag = YakTestTags.SETTINGS_ALARM_SNOOZE_ROW,
+            onClick = onClickSnooze,
+        )
+        if (permissions.supportsVibrateToggle) {
+            SettingsDivider()
+            SettingsSwitchRow(
+                title = "진동 함께 울리기",
+                subtitle = null,
+                checked = preferences.vibrateEnabled,
+                testTag = YakTestTags.SETTINGS_ALARM_VIBRATE_SWITCH,
+                onCheckedChange = onToggleVibrate,
+            )
+        }
+        if (permissions.supportsSilentModeBypass && preferences.mode == AlarmMode.STRONG) {
+            SettingsDivider()
+            SettingsSwitchRow(
+                title = "무음 모드에서도 울리기",
+                subtitle = "강화 알람이 울릴 때 진동·무음을 무시해요",
+                checked = preferences.strongBypassSilentMode,
+                testTag = YakTestTags.SETTINGS_ALARM_BYPASS_SILENT_SWITCH,
+                onCheckedChange = onToggleBypassSilent,
+            )
+        }
+        if (permissions.supportsLockScreenDrugPrivacyToggle) {
+            SettingsDivider()
+            SettingsSwitchRow(
+                title = "잠금화면에서 약 이름 표시",
+                subtitle = "끄면 '복용할 약 N종'으로만 표시해 개인정보를 보호해요",
+                checked = preferences.showDrugNamesOnLockScreen,
+                testTag = YakTestTags.SETTINGS_ALARM_LOCKSCREEN_DRUGS_SWITCH,
+                onCheckedChange = onToggleShowDrugsOnLockScreen,
             )
         }
     }
@@ -889,6 +1102,351 @@ private fun GuideStepRow(
             color = YakColors.TextPrimary,
             modifier = Modifier.weight(1f),
         )
+    }
+}
+
+@Composable
+private fun SettingsValueRow(
+    title: String,
+    value: String,
+    testTag: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 50.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(vertical = 8.dp)
+            .semantics(mergeDescendants = true) {}
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = title,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Medium,
+            color = YakColors.TextPrimary,
+            modifier = Modifier.weight(1f, fill = true),
+        )
+        Text(
+            text = value,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = YakColors.OnSafeGreenTint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+            textAlign = TextAlign.End,
+        )
+        YakChevronRightIcon(
+            tint = YakColors.TextMuted,
+            modifier = Modifier.size(16.dp),
+        )
+    }
+}
+
+@Composable
+private fun SettingsSwitchRow(
+    title: String,
+    subtitle: String?,
+    checked: Boolean,
+    testTag: String,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .toggleable(
+                value = checked,
+                role = Role.Switch,
+                onValueChange = onCheckedChange,
+            )
+            .padding(vertical = 6.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = title,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                color = YakColors.TextPrimary,
+            )
+            if (subtitle != null) {
+                Text(
+                    text = subtitle,
+                    fontSize = 12.sp,
+                    lineHeight = 1.38.em,
+                    color = YakColors.TextMuted,
+                )
+            }
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = null,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = YakColors.SafeGreen,
+                uncheckedThumbColor = Color.White,
+                uncheckedTrackColor = YakColors.TextMuted.copy(alpha = 0.35f),
+            ),
+        )
+    }
+}
+
+@Composable
+private fun <T> SegmentedOptionSelector(
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    testTagPrefix: String,
+    keyOf: (T) -> String,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(ThemeTrackShape)
+            .background(YakColors.PastCardSurface)
+            .border(1.dp, YakColors.DividerSubtle, ThemeTrackShape)
+            .padding(4.dp)
+            .selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        options.forEach { (item, label) ->
+            val isSelected = item == selected
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .clip(ThemePillShape)
+                    .background(if (isSelected) YakColors.SafeGreen else Color.Transparent)
+                    .selectable(
+                        selected = isSelected,
+                        role = Role.RadioButton,
+                        onClick = { onSelect(item) },
+                    )
+                    .padding(horizontal = 6.dp, vertical = 8.dp)
+                    .testTag("$testTagPrefix${keyOf(item)}"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
+                    fontSize = 13.5.sp,
+                    lineHeight = 1.25.em,
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                    color = if (isSelected) Color.White else YakColors.TextSecondary,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ColumnScope.SimplePermissionGuideSheetContent(
+    title: String,
+    description: String,
+    isAlreadyGranted: Boolean,
+    onOpenSettings: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    SheetHeaderWithClose(title = title, onDismiss = onDismiss)
+    Text(
+        text = description,
+        fontSize = 14.sp,
+        lineHeight = 1.48.em,
+        color = YakColors.TextSecondary,
+    )
+    if (isAlreadyGranted) {
+        SheetConfirmButton(label = "닫기", onClick = onDismiss)
+    } else {
+        SheetConfirmButton(label = "설정으로 이동", onClick = onOpenSettings, minHeight = 56.dp)
+    }
+}
+
+@Composable
+private fun ColumnScope.AlarmSoundPickerSheetContent(
+    selectedSound: AlarmSound,
+    supportsDeviceRingtonePicker: Boolean,
+    onSelectSound: (AlarmSound) -> Unit,
+    onClickDeviceRingtone: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    SheetHeaderWithClose(title = "알람음 선택", onDismiss = onDismiss)
+    Text(
+        text = "항목을 누르면 바로 미리 들을 수 있어요.",
+        fontSize = 13.sp,
+        color = YakColors.TextMuted,
+    )
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .selectableGroup(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        SoundOptionRow(
+            title = "기기 기본음",
+            subtitle = "휴대폰에 설정된 기본 알림·알람음",
+            selected = selectedSound is AlarmSound.SystemDefault,
+            testTag = "${YakTestTags.SETTINGS_ALARM_SOUND_OPTION_PREFIX}default",
+            onClick = { onSelectSound(AlarmSound.SystemDefault) },
+        )
+        BuiltInAlarmSound.entries.forEach { preset ->
+            SoundOptionRow(
+                title = preset.displayName,
+                subtitle = preset.subtitle,
+                selected = selectedSound == AlarmSound.BuiltIn(preset),
+                testTag = "${YakTestTags.SETTINGS_ALARM_SOUND_OPTION_PREFIX}${preset.resourceKey}",
+                onClick = { onSelectSound(AlarmSound.BuiltIn(preset)) },
+            )
+        }
+        SoundOptionRow(
+            title = "진동만",
+            subtitle = "소리 없이 진동으로만 알려요",
+            selected = selectedSound is AlarmSound.VibrateOnly,
+            testTag = "${YakTestTags.SETTINGS_ALARM_SOUND_OPTION_PREFIX}vibrate",
+            onClick = { onSelectSound(AlarmSound.VibrateOnly) },
+        )
+        if (supportsDeviceRingtonePicker) {
+            val deviceSound = when (selectedSound) {
+                is AlarmSound.DeviceUri -> selectedSound
+                else -> null
+            }
+            SoundOptionRow(
+                title = deviceSound?.label ?: "기기 사운드 직접 선택",
+                subtitle = if (deviceSound != null) {
+                    "다른 벨소리·알림음으로 변경"
+                } else {
+                    "휴대폰에 저장된 알림음·벨소리 선택"
+                },
+                selected = deviceSound != null,
+                testTag = YakTestTags.SETTINGS_ALARM_DEVICE_RINGTONE_BTN,
+                onClick = onClickDeviceRingtone,
+            )
+        }
+    }
+    SheetConfirmButton(label = "완료", onClick = onDismiss)
+}
+
+@Composable
+private fun SoundOptionRow(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    testTag: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (selected) YakColors.SafeGreenTint else YakColors.CanvasBg)
+            .border(
+                width = if (selected) 1.5.dp else 1.dp,
+                color = if (selected) YakColors.SafeGreen else YakColors.BorderSubtle,
+                shape = RoundedCornerShape(14.dp),
+            )
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = title,
+                fontSize = 14.5.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = if (selected) YakColors.OnSafeGreenTint else YakColors.TextPrimary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                fontSize = 12.sp,
+                color = if (selected) YakColors.TextSecondary else YakColors.TextMuted,
+            )
+        }
+        if (selected) {
+            Text(
+                text = "선택됨",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = YakColors.OnSafeGreenTint,
+                modifier = Modifier.clearAndSetSemantics { hideFromAccessibility() },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ColumnScope.AlarmSnoozePickerSheetContent(
+    selectedMinutes: Int,
+    onSelectMinutes: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    SheetHeaderWithClose(title = "다시 알림 간격", onDismiss = onDismiss)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .selectableGroup(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        ALLOWED_ALARM_SNOOZE_MINUTES.forEach { minutes ->
+            val selected = minutes == selectedMinutes
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (selected) YakColors.SafeGreenTint else YakColors.CanvasBg)
+                    .border(
+                        width = if (selected) 1.5.dp else 1.dp,
+                        color = if (selected) YakColors.SafeGreen else YakColors.BorderSubtle,
+                        shape = RoundedCornerShape(14.dp),
+                    )
+                    .selectable(
+                        selected = selected,
+                        role = Role.RadioButton,
+                        onClick = { onSelectMinutes(minutes) },
+                    )
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                    .testTag("${YakTestTags.SETTINGS_ALARM_SNOOZE_OPTION_PREFIX}$minutes"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "${minutes}분 뒤",
+                    fontSize = 15.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    color = if (selected) YakColors.OnSafeGreenTint else YakColors.TextPrimary,
+                )
+                if (selected) {
+                    Text(
+                        text = "선택됨",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = YakColors.OnSafeGreenTint,
+                        modifier = Modifier.clearAndSetSemantics { hideFromAccessibility() },
+                    )
+                }
+            }
+        }
     }
 }
 

@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
+import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -30,8 +31,14 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
+import zero.friends.pilllight.alarm.AlarmPermissionCompat
+import zero.friends.pilllight.alarm.AlarmUriValidator
 import zero.friends.pilllight.core.model.BatteryOptimizationStatus
 import zero.friends.pilllight.core.model.CameraPermissionStatus
+import zero.friends.pilllight.core.model.ExactAlarmPermissionStatus
+import zero.friends.pilllight.core.model.FullScreenIntentPermissionStatus
+import zero.friends.pilllight.core.model.SystemSettingsDestination
 import zero.friends.pilllight.core.model.isSafeExternalWebUrl
 import zero.friends.pilllight.shared.PillLightApp
 
@@ -41,10 +48,17 @@ class MainActivity : ComponentActivity() {
     private var batteryOptimizationState by mutableStateOf<BatteryOptimizationStatus>(
         BatteryOptimizationStatus.Restricted,
     )
+    private var exactAlarmState by mutableStateOf<ExactAlarmPermissionStatus>(
+        ExactAlarmPermissionStatus.NotApplicable,
+    )
+    private var fullScreenIntentState by mutableStateOf<FullScreenIntentPermissionStatus>(
+        FullScreenIntentPermissionStatus.NotApplicable,
+    )
     private var notificationPermissionResultSeq by mutableIntStateOf(0)
     private var cameraPermissionResultSeq by mutableIntStateOf(0)
     private var isRequestingNotificationPermission: Boolean = false
     private var isRequestingCameraPermission: Boolean = false
+    private var pendingRingtoneCallback: ((String, String) -> Unit)? = null
 
     @OptIn(ExperimentalComposeUiApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -90,6 +104,32 @@ class MainActivity : ComponentActivity() {
                 cameraGrantedState = granted || hasCameraPermission()
                 cameraPermissionResultSeq += 1
             }
+            val ringtonePickerLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.StartActivityForResult(),
+            ) { result ->
+                val callback = pendingRingtoneCallback
+                pendingRingtoneCallback = null
+                if (result.resultCode == RESULT_OK && callback != null) {
+                    val data = result.data
+                    val pickedUri = if (data != null) {
+                        IntentCompat.getParcelableExtra(
+                            data,
+                            RingtoneManager.EXTRA_RINGTONE_PICKED_URI,
+                            Uri::class.java,
+                        )
+                    } else {
+                        null
+                    }
+                    if (pickedUri != null && AlarmUriValidator.isAllowedRingtoneUri(this@MainActivity.packageName, pickedUri)) {
+                        val title = runCatching {
+                            RingtoneManager.getRingtone(this@MainActivity, pickedUri)
+                                ?.getTitle(this@MainActivity)
+                                .orEmpty()
+                        }.getOrDefault("")
+                        callback(pickedUri.toString(), title.ifBlank { "선택한 사운드" })
+                    }
+                }
+            }
 
             Box(
                 modifier = Modifier
@@ -102,6 +142,9 @@ class MainActivity : ComponentActivity() {
                     cameraSettingsStatus = CameraPermissionStatus.NotApplicable,
                     initialNotificationGranted = notificationGrantedState,
                     batteryOptimizationStatus = batteryOptimizationState,
+                    exactAlarmStatus = exactAlarmState,
+                    fullScreenIntentStatus = fullScreenIntentState,
+                    supportsSystemRingtonePicker = true,
                     appVersionName = BuildConfig.VERSION_NAME,
                     notificationPermissionResultSeq = notificationPermissionResultSeq,
                     cameraPermissionResultSeq = cameraPermissionResultSeq,
@@ -128,25 +171,32 @@ class MainActivity : ComponentActivity() {
                             isRequestingCameraPermission = false
                         }
                     },
-                    onOpenAppSettings = { openNotificationSettings ->
-                        val fallbackIntent = Intent(
-                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                            Uri.fromParts("package", packageName, null),
-                        ).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        val targetIntent = if (openNotificationSettings) {
-                            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                                putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    onOpenSystemSettings = { destination ->
+                        openSystemSettings(destination)
+                    },
+                    onLaunchDeviceRingtonePicker = { currentUri, onPicked ->
+                        pendingRingtoneCallback = onPicked
+                        val pickerIntent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
+                            putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "복약 알람음 선택")
+                            putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
+                            putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+                            putExtra(
+                                RingtoneManager.EXTRA_RINGTONE_TYPE,
+                                RingtoneManager.TYPE_ALARM or RingtoneManager.TYPE_NOTIFICATION,
+                            )
+                            val existingUri = if (currentUri != null) {
+                                runCatching { Uri.parse(currentUri) }.getOrNull()
+                            } else {
+                                null
                             }
-                        } else {
-                            fallbackIntent
+                            if (existingUri != null) {
+                                putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, existingUri)
+                            }
                         }
-                        try {
-                            startActivity(targetIntent)
-                        } catch (_: ActivityNotFoundException) {
-                            runCatching { startActivity(fallbackIntent) }
+                        runCatching {
+                            ringtonePickerLauncher.launch(pickerIntent)
+                        }.onFailure {
+                            pendingRingtoneCallback = null
                         }
                     },
                     onOpenExternalUrl = { rawUrl ->
@@ -186,10 +236,54 @@ class MainActivity : ComponentActivity() {
         refreshPermissionStates()
     }
 
+    private fun openSystemSettings(destination: SystemSettingsDestination) {
+        val fallbackIntent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", packageName, null),
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val targetIntent = when (destination) {
+            SystemSettingsDestination.NOTIFICATION_SETTINGS ->
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            SystemSettingsDestination.APP_DETAILS_SETTINGS -> fallbackIntent
+            SystemSettingsDestination.EXACT_ALARM_SETTINGS -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    Intent(
+                        Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                        Uri.fromParts("package", packageName, null),
+                    ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                } else {
+                    fallbackIntent
+                }
+            }
+            SystemSettingsDestination.FULL_SCREEN_INTENT_SETTINGS -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    Intent(
+                        Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                        Uri.fromParts("package", packageName, null),
+                    ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                } else {
+                    fallbackIntent
+                }
+            }
+        }
+        try {
+            startActivity(targetIntent)
+        } catch (_: ActivityNotFoundException) {
+            runCatching { startActivity(fallbackIntent) }
+        }
+    }
+
     private fun refreshPermissionStates() {
         cameraGrantedState = hasCameraPermission()
         notificationGrantedState = hasNotificationPermission()
         batteryOptimizationState = readBatteryOptimizationStatus()
+        exactAlarmState = AlarmPermissionCompat.exactAlarmStatus(this)
+        fullScreenIntentState = AlarmPermissionCompat.fullScreenIntentStatus(this)
     }
 
     private fun readBatteryOptimizationStatus(): BatteryOptimizationStatus {

@@ -2,12 +2,17 @@ package zero.friends.pilllight.shared
 
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.window.ComposeUIViewController
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import platform.AVFoundation.AVAuthorizationStatusAuthorized
 import platform.AVFoundation.AVAuthorizationStatusDenied
 import platform.AVFoundation.AVAuthorizationStatusNotDetermined
@@ -17,9 +22,11 @@ import platform.AVFoundation.AVMediaTypeVideo
 import platform.AVFoundation.authorizationStatusForMediaType
 import platform.AVFoundation.requestAccessForMediaType
 import platform.Foundation.NSBundle
+import platform.Foundation.NSDate
 import platform.Foundation.NSNotificationCenter
 import platform.Foundation.NSOperationQueue
 import platform.Foundation.NSURL
+import platform.Foundation.timeIntervalSince1970
 import platform.UIKit.UIApplication
 import platform.UIKit.UIApplicationDidBecomeActiveNotification
 import platform.UIKit.UIApplicationOpenNotificationSettingsURLString
@@ -37,20 +44,57 @@ import platform.darwin.dispatch_get_main_queue
 import zero.friends.pilllight.core.model.BatteryOptimizationStatus
 import zero.friends.pilllight.core.model.CameraPermissionStatus
 import zero.friends.pilllight.core.model.DEFAULT_APP_VERSION_NAME
+import zero.friends.pilllight.core.model.EpochMinute
+import zero.friends.pilllight.core.model.SystemSettingsDestination
 import zero.friends.pilllight.core.model.isSafeExternalWebUrl
+import zero.friends.pilllight.shared.bridge.AlarmSchedulerRegistry
+import zero.friends.pilllight.shared.bridge.AlarmSoundPreviewRegistry
 import zero.friends.pilllight.shared.bridge.CameraPreviewRegistry
+import zero.friends.pilllight.shared.bridge.IosAlarmScheduler
+import zero.friends.pilllight.shared.bridge.IosAlarmSoundPlayer
 import zero.friends.pilllight.shared.bridge.IosCameraPreviewProvider
+import zero.friends.pilllight.shared.bridge.IosNotificationDelegate
 import zero.friends.pilllight.shared.bridge.NoOpCameraPreviewProvider
 import zero.friends.pilllight.shared.di.AppComponent
 import zero.friends.pilllight.shared.di.createAppComponent
 
 internal val sharedAppComponent: AppComponent by lazy { createAppComponent() }
+private val iosBootstrapScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+private var iosNotificationDelegate: IosNotificationDelegate? = null
+private var iosBridgesInstalled: Boolean = false
+
+@Suppress("unused")
+fun initializeIosAlarmBridge() {
+    if (iosBridgesInstalled) return
+    iosBridgesInstalled = true
+    val repo = sharedAppComponent.dataComponent.medicationRepository
+    val scheduler = IosAlarmScheduler(repo)
+    scheduler.registerCategories()
+    AlarmSchedulerRegistry.install(scheduler)
+    AlarmSoundPreviewRegistry.install(IosAlarmSoundPlayer())
+    val delegate = IosNotificationDelegate(
+        completeAlarmSlotUseCase = sharedAppComponent.completeAlarmSlotUseCase,
+        snoozeAlarmSlotUseCase = sharedAppComponent.snoozeAlarmSlotUseCase,
+    )
+    iosNotificationDelegate = delegate
+    UNUserNotificationCenter.currentNotificationCenter().delegate = delegate
+
+    iosBootstrapScope.launch {
+        val prefs = runCatching { repo.getAlarmPreferences() }.getOrNull()
+        if (prefs != null) {
+            scheduler.registerCategories(prefs.snoozeMinutes)
+        }
+        val nowMin = EpochMinute((NSDate().timeIntervalSince1970 / 60.0).toLong())
+        runCatching { sharedAppComponent.resyncUpcomingAlarmsUseCase(nowMin) }
+    }
+}
 
 @Suppress("unused")
 fun MainViewController(): UIViewController {
     if (CameraPreviewRegistry.current() === NoOpCameraPreviewProvider) {
         CameraPreviewRegistry.install(IosCameraPreviewProvider)
     }
+    initializeIosAlarmBridge()
     return ComposeUIViewController(
         configure = {
             enforceStrictPlistSanityCheck = false
@@ -105,6 +149,8 @@ fun MainViewController(): UIViewController {
                 ?.takeIf { it.isNotBlank() }
                 ?: DEFAULT_APP_VERSION_NAME
         }
+        val delegate = iosNotificationDelegate
+        val pendingAlarmSlot = delegate?.pendingAlarmSlot?.collectAsState()?.value
 
         PillLightApp(
             appComponent = sharedAppComponent,
@@ -112,6 +158,13 @@ fun MainViewController(): UIViewController {
             cameraSettingsStatus = cameraSettingsStatus,
             initialNotificationGranted = notificationGranted,
             batteryOptimizationStatus = BatteryOptimizationStatus.NotApplicable,
+            supportsSystemRingtonePicker = false,
+            supportsFullScreenAlarm = false,
+            supportsSilentModeBypass = false,
+            supportsVibrateToggle = false,
+            supportsLockScreenDrugPrivacyToggle = false,
+            pendingAlarmSlot = pendingAlarmSlot,
+            onConsumePendingAlarmSlot = { delegate?.consumePendingAlarmSlot() },
             appVersionName = appVersionName,
             notificationPermissionResultSeq = notificationPermissionResultSeq,
             cameraPermissionResultSeq = cameraPermissionResultSeq,
@@ -149,8 +202,8 @@ fun MainViewController(): UIViewController {
                     }
                 }
             },
-            onOpenAppSettings = { openNotificationSettings ->
-                val urlString = if (openNotificationSettings) {
+            onOpenSystemSettings = { destination ->
+                val urlString = if (destination == SystemSettingsDestination.NOTIFICATION_SETTINGS) {
                     UIApplicationOpenNotificationSettingsURLString
                 } else {
                     UIApplicationOpenSettingsURLString
