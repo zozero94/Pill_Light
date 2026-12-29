@@ -25,3 +25,12 @@
 ## 4. Git 커밋 규칙 (필수)
 - **한글 커밋 메시지:** 모든 Git 커밋 메시지는 영어가 아닌 한글로 작성한다. (`KMP`, `MVI`, `Room`, `CameraX`, `DUR` 같은 개발 고유명사는 그대로 표기한다.)
 - **논리 단위 분리:** 변경 사항은 의미 있는 단위로 나누어 커밋한다.
+
+## 5. 진행도·교훈 문서 관리 (필수)
+- **영역별 교훈 선별 읽기:** 아래 폴더를 수정·리뷰할 때는 작업 전 해당하는 `docs/lessons/*.md` 1개만 읽고 시작한다.
+  - `workers/` → `docs/lessons/workers.md`
+  - `data/`, `domain/` → `docs/lessons/data-room.md`
+  - `feature/`, `core/designsystem/`, `shared/` → `docs/lessons/ui-compose.md`
+  - `app/`, `iosApp/` → `docs/lessons/platform.md`
+- **진행도 자동 갱신:** 기능 구현·버그 수정 커밋 직전(또는 큰 작업 단위 종료 시) `docs/PROGRESS.md`를 80줄 이내로 덮어쓰기 갱신한다. (최근 완료는 최대 8건만 유지하고 오래된 항목은 `git log`에 위임)
+- **새 교훈 기록:** 반복 발생할 만한 함정·규칙이 생기면 Memory MCP가 아니라 해당 영역의 `docs/lessons/*.md`에 1~2줄로 추가하고, 파일당 15건을 넘으면 중복 항목을 합쳐 정리한다.

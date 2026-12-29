@@ -1,0 +1,11 @@
+{
+  "pilllight-session-progress": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "./scripts/session-start-progress.sh",
+        "timeout": 10
+      }
+    ]
+  }
+}
