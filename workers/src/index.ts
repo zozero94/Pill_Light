@@ -156,7 +156,7 @@ interface DurRuleRow {
 interface UnmatchedDrugEntry {
   rawName: string;
   strippedQuery: string;
-  reason: "mfds_no_match" | "brand_mismatch" | "missing_image";
+  reason: "mfds_no_match" | "brand_mismatch";
 }
 
 interface OcrCorrectionEntry {
@@ -183,6 +183,14 @@ interface DrugMasterRow {
 
 interface TypoBudget {
   remaining: number;
+  subrequestRemaining?: number;
+}
+
+function consumeSubrequestBudget(budget: TypoBudget, count: number = 1): boolean {
+  if (budget.subrequestRemaining === undefined) return true;
+  if (budget.subrequestRemaining < count) return false;
+  budget.subrequestRemaining -= count;
+  return true;
 }
 
 const DAILY_SCAN_LIMIT = 30;
@@ -707,7 +715,7 @@ async function executeBagParsePipeline(params: {
     };
   }
 
-  const typoBudget: TypoBudget = { remaining: 2 };
+  const typoBudget: TypoBudget = { remaining: 2, subrequestRemaining: 38 };
   const durReadyFlags = await loadDurReadyFlags(env.PILL_LIGHT_DB);
   let enrichedResults = await mapWithConcurrency(
     uniqueNames,
@@ -715,16 +723,25 @@ async function executeBagParsePipeline(params: {
     (name) => resolveAndEnrichDrug(name, env, typoBudget, false, durReadyFlags),
   );
 
-  // Escalation Trigger 2: >=1 unmatched ocr_* drug -> retry once with accurate tier, reusing matched Pass 1 results
+  // Escalation Trigger 2: >=1 unmatched ocr_* drug or dropped ungrounded candidate -> retry once with accurate tier, reusing matched Pass 1 results
   const pass1MatchedCount = enrichedResults.filter((r) => !r.drug.itemSeq.startsWith("ocr_")).length;
   const pass1UnmatchedCount = enrichedResults.length - pass1MatchedCount;
-  if (pass1UnmatchedCount > 0 && !alreadyEscalated && Date.now() - startedAt < 18_000) {
+  if (
+    (pass1UnmatchedCount > 0 ||
+      (verification.droppedUngroundedCount > 0 && pass1MatchedCount < MAX_DRUGS_PER_BAG)) &&
+    !alreadyEscalated &&
+    Date.now() - startedAt < 18_000
+  ) {
     alreadyEscalated = true;
     await onStatus?.("deep_scan");
     const unmatchedFocusNames = enrichedResults
       .map((r, idx) => (r.drug.itemSeq.startsWith("ocr_") ? (uniqueNames[idx] ?? "") : ""))
       .filter((name) => name.length > 0);
+    const escalationTrigger = pass1UnmatchedCount > 0 ? "unmatched_drug" : "dropped_ungrounded";
     const pass2Budget = Math.min(15_000, 30_000 - (Date.now() - startedAt));
+    if (!consumeSubrequestBudget(typoBudget, 2)) {
+      console.log(JSON.stringify({ event: "bag_parse_escalation_skipped", reason: "subrequest_budget" }));
+    } else {
     const pass2Route = await extractWithGeoRouting(
       request,
       env,
@@ -778,7 +795,7 @@ async function executeBagParsePipeline(params: {
         console.log(
           JSON.stringify({
             event: "bag_parse_escalated",
-            trigger: "unmatched_drug",
+            trigger: escalationTrigger,
             adopted: improved,
             modelUsed: `${extracted.model}->${pass2Route.extracted.model}`,
             pass1MatchedCount,
@@ -796,6 +813,7 @@ async function executeBagParsePipeline(params: {
           enrichedResults = pass2Results;
         }
       }
+    }
     }
   }
 
@@ -881,12 +899,6 @@ async function executeBagParsePipeline(params: {
         rawName,
         strippedQuery,
         reason: r.brandMismatchBlocked ? "brand_mismatch" : "mfds_no_match",
-      });
-    } else if (!r.isNonPill && !r.drug.pillImageUrl) {
-      unmatchedEntries.push({
-        rawName,
-        strippedQuery,
-        reason: "missing_image",
       });
     }
   }
@@ -1026,17 +1038,11 @@ async function handleDrugSearch(
     return jsonResponse({ items: [] }, 200);
   }
 
-  const ipRawForD1 = request.headers.get("CF-Connecting-IP")?.trim() || "unknown-ip";
-  const kstDateForD1 = kstDateString(Date.now());
-  const searchD1QuotaKey = `search_d1_ip:${await sha256Hex(QUOTA_HASH_SALT + ipRawForD1)}`;
-  const d1Quota = await tryConsumeQuota(
-    env.PILL_LIGHT_DB,
-    searchD1QuotaKey,
-    kstDateForD1,
-    DAILY_IP_SEARCH_TOTAL_LIMIT,
-  );
-  if (!d1Quota.allowed) {
-    console.log(JSON.stringify({ event: "drug_search_d1_quota_exceeded", store: d1Quota.store, kstDate: kstDateForD1 }));
+  const ipRaw = request.headers.get("CF-Connecting-IP")?.trim() || "unknown-ip";
+  const ipHash = await sha256Hex(QUOTA_HASH_SALT + ipRaw);
+  const kstDate = kstDateString(Date.now());
+  if (!tryConsumeMemoryQuota(`search_d1_ip:${ipHash}`, kstDate, DAILY_IP_SEARCH_TOTAL_LIMIT)) {
+    console.log(JSON.stringify({ event: "drug_search_d1_quota_exceeded", store: "memory", kstDate }));
     return jsonResponse({ error: "daily_quota_exceeded", items: [] }, 429);
   }
 
@@ -1135,17 +1141,13 @@ async function handleDrugSearch(
 
   // On-demand MFDS lookup for full Hangul queries when D1 cache + drug_master have few matches
   if ((needMfdsMedicines || needMfdsSupplements) && /[가-힣]{2,}/.test(effectiveQ) && env.MFDS_SERVICE_KEY) {
-    const ipRaw = request.headers.get("CF-Connecting-IP")?.trim() || "unknown-ip";
-    const searchQuotaKey = `search_ip:${await sha256Hex(QUOTA_HASH_SALT + ipRaw)}`;
-    const kstDate = kstDateString(Date.now());
-    const upstreamQuota = await tryConsumeQuota(
-      env.PILL_LIGHT_DB,
-      searchQuotaKey,
+    const upstreamAllowed = tryConsumeMemoryQuota(
+      `search_ip:${ipHash}`,
       kstDate,
       DAILY_IP_SEARCH_UPSTREAM_LIMIT,
     );
-    if (!upstreamQuota.allowed) {
-      console.log(JSON.stringify({ event: "drug_search_upstream_quota_exceeded", store: upstreamQuota.store, kstDate }));
+    if (!upstreamAllowed) {
+      console.log(JSON.stringify({ event: "drug_search_upstream_quota_exceeded", store: "memory", kstDate }));
     } else {
       const [mfdsPillItems, mfdsEasyDrugItems, mfdsDurItems, mfdsPermitItems, mfdsHealthFoodItems] =
         await Promise.all([
@@ -1582,7 +1584,7 @@ async function extractPrescriptionWithGemini(
   const prompt =
     "1) 이 사진이 실제로 글자가 읽히는 한국 약국 약봉투·처방전 사진인지 is_pharmacy_bag(boolean)로 판별하세요. 빈 이미지·흐린 사진·약봉투가 아닌 사진이면 반드시 false로 하고 drugs를 빈 배열로 반환하세요.\n" +
     "2) 사진에서 실제로 눈에 보이는 인쇄 글자만 추측 없이 visible_text에 그대로 전사하세요.\n" +
-    `3) 조제된 의약품 목록을 drugs 배열에 추출하세요. 각 항목은 printed_name(용량 mg 포함, 수량 '1정/1캡슐' 제외), evidence_line(해당 약 이름이 적힌 visible_text의 원본 한 줄 그대로), bag_guidance(해당 약 옆이나 아래에 인쇄된 효능·복약안내 문구 그대로, 없으면 빈 문자열 ""), daily_count(해당 약 행에 적힌 1일 복용 횟수 ${MIN_DAILY_COUNT}~${MAX_DAILY_COUNT}, 안 보이면 0), total_days(해당 약 행에 적힌 총 투약 일수 ${MIN_TOTAL_DAYS}~${MAX_TOTAL_DAYS}, '4주분'이면 28 환산, 안 보이면 0), source_section(PRESCRIBED_LIST | CAUTION_NOTE | INGREDIENT_DESC | OTHER), is_uncertain(흐리거나 추측이 섞였으면 true)을 채우세요.\n` +
+    `3) 조제된 의약품 목록을 drugs 배열에 추출하세요. 각 항목은 printed_name(약품명 줄에 인쇄된 제품명과 용량만 적고 아랫줄의 성분명·성분함량이나 수량 '1정/1캡슐'은 이어 붙이지 마세요), evidence_line(해당 약 이름이 적힌 visible_text의 원본 한 줄 그대로), bag_guidance(해당 약 옆이나 아래에 인쇄된 효능·복약안내 문구 그대로, 없으면 빈 문자열 ""), daily_count(해당 약 행에 적힌 1일 복용 횟수 ${MIN_DAILY_COUNT}~${MAX_DAILY_COUNT}, 안 보이면 0), total_days(해당 약 행에 적힌 총 투약 일수 ${MIN_TOTAL_DAYS}~${MAX_TOTAL_DAYS}, '4주분'이면 28 환산, 안 보이면 0), source_section(PRESCRIBED_LIST | CAUTION_NOTE | INGREDIENT_DESC | OTHER), is_uncertain(흐리거나 추측이 섞였으면 true)을 채우세요.\n` +
     `4) 1일 복용 횟수(daily_count, ${MIN_DAILY_COUNT}~${MAX_DAILY_COUNT}, 안 보이면 ${DEFAULT_DAILY_COUNT}), 총 투약 일수(total_days, ${MIN_TOTAL_DAYS}~${MAX_TOTAL_DAYS}, '4주분'이면 28처럼 일수로 환산, 안 보이면 ${DEFAULT_TOTAL_DAYS}), 복용 시점(meal_relation, 안 보이면 '식후 30분')을 추출하세요.` +
     retryFocusInstruction;
 
@@ -1938,10 +1940,11 @@ async function resolveAndEnrichDrug(
   const svcKey = encodeServiceKey(env.MFDS_SERVICE_KEY);
   const queryTerm = encodeURIComponent(effectiveBaseQuery);
   const mfdsTimeoutMs = 3500;
-  const needLivePill = !masterRow?.pill_image_url;
-  const needLivePermit = !masterRow;
-  const needLiveDurPrd = !masterRow;
-  const needLiveEfcy = !(durReadyFlags.efcyMasterReady && masterRow && durInfoRes.ok);
+  const needLivePill = !masterRow?.pill_image_url && consumeSubrequestBudget(typoBudget, 1);
+  const needLivePermit = !masterRow && consumeSubrequestBudget(typoBudget, 1);
+  const needLiveDurPrd = !masterRow && consumeSubrequestBudget(typoBudget, 1);
+  const needLiveEfcy =
+    !(durReadyFlags.efcyMasterReady && masterRow && durInfoRes.ok) && consumeSubrequestBudget(typoBudget, 1);
 
   // Contraindications are served exclusively from D1 dur_rules (synced from DURIrdntInfoService03).
   // Bounded to 3 drugs at a time; skips pill/permit/durPrd/efcy endpoints when D1 master already covers them.
@@ -2609,6 +2612,7 @@ async function handleOcrCorrectionReport(
     rawName.length < 2 ||
     matchedItemSeq.length < 2 ||
     matchedItemSeq.startsWith("ocr_") ||
+    !ENRICH_ITEM_SEQ_REGEX.test(matchedItemSeq) ||
     matchedName.length < 2
   ) {
     return jsonResponse({ error: "invalid_correction" }, 400);

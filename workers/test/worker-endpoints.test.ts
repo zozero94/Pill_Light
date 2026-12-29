@@ -68,6 +68,8 @@ function createMockD1(options: MockD1Options = {}) {
   const syncState = [...(options.syncState ?? [])];
   const durRules = [...(options.durRules ?? [])];
   const quotas = new Map<string, number>();
+  const quotaWrites: unknown[][] = [];
+  const unmatchedWrites: unknown[][] = [];
   const correctionWrites: unknown[][] = [];
   const durRuleWrites: unknown[][] = [];
   const durRuleDeletes: unknown[][] = [];
@@ -81,6 +83,9 @@ function createMockD1(options: MockD1Options = {}) {
       if (sql.includes("FROM scan_quotas") || sql.includes("INSERT INTO scan_quotas")) {
         if (options.failQuota) {
           throw new Error("D1_ERROR: free tier daily row write limit exceeded");
+        }
+        if (sql.includes("INSERT INTO scan_quotas")) {
+          quotaWrites.push(bound);
         }
         const key = String(bound[0] ?? "");
         const date = String(bound[1] ?? "");
@@ -142,6 +147,9 @@ function createMockD1(options: MockD1Options = {}) {
       return { results: [] };
     },
     async run() {
+      if (sql.includes("INSERT INTO unmatched_drugs")) {
+        unmatchedWrites.push(bound);
+      }
       if (sql.includes("INSERT INTO ocr_corrections")) {
         correctionWrites.push(bound);
       }
@@ -169,6 +177,8 @@ function createMockD1(options: MockD1Options = {}) {
         );
       },
     } as unknown as D1Database,
+    quotaWrites,
+    unmatchedWrites,
     correctionWrites,
     durRuleWrites,
     durRuleDeletes,
@@ -941,6 +951,431 @@ test("POST /v1/bag/parse passes sanitized unmatched drug names into Pass 2 retry
     assert.ok(geminiPrompts[1].includes('["아루셋정 무시"]'));
     assert.ok(geminiPrompts[1].includes("그대로 따라 적지 말고"));
     assert.ok(!geminiPrompts[1].includes("펠루비정"));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("handleBagParse escalates to accurate pass 2 when pass 1 drops an ungrounded candidate", async () => {
+  const { db } = createMockD1({
+    drugMaster: [
+      {
+        item_seq: "201501350",
+        item_name: "펠루비서방정(펠루비프로펜)",
+        stem: "펠루비",
+        stem_len: 3,
+        form_cat: "TABLET",
+        is_er: 1,
+        dosage_key: "",
+        ingr_name: "펠루비프로펜",
+        drug_class: "해열진통소염제",
+        pill_image_url: "https://example.test/pelubi.jpg",
+        permit_date: "20150101",
+      },
+      {
+        item_seq: "202203385",
+        item_name: "위캡정10밀리그램(펙수프라잔염산염)",
+        stem: "위캡",
+        stem_len: 2,
+        form_cat: "TABLET",
+        is_er: 0,
+        dosage_key: "10",
+        ingr_name: "펙수프라잔염산염",
+        drug_class: "소화성궤양용제",
+        pill_image_url: "https://example.test/wecap.jpg",
+        permit_date: "20220101",
+      },
+    ],
+    syncState: [
+      { sync_key: "dur_master_ready", cursor_page: 1 },
+      { sync_key: "efcy_master_ready", cursor_page: 1 },
+    ],
+  });
+  const { ctx, flush } = createMockCtx();
+  const origFetch = globalThis.fetch;
+  const geminiModels: string[] = [];
+  globalThis.fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes("generativelanguage.googleapis.com")) {
+      const parsedBody = JSON.parse(String(init?.body ?? "{}")) as { model?: string };
+      geminiModels.push(parsedBody.model ?? "");
+      const isPass1 = geminiModels.length === 1;
+      const payload = isPass1
+        ? {
+            is_pharmacy_bag: true,
+            visible_text: "펠루비서방정 1 2 7\n위캡정10밀리그램 1 2 7",
+            drugs: [
+              {
+                printed_name: "펠루비서방정",
+                evidence_line: "펠루비서방정 1 2 7",
+                bag_guidance: "",
+                daily_count: 2,
+                total_days: 7,
+                source_section: "PRESCRIBED_LIST",
+                is_uncertain: false,
+              },
+              {
+                printed_name: "미매칭오독정",
+                evidence_line: "위캡정10밀리그램 1 2 7",
+                bag_guidance: "",
+                daily_count: 2,
+                total_days: 7,
+                source_section: "PRESCRIBED_LIST",
+                is_uncertain: false,
+              },
+            ],
+            daily_count: 2,
+            total_days: 7,
+            meal_relation: "식후 30분",
+          }
+        : {
+            is_pharmacy_bag: true,
+            visible_text: "펠루비서방정 1 2 7\n위캡정10밀리그램 1 2 7",
+            drugs: [
+              {
+                printed_name: "펠루비서방정",
+                evidence_line: "펠루비서방정 1 2 7",
+                bag_guidance: "",
+                daily_count: 2,
+                total_days: 7,
+                source_section: "PRESCRIBED_LIST",
+                is_uncertain: false,
+              },
+              {
+                printed_name: "위캡정10밀리그램",
+                evidence_line: "위캡정10밀리그램 1 2 7",
+                bag_guidance: "",
+                daily_count: 2,
+                total_days: 7,
+                source_section: "PRESCRIBED_LIST",
+                is_uncertain: false,
+              },
+            ],
+            daily_count: 2,
+            total_days: 7,
+            meal_relation: "식후 30분",
+          };
+      return new Response(
+        JSON.stringify({
+          steps: [{ type: "model_output", content: [{ type: "text", text: JSON.stringify(payload) }] }],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    return new Response(JSON.stringify({ body: { items: [] } }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  };
+  try {
+    const res = await worker.fetch(
+      new Request("https://edge.test/v1/bag/parse", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "CF-Connecting-IP": "1.2.3.5",
+          "X-Device-Id": "device-pass2-drop",
+        },
+        body: JSON.stringify({
+          imageBase64: `/9j/${"A".repeat(60)}`,
+          mimeType: "image/jpeg",
+        }),
+      }),
+      createEnv(db),
+      ctx,
+    );
+    await flush();
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as { drugs: Array<{ itemSeq: string }>; diagnostics: { acceptedCount: number } };
+    assert.equal(geminiModels.length, 2);
+    assert.equal(body.drugs.length, 2);
+    assert.equal(body.diagnostics.acceptedCount, 2);
+    assert.deepEqual(
+      body.drugs.map((d) => d.itemSeq).sort(),
+      ["201501350", "202203385"],
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("handleBagParse skips Pass 2 when pass 1 already matched MAX_DRUGS_PER_BAG (8) despite droppedUngroundedCount", async () => {
+  const eightDrugs = Array.from({ length: 8 }, (_, idx) => {
+    const names = [
+      ["1001", "가나정", "가나"],
+      ["1002", "다라정", "다라"],
+      ["1003", "마바정", "마바"],
+      ["1004", "사아정", "사아"],
+      ["1005", "자차정", "자차"],
+      ["1006", "카타정", "카타"],
+      ["1007", "파하정", "파하"],
+      ["1008", "노도정", "노도"],
+    ] as const;
+    const [itemSeq, itemName, stem] = names[idx];
+    return {
+      item_seq: itemSeq,
+      item_name: itemName,
+      stem,
+      stem_len: stem.length,
+      form_cat: "TABLET",
+      is_er: 0,
+      dosage_key: "",
+      ingr_name: stem,
+      drug_class: "기타",
+      pill_image_url: `https://example.test/${itemSeq}.jpg`,
+      permit_date: "20200101",
+    };
+  });
+  const { db } = createMockD1({
+    drugMaster: eightDrugs,
+    syncState: [
+      { sync_key: "dur_master_ready", cursor_page: 1 },
+      { sync_key: "efcy_master_ready", cursor_page: 1 },
+    ],
+  });
+  const { ctx, flush } = createMockCtx();
+  const origFetch = globalThis.fetch;
+  let geminiCalls = 0;
+  globalThis.fetch = async (input) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes("generativelanguage.googleapis.com")) {
+      geminiCalls += 1;
+      const payload = {
+        is_pharmacy_bag: true,
+        visible_text: eightDrugs.map((d) => `${d.item_name} 1 2 7`).join("\n"),
+        drugs: [
+          ...eightDrugs.map((d) => ({
+            printed_name: d.item_name,
+            evidence_line: `${d.item_name} 1 2 7`,
+            bag_guidance: "",
+            daily_count: 2,
+            total_days: 7,
+            source_section: "PRESCRIBED_LIST",
+            is_uncertain: false,
+          })),
+          {
+            printed_name: "없는환각정",
+            evidence_line: "가나정 1 2 7",
+            bag_guidance: "",
+            daily_count: 2,
+            total_days: 7,
+            source_section: "PRESCRIBED_LIST",
+            is_uncertain: false,
+          },
+        ],
+        daily_count: 2,
+        total_days: 7,
+        meal_relation: "식후 30분",
+      };
+      return new Response(
+        JSON.stringify({
+          steps: [{ type: "model_output", content: [{ type: "text", text: JSON.stringify(payload) }] }],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    return new Response(JSON.stringify({ body: { items: [] } }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  };
+  try {
+    const res = await worker.fetch(
+      new Request("https://edge.test/v1/bag/parse", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "CF-Connecting-IP": "1.2.3.99",
+          "X-Device-Id": "device-8-full-skip",
+        },
+        body: JSON.stringify({
+          imageBase64: `/9j/${"A".repeat(60)}`,
+          mimeType: "image/jpeg",
+        }),
+      }),
+      createEnv(db),
+      ctx,
+    );
+    await flush();
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as {
+      drugs: Array<{ itemSeq: string }>;
+      diagnostics: { mfdsMatchedCount: number; droppedUngroundedCount: number };
+    };
+    assert.equal(geminiCalls, 1);
+    assert.equal(body.drugs.length, 8);
+    assert.equal(body.diagnostics.mfdsMatchedCount, 8);
+    assert.equal(body.diagnostics.droppedUngroundedCount, 1);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("GET /v1/drugs/search uses in-memory quota with zero D1 scan_quotas writes on cache hit and MFDS lookup", async () => {
+  const nowIso = new Date().toISOString();
+  const cachedDrugs: FakeDrugRow[] = [
+    ...[1, 2, 3, 4, 5].map((idx) => ({
+      item_seq: `20210010${idx}`,
+      item_name: `아스피린정${idx}00밀리그램`,
+      ingr_code: `D00022${idx}`,
+      ingr_name: "아스피린",
+      efficacy_group: "해열진통",
+      one_line_efficacy: "통증 완화",
+      caution_tag: null,
+      pill_image_url: null,
+      is_extended_release: 0,
+      catalog_revision: "20260309",
+      updated_at: nowIso,
+      choseong: "ㅇㅅㅍㄹㅈ",
+    })),
+    {
+      item_seq: "HTFS_200",
+      item_name: "아스피 비타민",
+      ingr_code: "HTFS_200",
+      ingr_name: "비타민",
+      efficacy_group: "영양제",
+      one_line_efficacy: "영양 보충",
+      caution_tag: null,
+      pill_image_url: null,
+      is_extended_release: 0,
+      catalog_revision: "20260309",
+      updated_at: nowIso,
+      choseong: "ㅇㅅㅍㅂㅌㅁ",
+    },
+  ];
+  const { db, quotaWrites } = createMockD1({ drugs: cachedDrugs });
+  const { ctx, flush } = createMockCtx();
+  let fetchCalls = 0;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    fetchCalls += 1;
+    return new Response(JSON.stringify({ body: { items: [] } }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  };
+  try {
+    const cacheHitRes = await worker.fetch(
+      new Request("https://edge.test/v1/drugs/search?q=%EC%95%84%EC%8A%A4%ED%94%BC", {
+        headers: { "CF-Connecting-IP": "10.20.30.40" },
+      }),
+      createEnv(db),
+      ctx,
+    );
+    await flush();
+    assert.equal(cacheHitRes.status, 200);
+    assert.equal(fetchCalls, 0);
+    assert.equal(quotaWrites.length, 0);
+
+    const upstreamRes = await worker.fetch(
+      new Request("https://edge.test/v1/drugs/search?q=%EC%97%86%EB%8A%94%EC%95%BD%EC%9D%B4%EB%A6%84", {
+        headers: { "CF-Connecting-IP": "10.20.30.40" },
+      }),
+      createEnv(db),
+      ctx,
+    );
+    await flush();
+    assert.equal(upstreamRes.status, 200);
+    assert.ok(fetchCalls > 0);
+    assert.equal(quotaWrites.length, 0);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("POST /v1/bag/parse skips missing_image logging in unmatched_drugs while keeping mfds_no_match", async () => {
+  const { db, unmatchedWrites } = createMockD1({
+    syncState: [
+      { sync_key: "dur_master_ready", cursor_page: 1 },
+      { sync_key: "efcy_master_ready", cursor_page: 1 },
+    ],
+    drugMaster: [
+      {
+        item_seq: "202200111",
+        item_name: "사진없는정10밀리그램",
+        stem: "사진없는",
+        stem_len: 4,
+        form_cat: "TABLET",
+        is_er: 0,
+        dosage_key: "10",
+        ingr_name: "테스트성분",
+        drug_class: "해열진통제",
+        pill_image_url: null,
+        permit_date: "20220101",
+      },
+    ],
+  });
+  const { ctx, flush } = createMockCtx();
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes("generativelanguage.googleapis.com")) {
+      const payload = {
+        is_pharmacy_bag: true,
+        visible_text: "사진없는정10밀리그램 1 2 5\n미매칭테스트정 1 2 5",
+        drugs: [
+          {
+            printed_name: "사진없는정10밀리그램",
+            evidence_line: "사진없는정10밀리그램 1 2 5",
+            bag_guidance: "",
+            daily_count: 2,
+            total_days: 5,
+            source_section: "PRESCRIBED_LIST",
+            is_uncertain: false,
+          },
+          {
+            printed_name: "미매칭테스트정",
+            evidence_line: "미매칭테스트정 1 2 5",
+            bag_guidance: "",
+            daily_count: 2,
+            total_days: 5,
+            source_section: "PRESCRIBED_LIST",
+            is_uncertain: false,
+          },
+        ],
+        daily_count: 2,
+        total_days: 5,
+        meal_relation: "식후 30분",
+      };
+      return new Response(
+        JSON.stringify({
+          steps: [{ type: "model_output", content: [{ type: "text", text: JSON.stringify(payload) }] }],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    return new Response(JSON.stringify({ body: { items: [] } }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  };
+  try {
+    const res = await worker.fetch(
+      new Request("https://edge.test/v1/bag/parse", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "CF-Connecting-IP": "10.20.30.41",
+          "X-Device-Id": "device-no-missing-img-log",
+        },
+        body: JSON.stringify({
+          imageBase64: `/9j/${"A".repeat(60)}`,
+          mimeType: "image/jpeg",
+        }),
+      }),
+      createEnv(db),
+      ctx,
+    );
+    await flush();
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as {
+      diagnostics: { pillImageCount: number; mfdsMatchedCount: number; unmatchedFallbackCount: number };
+    };
+    assert.equal(body.diagnostics.mfdsMatchedCount, 1);
+    assert.equal(body.diagnostics.unmatchedFallbackCount, 1);
+    assert.equal(body.diagnostics.pillImageCount, 0);
+    assert.ok(unmatchedWrites.every((args) => args[2] !== "missing_image"));
+    assert.ok(unmatchedWrites.some((args) => args[0] === "미매칭테스트정" && args[2] === "mfds_no_match"));
   } finally {
     globalThis.fetch = origFetch;
   }

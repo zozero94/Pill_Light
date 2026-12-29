@@ -842,3 +842,223 @@ test("square-bracket ingredients, underscore unit suffixes, inhalers, and export
   extractIngredientLookupKeys("가".repeat(140) + "칼슘삼수화물".repeat(4));
   assert.ok(Date.now() - startMs < 50, "extractIngredientLookupKeys took too long (ReDoS regression)");
 });
+
+test("stripSpacedTrailingIngredient handles dosage after form, herbal/english ingredients, and avoids duplicate dosage", () => {
+  // 제형 + 용량 뒤에 붙은 성분명 제거 및 중복 용량 방지
+  assert.equal(sanitizeDrugName("위캡정10밀리그램 펙수프라잔염산염 10mg"), "위캡정10밀리그램");
+  assert.equal(extractCoreProductStem("위캡정10밀리그램 펙수프라잔염산염 10mg"), "위캡");
+  assert.deepEqual(extractDosageNumbers("위캡정10밀리그램 펙수프라잔염산염 10mg"), ["10"]);
+
+  assert.equal(
+    sanitizeDrugName("조인스정200밀리그램 위령선, 괄루근, 하고초30%에탄올엑스 20..."),
+    "조인스정200밀리그램",
+  );
+  assert.equal(
+    extractCoreProductStem("조인스정200밀리그램 위령선, 괄루근, 하고초30%에탄올엑스 20..."),
+    "조인스",
+  );
+  assert.deepEqual(
+    extractDosageNumbers("조인스정200밀리그램 위령선, 괄루근, 하고초30%에탄올엑스 20..."),
+    ["200"],
+  );
+
+  assert.equal(
+    sanitizeDrugName("조인스정200밀리그램 위염선,괄루근,하고초30%에탄올엑스 20…"),
+    "조인스정200밀리그램",
+  );
+
+  // 영문 성분명 & 괄호 생약 성분명
+  assert.equal(sanitizeDrugName("리피토정10밀리그램 Atorvastatin 10mg"), "리피토정10밀리그램");
+  assert.equal(extractCoreProductStem("리피토정10밀리그램 Atorvastatin 10mg"), "리피토");
+  assert.equal(sanitizeDrugName("오티렌정 애엽이소프로판올연조엑스(20→1) 60mg"), "오티렌정 60mg");
+  assert.equal(extractCoreProductStem("오티렌정 애엽이소프로판올연조엑스(20→1) 60mg"), "오티렌");
+
+  // 영문 제품 수식어 보호
+  assert.equal(sanitizeDrugName("타이레놀정 Plus 500mg"), "타이레놀정 Plus 500mg");
+  assert.equal(sanitizeDrugName("코자정 Forte 100mg"), "코자정 Forte 100mg");
+
+  // ReDoS 방어 (선형 시간)
+  const startMs = Date.now();
+  sanitizeDrugName("위캡정10밀리그램 " + "가나다 ".repeat(80) + "10mg");
+  assert.ok(Date.now() - startMs < 50, "stripSpacedTrailingIngredient took too long (ReDoS regression)");
+});
+
+test("verifyExtractedDrugs accepts all 4 real bag drugs even when ingredient lines are appended", () => {
+  const res = verifyExtractedDrugs({
+    is_pharmacy_bag: true,
+    visible_text: [
+      "펠루비서방정 펠루비프로펜 45mg [소염진통제] 1 2 7",
+      "위캡정10밀리그램 펙수프라잔염산염 10mg [위산과다증 치료제] 1 2 7",
+      "조인스정200밀리그램 위령선,괄루근,하고초30%에탄올엑스 20… [관절염 치료제] 1 2 7",
+      "이모튼캡슐 아보카도소야불검화정량추출물 300mg [골관절염 치료제] 1 1 7",
+    ].join("\n"),
+    drugs: [
+      {
+        printed_name: "펠루비서방정 펠루비프로펜 45mg",
+        evidence_line: "펠루비서방정 펠루비프로펜 45mg [소염진통제] 1 2 7",
+        bag_guidance: "소염진통제",
+        daily_count: 2,
+        total_days: 7,
+        source_section: "PRESCRIBED_LIST",
+        is_uncertain: false,
+      },
+      {
+        printed_name: "위캡정10밀리그램 펙수프라잔염산염 10mg",
+        evidence_line: "위캡정10밀리그램 펙수프라잔염산염 10mg [위산과다증 치료제] 1 2 7",
+        bag_guidance: "위산과다증 치료제",
+        daily_count: 2,
+        total_days: 7,
+        source_section: "PRESCRIBED_LIST",
+        is_uncertain: false,
+      },
+      {
+        printed_name: "조인스정200밀리그램 위령선, 괄루근, 하고초30%에탄올엑스 20...",
+        evidence_line: "조인스정200밀리그램 위령선,괄루근,하고초30%에탄올엑스 20… [관절염 치료제] 1 2 7",
+        bag_guidance: "관절염 치료제",
+        daily_count: 2,
+        total_days: 7,
+        source_section: "PRESCRIBED_LIST",
+        is_uncertain: false,
+      },
+      {
+        printed_name: "이모튼캡슐 아보카도소야불검화정량추출물 300mg",
+        evidence_line: "이모튼캡슐 아보카도소야불검화정량추출물 300mg [골관절염 치료제] 1 1 7",
+        bag_guidance: "골관절염 치료제",
+        daily_count: 1,
+        total_days: 7,
+        source_section: "PRESCRIBED_LIST",
+        is_uncertain: false,
+      },
+    ],
+    daily_count: 2,
+    total_days: 7,
+    meal_relation: "식후 30분",
+  });
+
+  assert.deepEqual(res.acceptedNames, [
+    "펠루비서방정 45mg",
+    "위캡정10밀리그램",
+    "조인스정200밀리그램",
+    "이모튼캡슐 300mg",
+  ]);
+  assert.equal(res.droppedUngroundedCount, 0);
+  assert.equal(res.droppedCautionCount, 0);
+});
+
+test("Gate 4 falls back to leading product token when trailing noise breaks stem, without allowing hallucinations", () => {
+  const res = verifyExtractedDrugs({
+    is_pharmacy_bag: true,
+    visible_text: "조제내역\n조인스정200밀리그램 1 2 7\n아세트아미노펜 500mg 1 3 3",
+    drugs: [
+      {
+        printed_name: "조인스정200밀리그램 30%엑스",
+        evidence_line: "조인스정200밀리그램 1 2 7",
+        bag_guidance: "",
+        daily_count: 2,
+        total_days: 7,
+        source_section: "PRESCRIBED_LIST",
+        is_uncertain: false,
+      },
+      {
+        printed_name: "타이레놀정 500mg",
+        evidence_line: "아세트아미노펜 500mg 1 3 3",
+        bag_guidance: "",
+        daily_count: 3,
+        total_days: 3,
+        source_section: "PRESCRIBED_LIST",
+        is_uncertain: false,
+      },
+    ],
+    daily_count: 2,
+    total_days: 7,
+    meal_relation: "식후 30분",
+  });
+
+  assert.deepEqual(res.acceptedNames, ["조인스정200밀리그램"]);
+  assert.equal(res.droppedUngroundedCount, 1);
+  assert.deepEqual(res.acceptedDosageByName["조인스정200밀리그램"], { dailyCount: 2, totalDays: 7 });
+});
+
+test("stripSpacedTrailingIngredient separates common acid/prefix ingredients, short units, non-pill forms, and strips quantity first", () => {
+  assert.equal(sanitizeDrugName("넥시움정 에스오메프라졸 20mg"), "넥시움정 20mg");
+  assert.equal(sanitizeDrugName("볼타렌정 디클로페낙나트륨 25mg"), "볼타렌정 25mg");
+  assert.equal(sanitizeDrugName("콩코르정 비소프롤롤푸마르산염 5mg"), "콩코르정 5mg");
+  assert.equal(sanitizeDrugName("우루사정 우르소데옥시콜산 100mg"), "우루사정 100mg");
+  assert.equal(sanitizeDrugName("아스피린프로텍트정 아세틸살리실산 100mg"), "아스피린프로텍트정 100mg");
+  assert.equal(sanitizeDrugName("오그멘틴정625밀리그램 아목시실린 클라불란산 625mg"), "오그멘틴정625밀리그램");
+  assert.equal(sanitizeDrugName("뮤테란과립 아세틸시스테인 200mg"), "뮤테란과립 200mg");
+  assert.equal(sanitizeDrugName("위캡정10밀리그램 펙수프라잔염산염 10mg 1정"), "위캡정10밀리그램");
+  assert.equal(sanitizeDrugName("타이레놀정500밀리그램 12정"), "타이레놀정500밀리그램 12정");
+  assert.equal(sanitizeDrugName("펠루비서방정 펠루비프로펜 45밀리"), "펠루비서방정 45밀리");
+
+  // 개행 포함 비매칭 입력에서도 선형 시간 유지
+  const startMs = Date.now();
+  sanitizeDrugName("가정 ".repeat(60) + "\n나정 ".repeat(60));
+  assert.ok(Date.now() - startMs < 100, "sanitizeDrugName took too long on multiline input");
+});
+
+test("Gate 4 fallback rejects protected modifiers, pure form names, and preserves standalone dosage token", () => {
+  const res = verifyExtractedDrugs({
+    is_pharmacy_bag: true,
+    visible_text: [
+      "코자정 플러스 50/12.5mg",
+      "타이레놀정 이알서방정 650mg",
+      "구강청정 가글액",
+      "서방정 안내 문구",
+      "위캡정 10mg 1 2 7",
+    ].join("\n"),
+    drugs: [
+      {
+        printed_name: "코자정 플러스 50/12.5mg 로사르탄칼륨",
+        evidence_line: "코자정 플러스 50/12.5mg",
+        bag_guidance: "",
+        daily_count: 1,
+        total_days: 30,
+        source_section: "PRESCRIBED_LIST",
+        is_uncertain: false,
+      },
+      {
+        printed_name: "타이레놀정 이알서방정 650mg 아세트아미노펜",
+        evidence_line: "타이레놀정 이알서방정 650mg",
+        bag_guidance: "",
+        daily_count: 3,
+        total_days: 3,
+        source_section: "PRESCRIBED_LIST",
+        is_uncertain: false,
+      },
+      {
+        printed_name: "구강청정 가글액 벤지다민",
+        evidence_line: "구강청정 가글액",
+        bag_guidance: "",
+        daily_count: 3,
+        total_days: 5,
+        source_section: "PRESCRIBED_LIST",
+        is_uncertain: false,
+      },
+      {
+        printed_name: "서방정 주의",
+        evidence_line: "서방정 안내 문구",
+        bag_guidance: "",
+        daily_count: 0,
+        total_days: 0,
+        source_section: "PRESCRIBED_LIST",
+        is_uncertain: false,
+      },
+      {
+        printed_name: "위캡정 10mg 30%엑스",
+        evidence_line: "위캡정 10mg 1 2 7",
+        bag_guidance: "",
+        daily_count: 2,
+        total_days: 7,
+        source_section: "PRESCRIBED_LIST",
+        is_uncertain: false,
+      },
+    ],
+    daily_count: 2,
+    total_days: 7,
+    meal_relation: "식후 30분",
+  });
+
+  assert.deepEqual(res.acceptedNames, ["위캡정 10mg"]);
+  assert.equal(res.droppedUngroundedCount, 4);
+});

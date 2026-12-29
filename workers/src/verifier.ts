@@ -28,6 +28,7 @@ export interface DrugVerificationResult {
   acceptedDosageByName: Record<string, ExtractedDrugDosage>;
   rawCandidateCount: number;
   droppedCautionCount: number;
+  droppedUncertainCount?: number;
   droppedUngroundedCount: number;
 }
 
@@ -93,11 +94,13 @@ export function verifyExtractedDrugs(result: GeminiExtractedPrescription): DrugV
       acceptedDosageByName: Object.create(null) as Record<string, ExtractedDrugDosage>,
       rawCandidateCount,
       droppedCautionCount: 0,
+      droppedUncertainCount: 0,
       droppedUngroundedCount: rawCandidateCount,
     };
   }
 
   let droppedCautionCount = 0;
+  let droppedUncertainCount = 0;
   let droppedUngroundedCount = 0;
   const accepted: string[] = [];
   const acceptedGuidanceByName = Object.create(null) as Record<string, string>;
@@ -113,7 +116,7 @@ export function verifyExtractedDrugs(result: GeminiExtractedPrescription): DrugV
       continue;
     }
     if (item.is_uncertain) {
-      droppedUngroundedCount += 1;
+      droppedUncertainCount += 1;
       continue;
     }
 
@@ -125,29 +128,60 @@ export function verifyExtractedDrugs(result: GeminiExtractedPrescription): DrugV
     }
 
     // Gate 4: Deterministic verbatim grounding against visible_text & evidence_line
-    const cleanName = sanitizeDrugName(item.printed_name);
+    const cleanName = sanitizeDrugName(item.printed_name.slice(0, 160));
     const stem = extractCoreProductStem(cleanName);
     const compactEvidence = compactHangulAlnum(evidenceLine);
+    let resolvedName = cleanName;
+    let resolvedStem = stem;
     if (
       cleanName.length < 2 ||
       stem.length < 2 ||
       !compactVisible.includes(stem) ||
       !compactEvidence.includes(stem)
     ) {
-      droppedUngroundedCount += 1;
-      continue;
+      const tokens = cleanName.split(/\s+/).filter(Boolean);
+      const firstToken = tokens[0] ?? "";
+      const secondToken = tokens[1] ?? "";
+      const secondClean = secondToken.replace(/[·,.\-()[\]%…]/g, "");
+      const secondIsProtected =
+        secondToken.length > 0 &&
+        (isProtectedProductModifierWord(secondClean) ||
+          TRAILING_DOSAGE_FORM_NOUN_REGEX.test(secondToken));
+      const candidateName =
+        !secondIsProtected && STANDALONE_DOSAGE_TOKEN_REGEX.test(secondToken)
+          ? `${firstToken} ${secondToken}`
+          : firstToken;
+      const firstStem =
+        cleanName.includes(" ") &&
+        !secondIsProtected &&
+        firstToken.length >= 2 &&
+        extractDosageFormCategory(firstToken) !== null &&
+        hasNonFormProductStem(firstToken)
+          ? extractCoreProductStem(candidateName)
+          : "";
+      if (
+        firstStem.length >= 2 &&
+        compactVisible.includes(firstStem) &&
+        compactEvidence.includes(firstStem)
+      ) {
+        resolvedName = candidateName;
+        resolvedStem = firstStem;
+      } else {
+        droppedUngroundedCount += 1;
+        continue;
+      }
     }
 
-    if (!seenStems.has(stem)) {
-      seenStems.add(stem);
-      accepted.push(cleanName);
+    if (!seenStems.has(resolvedStem)) {
+      seenStems.add(resolvedStem);
+      accepted.push(resolvedName);
       const groundedGuidance = sanitizeGroundedGuidance(item.bag_guidance, compactVisible);
       if (groundedGuidance) {
-        acceptedGuidanceByName[cleanName] = groundedGuidance;
+        acceptedGuidanceByName[resolvedName] = groundedGuidance;
       }
       const dosage = sanitizeDrugDosage(item.daily_count, item.total_days);
       if (dosage) {
-        acceptedDosageByName[cleanName] = dosage;
+        acceptedDosageByName[resolvedName] = dosage;
       }
     }
   }
@@ -158,6 +192,7 @@ export function verifyExtractedDrugs(result: GeminiExtractedPrescription): DrugV
     acceptedDosageByName,
     rawCandidateCount,
     droppedCautionCount,
+    droppedUncertainCount,
     droppedUngroundedCount,
   };
 }
@@ -355,29 +390,68 @@ function stripLeadingReimbursementPrefix(raw: string): string {
     );
 }
 
-const PRODUCT_MODIFIER_HEAD_REGEX =
-  /^(?:이알|서방|장용|필름|츄어블|구강붕해|연질|경질|플러스|에이치씨티|프로텍트|포르테|소프트|어린이|우먼스|주니어|키즈|베이비|골드|에스|디|씨|큐|에이|비|복합|듀오|트리오|맥스|울트라|세미|라이트|더블|멀티|어드밴스|프리미엄|이지|퀵|패스트|나이트|데이|콜드|코프|노즈)/;
+const COMPOUND_PRODUCT_MODIFIER_PREFIX_REGEX =
+  /^(?:이알|서방|장용|필름|츄어블|구강붕해|연질|경질)/;
+
+const STANDALONE_PRODUCT_MODIFIER_REGEX =
+  /^(?:플러스|에이치씨티|프로텍트|포르테|소프트|어린이|우먼스|주니어|키즈|베이비|골드|에스|디|씨|큐|에이|비|복합|듀오|트리오|맥스|울트라|세미|라이트|더블|멀티|어드밴스|프리미엄|이지|퀵|패스트|나이트|데이|콜드|코프|노즈)$/;
+
+const ENGLISH_PRODUCT_MODIFIER_HEAD_REGEX =
+  /^(?:plus|forte|max|duo|trio|soft|mini|kids|junior|gold|ultra|extra|rapid|night|day|cold|cough|nose|protect|advance|premium|double|multi|semi|light|easy|quick|fast|er|xr|sr|cr|od|hct)$/i;
+
+function isProtectedProductModifierWord(word: string): boolean {
+  if (!word) return false;
+  return (
+    COMPOUND_PRODUCT_MODIFIER_PREFIX_REGEX.test(word) ||
+    STANDALONE_PRODUCT_MODIFIER_REGEX.test(word) ||
+    ENGLISH_PRODUCT_MODIFIER_HEAD_REGEX.test(word)
+  );
+}
+
+function hasNonFormProductStem(token: string): boolean {
+  const beforeParen = extractProductPrefixBeforeBracket(token);
+  const withoutDosage = removeDosageTokens(beforeParen).replace(/[^가-힣a-zA-Z0-9]+$/g, "");
+  const withoutForm = withoutDosage.replace(FORM_SUFFIX_REGEX, "");
+  return compactHangulAlnum(withoutForm).length >= 2;
+}
 
 const TRAILING_DOSAGE_FORM_NOUN_REGEX =
-  /(?:정|캡슐|캅셀|시럽|액|겔|크림|연고|패취|패치|산|과립|세립|스프레이|흡입제|좌제)$/;
+  /(?:정|캡슐|캅셀|시럽|액|겔|크림|연고|패취|패치|산제|과립|세립|스프레이|흡입제|좌제)$/;
+
+const STANDALONE_DOSAGE_TOKEN_REGEX =
+  /^\d+(?:\.\d+)?(?:\s*\/\s*\d+(?:\.\d+)?)*\s*(?:mg|mcg|g|ml|iu|%|밀리그램|밀리그람|밀리리터|밀리그|밀리리|밀리|그램|그람)$/i;
 
 const SPACED_TRAILING_INGREDIENT_REGEX =
-  /([가-힣a-zA-Z0-9](?:이알서방정|서방성정|서방정|장용정|필름코팅정|츄어블정|구강붕해정|연질캡슐|경질캡슐|서방캡슐|캡슐|캅셀|건조시럽|시럽|정))\s+([가-힣·,\-]{3,})(\s+\d+(?:\.\d+)?(?:\s*\/\s*\d+(?:\.\d+)?)*\s*(?:mg|mcg|g|ml|mL|iu|%|㎎|㎖|㎍|㎏|ｇ|밀리그램|밀리그람|그램|밀리리터)\b.*)?$/i;
+  /([가-힣a-zA-Z0-9](?:이알서방정|서방성정|서방정|지속방출정|지속성정|지속정|장용정|필름코팅정|츄어블정|구강붕해정|연질캡슐|경질캡슐|서방캡슐|지속성캡슐|지속캡슐|캡슐|캅셀|건조시럽|시럽|현탁액|내복액|점안액|점안제|가글액|분무액|흡입액|과립|세립|연고|크림|겔|패취|패치|주사제|주사액|주사|정))((?:\s*\d+(?:\.\d+)?(?:\s*\/\s*\d+(?:\.\d+)?)*\s*(?:mg|mcg|g|ml|iu|%|밀리그램|밀리그람|밀리리터|밀리그|밀리리|밀리|그램|그람))?)\s+([가-힣]{2,}[^\n]*|[A-Za-z]{3,}[^\n]*)$/i;
+
+const TRAILING_STANDALONE_DOSAGE_REGEX =
+  /\s+(\d+(?:\.\d+)?(?:\s*\/\s*\d+(?:\.\d+)?)*\s*(?:mg|mcg|g|ml|iu|%|밀리그램|밀리그람|밀리리터|밀리그|밀리리|밀리|그램|그람))$/i;
 
 function stripSpacedTrailingIngredient(raw: string): string {
-  const nfc = raw.normalize("NFC");
+  const nfc = normalizeCompatibilityUnits(raw).replace(/\s+/g, " ").trim();
   return nfc.replace(
     SPACED_TRAILING_INGREDIENT_REGEX,
-    (fullMatch, productEnd: string, trailingWord: string, trailingDosage: string | undefined) => {
-      const compactWord = trailingWord.replace(/[·,\-]/g, "");
+    (fullMatch, productEnd: string, productDosage: string, trailingRest: string) => {
+      const trimmedRest = trailingRest.trim();
+      const tailMatch = TRAILING_STANDALONE_DOSAGE_REGEX.exec(trimmedRest);
+      const dosageTail = tailMatch ? ` ${tailMatch[1]}` : "";
+      const ingredientBody = (tailMatch ? trimmedRest.slice(0, tailMatch.index) : trimmedRest).trim();
+      const firstWord = (ingredientBody.split(/\s+/)[0] ?? "").replace(/[·,.\-()[\]%…]/g, "");
+      const compactBody = ingredientBody.replace(/[^가-힣a-zA-Z]/g, "");
+
       if (
-        compactWord.length < 3 ||
-        PRODUCT_MODIFIER_HEAD_REGEX.test(compactWord) ||
-        TRAILING_DOSAGE_FORM_NOUN_REGEX.test(compactWord)
+        compactBody.length < 3 ||
+        isProtectedProductModifierWord(firstWord) ||
+        TRAILING_DOSAGE_FORM_NOUN_REGEX.test(ingredientBody) ||
+        TRAILING_DOSAGE_FORM_NOUN_REGEX.test(firstWord)
       ) {
         return fullMatch;
       }
-      return `${productEnd}${trailingDosage ?? ""}`;
+
+      if (productDosage.trim().length > 0) {
+        return `${productEnd}${productDosage}`;
+      }
+      return `${productEnd}${dosageTail}`;
     },
   );
 }
@@ -883,16 +957,16 @@ export function isSingleCharOcrTypoCandidate(scannedRawName: string, candidateIt
 }
 
 export function sanitizeDrugName(raw: string): string {
-  const normalized = stripSpacedTrailingIngredient(
-    stripLeadingReimbursementPrefix(raw.normalize("NFC").replace(/\s+/g, " ")),
-  );
-  return normalized
+  const preCleaned = stripLeadingReimbursementPrefix(
+    normalizeCompatibilityUnits(raw).replace(/\s+/g, " "),
+  )
     .replace(
-      /_?\(\s*\d+(?:\.\d+)?\s*(?:mg|mcg|g|ml|iu|%|㎎|㎖|㎍|㎏|ｇ|밀리그램|밀리그람|그램|밀리리터)\s*\/\s*\d*(?:\.\d+)?\s*(?:mg|mcg|g|ml|mL|iu|㎎|㎖|㎍|㎏|ｇ|밀리그램|밀리그람|그램|밀리리터|정|캡슐|캅셀|포|관|병|앰플|바이알|튜브|패취|패치|매|회|개)\s*\)/gi,
+      /_?\(\s*\d+(?:\.\d+)?\s*(?:mg|mcg|g|ml|iu|%|밀리그램|밀리그람|그램|밀리리터)\s*\/\s*\d*(?:\.\d+)?\s*(?:mg|mcg|g|ml|iu|밀리그램|밀리그람|그램|밀리리터|정|캡슐|캅셀|포|관|병|앰플|바이알|튜브|패취|패치|매|회|개)\s*\)/gi,
       "",
     )
-    .replace(/_\(\s*\d+(?:\.\d+)?\s*(?:mg|mcg|g|ml|iu|%|㎎|㎖|㎍|㎏|ｇ|밀리리터|밀리그램|밀리그람|그램|정|캡슐|캅셀|포|회|번|병|튜브|개)\s*\)/gi, "")
-    .replace(/\s*(1정|2정|1캡슐|1포|1일\s*\d+회).*$/g, "")
+    .replace(/_\(\s*\d+(?:\.\d+)?\s*(?:mg|mcg|g|ml|iu|%|밀리리터|밀리그램|밀리그람|그램|정|캡슐|캅셀|포|회|번|병|튜브|개)\s*\)/gi, "")
+    .replace(/(?:\s+|\(\s*|\/)(?<!\d)(?:1정|2정|1캡슐|1포|1일\s*\d+회)(?=\s|[)\/,]|$).*$/g, "");
+  return stripSpacedTrailingIngredient(preCleaned)
     .replace(/_?\([^)]*$/g, "")
     .replace(/[_/(\[\s-]+$/g, "")
     .trim();
