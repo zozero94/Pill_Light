@@ -462,9 +462,9 @@ class MyBagsViewModelTest {
         val vm = MyBagsViewModel(medRepo, EvaluateDurSignalUseCase(FakeDrugCatalogRepository()), FakeClockProvider(), durDispatcher = dispatcher)
         advanceUntilIdle()
 
-        assertEquals("6/9포 남음", vm.state.value.activeCards.first { it.cardGroupId == CardGroupId("rx-act") }.doseProgressText)
+        assertEquals("6/9회 남음", vm.state.value.activeCards.first { it.cardGroupId == CardGroupId("rx-act") }.doseProgressText)
         assertEquals(null, vm.state.value.activeCards.first { it.cardGroupId == CardGroupId("rx-prn") }.doseProgressText)
-        assertEquals("총 9포 복용 완료", vm.state.value.completedCards.single().doseProgressText)
+        assertEquals("총 9회 복용 완료", vm.state.value.completedCards.single().doseProgressText)
     }
 
     @Test

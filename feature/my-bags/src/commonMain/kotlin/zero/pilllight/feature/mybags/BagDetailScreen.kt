@@ -1,8 +1,11 @@
 package zero.pilllight.feature.mybags
 
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,6 +42,7 @@ import androidx.compose.material.Switch
 import androidx.compose.material.SwitchDefaults
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -168,12 +172,14 @@ fun BagDetailScreen(
                 }
 
                 if (!state.isCompleted && state.folders.isNotEmpty()) {
+                    val folderInteractionSource = remember { MutableInteractionSource() }
                     Box(
                         modifier = Modifier
                             .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(999.dp))
                             .clickable(
                                 enabled = !state.isMutating,
+                                interactionSource = folderInteractionSource,
+                                indication = null,
                                 role = Role.Button,
                                 onClickLabel = "폴더 옮기기",
                             ) {
@@ -189,6 +195,10 @@ fun BagDetailScreen(
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(YakColors.SoftSurfaceChip)
                                 .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(999.dp))
+                                .indication(
+                                    interactionSource = folderInteractionSource,
+                                    indication = LocalIndication.current,
+                                )
                                 .padding(horizontal = 16.dp, vertical = 6.dp),
                             horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
                             verticalAlignment = Alignment.CenterVertically,
@@ -373,7 +383,7 @@ fun BagDetailScreen(
                                         )
                                     }
                                     Text(
-                                        text = "${state.remainingDoses}/${state.totalDoses}포 남음",
+                                        text = "${state.remainingDoses}/${state.totalDoses}회 남음",
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = YakColors.OnSafeGreenTint,

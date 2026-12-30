@@ -14,6 +14,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,6 +22,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -106,7 +109,8 @@ import kotlinx.coroutines.isActive
 import zero.pilllight.core.designsystem.PillThumbnail
 import zero.pilllight.core.designsystem.YakAnimatedBottomSheet
 import zero.pilllight.core.designsystem.YakBottomNavBar
-import zero.pilllight.core.designsystem.YakCheckIcon
+import zero.pilllight.core.designsystem.YakCheckBadgeIcon
+import zero.pilllight.core.designsystem.YakCheckboxIcon
 import zero.pilllight.core.designsystem.YakCloseIconButton
 import zero.pilllight.core.designsystem.YakCollapsingTopBarContainer
 import zero.pilllight.core.designsystem.YakColors
@@ -646,11 +650,16 @@ private fun FilterChipsRow(
     ) {
         // Dashed green [+] button with >= 48dp touch target
         val addFolderBorderColor = YakColors.OnSafeGreenTint
+        val addFolderInteractionSource = remember { MutableInteractionSource() }
         Box(
             modifier = Modifier
                 .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                .clip(RoundedCornerShape(999.dp))
-                .clickable(role = Role.Button, onClick = onClickAddFolder)
+                .clickable(
+                    interactionSource = addFolderInteractionSource,
+                    indication = null,
+                    role = Role.Button,
+                    onClick = onClickAddFolder,
+                )
                 .padding(vertical = 6.dp)
                 .semantics { contentDescription = "새 폴더 추가" }
                 .testTag(YakTestTags.MY_BAGS_ADD_FOLDER_BTN),
@@ -661,6 +670,10 @@ private fun FilterChipsRow(
                     .heightIn(min = 36.dp)
                     .clip(RoundedCornerShape(999.dp))
                     .background(YakColors.CardWhite)
+                    .indication(
+                        interactionSource = addFolderInteractionSource,
+                        indication = LocalIndication.current,
+                    )
                     .drawWithCache {
                         val strokePx = 1.5.dp.toPx()
                         val dash = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()), 0f)
@@ -696,11 +709,13 @@ private fun FilterChipsRow(
         // User-created folders between "전체" and "복용 완료"
         folders.forEach { folder ->
             val isSelected = selectedFilter is BagFilterTab.Folder && selectedFilter.folderId == folder.id
+            val folderInteractionSource = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
                     .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(999.dp))
                     .combinedClickable(
+                        interactionSource = folderInteractionSource,
+                        indication = null,
                         role = Role.Tab,
                         onLongClickLabel = "폴더 관리 열기",
                         onClick = { onSelectFilter(BagFilterTab.Folder(folder.id, folder.name)) },
@@ -722,6 +737,10 @@ private fun FilterChipsRow(
                             } else {
                                 Modifier.border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(999.dp))
                             },
+                        )
+                        .indication(
+                            interactionSource = folderInteractionSource,
+                            indication = LocalIndication.current,
                         )
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                     contentAlignment = Alignment.Center,
@@ -754,12 +773,14 @@ private fun FilterPillChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
             .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(999.dp))
             .selectable(
                 selected = selected,
+                interactionSource = interactionSource,
+                indication = null,
                 role = Role.Tab,
                 onClick = onClick,
             )
@@ -777,6 +798,10 @@ private fun FilterPillChip(
                     } else {
                         Modifier.border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(999.dp))
                     },
+                )
+                .indication(
+                    interactionSource = interactionSource,
+                    indication = LocalIndication.current,
                 )
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             contentAlignment = Alignment.Center,
@@ -976,9 +1001,17 @@ private fun MyBagCardItem(
                     when {
                         card.isCompleted -> {
                             StatusBadge(
-                                text = "복용 완료 ✓",
+                                text = "복용 완료",
                                 background = YakColors.SoftSurfaceChip,
                                 textColor = YakColors.TextSecondary,
+                                leadingIcon = {
+                                    YakCheckBadgeIcon(
+                                        size = 15.dp,
+                                        containerColor = YakColors.SafeGreenTint,
+                                        checkmarkColor = YakColors.OnSafeGreenTint,
+                                        strokeWidth = 1.6.dp,
+                                    )
+                                },
                             )
                         }
 
@@ -1295,6 +1328,7 @@ private fun StatusBadge(
     text: String,
     background: Color,
     textColor: Color,
+    leadingIcon: (@Composable () -> Unit)? = null,
 ) {
     Box(
         modifier = Modifier
@@ -1302,14 +1336,31 @@ private fun StatusBadge(
             .background(background)
             .padding(horizontal = 10.dp, vertical = 4.dp),
     ) {
-        Text(
-            text = text,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
-            color = textColor,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        if (leadingIcon != null) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                leadingIcon()
+                Text(
+                    text = text,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = textColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        } else {
+            Text(
+                text = text,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = textColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -1395,11 +1446,15 @@ private fun ColumnScope.CreateFolderBottomSheetContent(
             ) {
                 sheetState.recommendedNames.forEach { rec ->
                     val isSelected = sheetState.name.trim() == rec
+                    val recInteractionSource = remember { MutableInteractionSource() }
                     Box(
                         modifier = Modifier
                             .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable(role = Role.Button) { onSelectRecommended(rec) }
+                            .clickable(
+                                interactionSource = recInteractionSource,
+                                indication = null,
+                                role = Role.Button,
+                            ) { onSelectRecommended(rec) }
                             .padding(vertical = 6.dp)
                             .testTag("${YakTestTags.FOLDER_RECOMMEND_CHIP_PREFIX}$rec"),
                         contentAlignment = Alignment.Center,
@@ -1414,6 +1469,10 @@ private fun ColumnScope.CreateFolderBottomSheetContent(
                                     } else {
                                         Modifier
                                     },
+                                )
+                                .indication(
+                                    interactionSource = recInteractionSource,
+                                    indication = LocalIndication.current,
                                 )
                                 .padding(horizontal = 12.dp, vertical = 7.dp),
                         ) {
@@ -1480,24 +1539,10 @@ private fun ColumnScope.CreateFolderBottomSheetContent(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(20.dp)
-                                    .clip(CircleShape)
-                                    .background(if (isSelected) YakColors.SafeGreen else YakColors.CardWhite)
-                                    .then(
-                                        if (isSelected) {
-                                            Modifier
-                                        } else {
-                                            Modifier.border(1.5.dp, YakColors.BorderSubtle, CircleShape)
-                                        },
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                if (isSelected) {
-                                    YakCheckIcon(tint = Color.White, modifier = Modifier.size(12.dp))
-                                }
-                            }
+                            YakCheckboxIcon(
+                                checked = isSelected,
+                                size = 22.dp,
+                            )
 
                             PillThumbnail(
                                 imageUrl = card.primaryThumbnailUrl,

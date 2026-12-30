@@ -586,11 +586,10 @@ class MyBagsViewModel(
             } else {
                 ""
             }
-            val unit = if (firstMed.drug.efficacyGroup == "영양제") "회" else "포"
             val remainingLabel = if (firstScheduled == null) {
                 "필요시 복용"
             } else {
-                "${firstScheduled.remainingDoses}/${firstScheduled.totalDoses}${unit} 남음"
+                "${firstScheduled.remainingDoses}/${firstScheduled.totalDoses}회 남음"
             }
             MyBagSubGroupUi(
                 prescriptionId = rxId,
@@ -618,7 +617,6 @@ class MyBagsViewModel(
 
         val primaryDrug = sample.drug
         val sampleScheduled = sample.scheduledOrNull
-        val unit = if (primaryDrug.efficacyGroup == "영양제") "회" else "포"
         val singleDrugLabel = if (group.size == 1) {
             primaryDrug.name
         } else {
@@ -627,9 +625,9 @@ class MyBagsViewModel(
         val doseProgressText = if (!anyAlarmEnabled || sampleScheduled == null) {
             null
         } else if (isCompleted) {
-            "총 ${sampleScheduled.totalDoses}${unit} 복용 완료"
+            "총 ${sampleScheduled.totalDoses}회 복용 완료"
         } else {
-            "${sampleScheduled.remainingDoses}/${sampleScheduled.totalDoses}${unit} 남음"
+            "${sampleScheduled.remainingDoses}/${sampleScheduled.totalDoses}회 남음"
         }
         val singleSummaryText = if (doseProgressText == null) {
             singleDrugLabel

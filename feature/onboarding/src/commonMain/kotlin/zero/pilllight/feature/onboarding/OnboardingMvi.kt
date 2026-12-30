@@ -58,6 +58,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import zero.pilllight.core.designsystem.YakCheckBadgeIcon
 import zero.pilllight.core.designsystem.YakColors
 import zero.pilllight.core.designsystem.YakTestTags
 import zero.pilllight.core.designsystem.YakTrafficLightEmblem
@@ -321,16 +322,27 @@ fun OnboardingScreen(
                                 color = YakColors.TextPrimary,
                             )
                             if (state.notificationGranted) {
-                                Text(
-                                    text = "✓ 허용됨",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    lineHeight = 1.35.em,
-                                    color = YakColors.OnSafeGreenTint,
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.clearAndSetSemantics {
                                         text = AnnotatedString("허용됨")
                                     },
-                                )
+                                ) {
+                                    YakCheckBadgeIcon(
+                                        size = 15.dp,
+                                        containerColor = YakColors.SafeGreenTint,
+                                        checkmarkColor = YakColors.OnSafeGreenTint,
+                                        strokeWidth = 1.6.dp,
+                                    )
+                                    Text(
+                                        text = "허용됨",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        lineHeight = 1.35.em,
+                                        color = YakColors.OnSafeGreenTint,
+                                    )
+                                }
                             }
                         }
                         Spacer(Modifier.height(4.dp))

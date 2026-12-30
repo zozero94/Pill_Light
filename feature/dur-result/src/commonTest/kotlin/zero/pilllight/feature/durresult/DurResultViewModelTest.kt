@@ -90,7 +90,7 @@ class DurResultViewModelTest {
 
         vm.onIntent(DurResultIntent.SelectFirstDoseSlot(FirstDoseSlot.TODAY_DINNER))
         assertEquals(FirstDoseSlot.TODAY_DINNER, vm.state.value.selectedSlot)
-        assertEquals("오늘 저녁(1포)", vm.state.value.alarmPlan!!.firstDoseLabel)
+        assertEquals("오늘 저녁(1회)", vm.state.value.alarmPlan!!.firstDoseLabel)
         assertFalse(vm.state.value.isTooltipVisible)
 
         vm.onIntent(DurResultIntent.ConfirmRegisterAlarms)

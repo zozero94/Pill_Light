@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import zero.pilllight.core.designsystem.YakBrandIcon
+import zero.pilllight.core.designsystem.YakCheckBadgeIcon
 import zero.pilllight.core.designsystem.YakColors
 import zero.pilllight.core.designsystem.YakTestTags
 import zero.pilllight.core.model.DrugSummary
@@ -171,7 +172,15 @@ fun AlarmAlertScreen(
 
                 is AlarmAlertPhase.Completed -> {
                     StatusBannerCard(
-                        title = "복용을 기록했어요 ✓",
+                        title = "복용을 기록했어요",
+                        titleLeadingIcon = {
+                            YakCheckBadgeIcon(
+                                size = 22.dp,
+                                containerColor = YakColors.SafeGreen,
+                                checkmarkColor = Color.White,
+                                strokeWidth = 2.dp,
+                            )
+                        },
                         subtitle = if (phase.shiftedAlarm) {
                             "최소 복용 간격을 맞춰 다음 알람을 자동으로 늦췄어요."
                         } else {
@@ -242,11 +251,22 @@ fun AlarmAlertScreen(
                         modifier = Modifier.size(22.dp),
                     )
                 } else {
-                    Text(
-                        text = "방금 먹었어요 ✓",
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        YakCheckBadgeIcon(
+                            size = 22.dp,
+                            containerColor = Color.White.copy(alpha = 0.22f),
+                            checkmarkColor = Color.White,
+                            strokeWidth = 2.dp,
+                        )
+                        Text(
+                            text = "방금 먹었어요",
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
                 }
             }
 
@@ -561,6 +581,7 @@ private fun StatusBannerCard(
     titleColor: Color,
     subtitleColor: Color = YakColors.TextSecondary,
     liveRegionMode: LiveRegionMode = LiveRegionMode.Polite,
+    titleLeadingIcon: (@Composable () -> Unit)? = null,
 ) {
     Column(
         modifier = Modifier
@@ -573,13 +594,29 @@ private fun StatusBannerCard(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(
-            text = title,
-            fontSize = 20.sp,
-            fontWeight = FontWeight.Bold,
-            color = titleColor,
-            textAlign = TextAlign.Center,
-        )
+        if (titleLeadingIcon != null) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                titleLeadingIcon()
+                Text(
+                    text = title,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = titleColor,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        } else {
+            Text(
+                text = title,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold,
+                color = titleColor,
+                textAlign = TextAlign.Center,
+            )
+        }
         Text(
             text = subtitle,
             fontSize = 14.sp,

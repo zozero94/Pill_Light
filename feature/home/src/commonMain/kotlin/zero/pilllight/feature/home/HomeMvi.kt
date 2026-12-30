@@ -73,12 +73,13 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import zero.pilllight.core.designsystem.LocalYakColors
 import zero.pilllight.core.designsystem.PillThumbnail
 import zero.pilllight.core.designsystem.YakBottomNavBar
-import zero.pilllight.core.designsystem.YakCheckIcon
+import zero.pilllight.core.designsystem.YakCheckBadgeIcon
 import zero.pilllight.core.designsystem.YakCollapsingTopBarContainer
 import zero.pilllight.core.designsystem.YakColors
 import zero.pilllight.core.designsystem.YakEmptyCardAction
@@ -401,9 +402,13 @@ class HomeViewModel(
         val preservedIdx = preservedFocusMinute
             ?.let { target -> cards.indexOfFirst { it.scheduledAt == target } }
             ?.takeIf { it >= 0 }
-        val defaultIdx = preservedIdx ?: resolveDefaultCardIndex(cards)
+        val defaultIdx = preservedIdx ?: resolveDefaultCardIndex(cards, todayEpochDay)
         val focusId = cards.getOrNull(defaultIdx)?.id
-        val selectedDay = cards.getOrNull(defaultIdx)?.localEpochDay ?: todayEpochDay
+        val selectedDay = if (preservedIdx != null) {
+            cards.getOrNull(defaultIdx)?.localEpochDay ?: todayEpochDay
+        } else {
+            todayEpochDay
+        }
         val (weekDays, weekDaysByPage) = loadWeeklyWindowSummaries(selectedDay, todayEpochDay, todayStart)
 
         val streakDays = if (cards.isEmpty()) {
@@ -619,7 +624,7 @@ class HomeViewModel(
             )
             val targetCard = cards.firstOrNull { it.localEpochDay == epochDay && it.status == DoseCardStatus.ACTIVE }
                 ?: cards.firstOrNull { it.localEpochDay == epochDay }
-            val defaultIdx = resolveDefaultCardIndex(cards)
+            val defaultIdx = resolveDefaultCardIndex(cards, todayEpochDay)
             updateState {
                 copy(
                     doseCards = cards,
@@ -758,7 +763,7 @@ class HomeViewModel(
                     todayEpochDay = todayEpochDay,
                     todayStart = todayStart,
                 )
-                val defaultIdx = resolveDefaultCardIndex(cards)
+                val defaultIdx = resolveDefaultCardIndex(cards, todayEpochDay)
                 updateState {
                     copy(
                         doseCards = cards,
@@ -806,7 +811,7 @@ class HomeViewModel(
                     todayEpochDay = todayEpochDay,
                     todayStart = todayStart,
                 )
-                val defaultIdx = resolveDefaultCardIndex(cards)
+                val defaultIdx = resolveDefaultCardIndex(cards, todayEpochDay)
                 updateState {
                     copy(
                         doseCards = cards,
@@ -920,10 +925,25 @@ class HomeViewModel(
         return byMinute.values.sortedBy { it.scheduledAt }
     }
 
-    private fun resolveDefaultCardIndex(cards: List<HomeDoseCard>): Int {
+    private fun resolveDefaultCardIndex(cards: List<HomeDoseCard>, todayEpochDay: EpochDay): Int {
         if (cards.isEmpty()) return 0
+        val activeTodayIdx = cards.indexOfFirst {
+            it.localEpochDay == todayEpochDay && it.status == DoseCardStatus.ACTIVE
+        }
+        if (activeTodayIdx >= 0) return activeTodayIdx
+
         val activeIdx = cards.indexOfFirst { it.status == DoseCardStatus.ACTIVE }
-        return if (activeIdx >= 0) activeIdx else cards.lastIndex
+        if (activeIdx >= 0) {
+            val activeDay = cards[activeIdx].localEpochDay
+            if (activeDay != null && activeDay > todayEpochDay) {
+                val lastTodayIdx = cards.indexOfLast { it.localEpochDay == todayEpochDay }
+                if (lastTodayIdx >= 0) return lastTodayIdx
+            }
+            return activeIdx
+        }
+
+        val lastTodayIdx = cards.indexOfLast { it.localEpochDay == todayEpochDay }
+        return if (lastTodayIdx >= 0) lastTodayIdx else cards.lastIndex
     }
 
     private fun buildCardsFromSlots(
@@ -984,21 +1004,21 @@ class HomeViewModel(
                     if (distinctRxCount > 1) {
                         "$takenLabel · 총 ${slot.drugs.size}종"
                     } else {
-                        "$takenLabel · ${primarySchedule.doseNumber}/${totalDoses}포"
+                        "$takenLabel · ${primarySchedule.doseNumber}/${totalDoses}회"
                     }
                 }
                 DoseCardStatus.ACTIVE -> {
                     if (distinctRxCount > 1) {
                         "$slotTimeLabel · $mealRelation · 총 ${slot.drugs.size}종"
                     } else {
-                        "$slotTimeLabel · $mealRelation · ${primarySchedule.doseNumber}/${totalDoses}포"
+                        "$slotTimeLabel · $mealRelation · ${primarySchedule.doseNumber}/${totalDoses}회"
                     }
                 }
                 DoseCardStatus.UPCOMING -> {
                     if (distinctRxCount > 1) {
                         "$slotTimeLabel · $mealRelation · 총 ${slot.drugs.size}종"
                     } else {
-                        "$slotTimeLabel · $mealRelation · ${primarySchedule.doseNumber}/${totalDoses}포"
+                        "$slotTimeLabel · $mealRelation · ${primarySchedule.doseNumber}/${totalDoses}회"
                     }
                 }
             }
@@ -1008,7 +1028,7 @@ class HomeViewModel(
                 DoseCardStatus.ACTIVE -> if (distinctRxCount > 1) {
                     "이번 약 ${slot.drugs.size}종 모두 먹었어요 ✓"
                 } else {
-                    "방금 1포 먹었어요 ✓"
+                    "방금 먹었어요 ✓"
                 }
                 DoseCardStatus.UPCOMING -> "다음 복용 시간에 알림이 울려요"
             }
@@ -1335,7 +1355,9 @@ private fun DoseCardsPager(
             } finally {
                 isProgrammaticScroll = false
                 currentCards.getOrNull(pagerState.settledPage)?.let { settledCard ->
-                    currentOnCardSettled(settledCard.id)
+                    if (settledCard.id != targetId) {
+                        currentOnCardSettled(settledCard.id)
+                    }
                 }
             }
         }
@@ -1348,6 +1370,7 @@ private fun DoseCardsPager(
             settled to currentCards.getOrNull(settled)?.id
         }
             .distinctUntilChanged()
+            .drop(1)
             .collect { (_, cardId) ->
                 if (!isProgrammaticScroll && cardId != null) {
                     currentOnCardSettled(cardId)
@@ -1516,7 +1539,7 @@ private fun DoseSchedulePagerCard(
                 }
             }
             Text(
-                text = card.title,
+                text = card.title.removeSuffix(" ✓"),
                 fontSize = 21.sp,
                 fontWeight = FontWeight.ExtraBold,
                 lineHeight = 1.32.em,
@@ -1562,13 +1585,24 @@ private fun DoseSchedulePagerCard(
                         contentColor = Color.White,
                     ),
                 ) {
-                    Text(
-                        text = card.ctaLabel,
-                        fontSize = 15.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        lineHeight = 1.32.em,
-                        textAlign = TextAlign.Center,
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        YakCheckBadgeIcon(
+                            size = 20.dp,
+                            containerColor = Color.White.copy(alpha = 0.22f),
+                            checkmarkColor = Color.White,
+                            strokeWidth = 1.9.dp,
+                        )
+                        Text(
+                            text = card.ctaLabel.removeSuffix(" ✓"),
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            lineHeight = 1.32.em,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
                 }
             }
         } else if (isPast) {
@@ -1600,13 +1634,24 @@ private fun DoseSchedulePagerCard(
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        text = card.ctaLabel,
-                        fontSize = 15.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = YakColors.OnSafeGreenTint,
-                        textAlign = TextAlign.Center,
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        YakCheckBadgeIcon(
+                            size = 20.dp,
+                            containerColor = YakColors.SafeGreenTint,
+                            checkmarkColor = YakColors.OnSafeGreenTint,
+                            strokeWidth = 1.9.dp,
+                        )
+                        Text(
+                            text = card.ctaLabel.removeSuffix(" ✓"),
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = YakColors.OnSafeGreenTint,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
                 }
             }
         } else {
@@ -1990,15 +2035,12 @@ private fun WeeklyCalendarStatusIndicator(status: CalendarDayStatus) {
     ) {
         when (status) {
             CalendarDayStatus.AllTaken -> {
-                Box(
-                    modifier = Modifier
-                        .size(16.dp)
-                        .clip(CircleShape)
-                        .background(YakColors.SafeGreen),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    YakCheckIcon(tint = Color.White, modifier = Modifier.size(10.dp))
-                }
+                YakCheckBadgeIcon(
+                    size = 16.dp,
+                    containerColor = YakColors.SafeGreen,
+                    checkmarkColor = Color.White,
+                    strokeWidth = 1.7.dp,
+                )
             }
             CalendarDayStatus.Partial -> {
                 Box(

@@ -121,9 +121,9 @@ class DoseScheduleCalculatorTest {
         val tomorrowPlan = DoseScheduleCalculator.buildAlarmPlan(FirstDoseSlot.TOMORROW_MORNING, nowAt1220, 3, 9)
 
         assertEquals(9, lunchPlan.alarmEpochMinutes.size)
-        assertEquals("3일 뒤 아침(9포)", lunchPlan.completionLabel)
-        assertEquals("3일 뒤 점심(9포)", dinnerPlan.completionLabel)
-        assertEquals("3일 뒤 저녁(9포)", tomorrowPlan.completionLabel)
+        assertEquals("3일 뒤 아침(9회)", lunchPlan.completionLabel)
+        assertEquals("3일 뒤 점심(9회)", dinnerPlan.completionLabel)
+        assertEquals("3일 뒤 저녁(9회)", tomorrowPlan.completionLabel)
     }
 
     @Test
@@ -153,7 +153,7 @@ class DoseScheduleCalculatorTest {
             totalDoses = 3,
             localHourMinute = 15 to 0,
         )
-        assertEquals("오늘 저녁(1포)", plan.firstDoseLabel)
+        assertEquals("오늘 저녁(1회)", plan.firstDoseLabel)
         assertEquals(
             listOf(
                 EpochMinute(18 * 60L + 30L),
@@ -162,7 +162,7 @@ class DoseScheduleCalculatorTest {
             ),
             plan.alarmEpochMinutes,
         )
-        assertEquals("2일 뒤 저녁(3포)", plan.completionLabel)
+        assertEquals("2일 뒤 저녁(3회)", plan.completionLabel)
     }
 
     @Test

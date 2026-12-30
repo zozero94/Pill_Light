@@ -1,27 +1,37 @@
 package zero.pilllight.core.designsystem
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 @Composable
 fun YakCameraIcon(
@@ -66,27 +76,75 @@ fun YakSettingsGearIcon(
 ) {
     Spacer(
         modifier = modifier.drawWithCache {
-            val strokeWidth = 1.9.dp.toPx()
+            val strokeWidth = 1.85.dp.toPx()
             val stroke = Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
-            val w = size.width
-            val h = size.height
-            val center = Offset(w * 0.50f, h * 0.50f)
-            val outerR = w * 0.28f
-            val innerR = w * 0.11f
-            val ticksPath = Path().apply {
-                moveTo(w * 0.50f, h * 0.10f); lineTo(w * 0.50f, h * 0.20f)
-                moveTo(w * 0.50f, h * 0.80f); lineTo(w * 0.50f, h * 0.90f)
-                moveTo(w * 0.10f, h * 0.50f); lineTo(w * 0.20f, h * 0.50f)
-                moveTo(w * 0.80f, h * 0.50f); lineTo(w * 0.90f, h * 0.50f)
-                moveTo(w * 0.22f, h * 0.22f); lineTo(w * 0.29f, h * 0.29f)
-                moveTo(w * 0.71f, h * 0.71f); lineTo(w * 0.78f, h * 0.78f)
-                moveTo(w * 0.78f, h * 0.22f); lineTo(w * 0.71f, h * 0.29f)
-                moveTo(w * 0.29f, h * 0.71f); lineTo(w * 0.22f, h * 0.78f)
+            val center = Offset(size.width * 0.5f, size.height * 0.5f)
+            val r = size.minDimension * 0.5f
+            val rOuter = r * 0.88f
+            val rInner = r * 0.63f
+            val rHole = r * 0.27f
+
+            val toothSpec = arrayOf(
+                -16.0 to rInner,
+                -9.0 to rOuter,
+                9.0 to rOuter,
+                16.0 to rInner,
+                30.0 to (rInner * 1.02f),
+            )
+            val vertices = ArrayList<Offset>(30)
+            for (k in 0 until 6) {
+                val baseDeg = -90.0 + k * 60.0
+                for ((degOffset, radius) in toothSpec) {
+                    val rad = (baseDeg + degOffset) * (PI / 180.0)
+                    vertices += Offset(
+                        x = center.x + (radius * cos(rad)).toFloat(),
+                        y = center.y + (radius * sin(rad)).toFloat(),
+                    )
+                }
             }
+
+            fun lerpOffset(a: Offset, b: Offset, t: Float): Offset = Offset(
+                x = a.x + (b.x - a.x) * t,
+                y = a.y + (b.y - a.y) * t,
+            )
+
+            val n = vertices.size
+            val fillet = 0.30f
+            val outerGearPath = Path().apply {
+                for (i in 0 until n) {
+                    val prev = vertices[(i - 1 + n) % n]
+                    val curr = vertices[i]
+                    val next = vertices[(i + 1) % n]
+                    val enter = lerpOffset(curr, prev, fillet)
+                    val leave = lerpOffset(curr, next, fillet)
+                    if (i == 0) {
+                        moveTo(enter.x, enter.y)
+                    } else {
+                        lineTo(enter.x, enter.y)
+                    }
+                    quadraticTo(curr.x, curr.y, leave.x, leave.y)
+                }
+                close()
+            }
+
+            val duotoneFillPath = Path().apply {
+                fillType = PathFillType.EvenOdd
+                addPath(outerGearPath)
+                addOval(
+                    Rect(
+                        left = center.x - rHole,
+                        top = center.y - rHole,
+                        right = center.x + rHole,
+                        bottom = center.y + rHole,
+                    ),
+                )
+            }
+            val fillTint = tint.copy(alpha = 0.10f)
+
             onDrawBehind {
-                drawCircle(color = tint, radius = outerR, center = center, style = stroke)
-                drawCircle(color = tint, radius = innerR, center = center, style = stroke)
-                drawPath(path = ticksPath, color = tint, style = stroke)
+                drawPath(path = duotoneFillPath, color = fillTint)
+                drawPath(path = outerGearPath, color = tint, style = stroke)
+                drawCircle(color = tint, radius = rHole, center = center, style = stroke)
             }
         },
     )
@@ -96,22 +154,88 @@ fun YakSettingsGearIcon(
 fun YakCheckIcon(
     tint: Color,
     modifier: Modifier = Modifier,
+    strokeWidth: Dp = 2.1.dp,
 ) {
     Spacer(
         modifier = modifier.drawWithCache {
-            val stroke = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            val stroke = Stroke(width = strokeWidth.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
             val w = size.width
             val h = size.height
             val check = Path().apply {
-                moveTo(w * 0.18f, h * 0.52f)
-                lineTo(w * 0.42f, h * 0.76f)
-                lineTo(w * 0.84f, h * 0.26f)
+                moveTo(w * 0.17f, h * 0.52f)
+                lineTo(w * 0.40f, h * 0.75f)
+                lineTo(w * 0.84f, h * 0.27f)
             }
             onDrawBehind {
                 drawPath(path = check, color = tint, style = stroke)
             }
         },
     )
+}
+
+@Composable
+fun YakCheckBadgeIcon(
+    modifier: Modifier = Modifier,
+    size: Dp = 20.dp,
+    containerColor: Color = YakColors.SafeGreen,
+    checkmarkColor: Color = Color.White,
+    strokeWidth: Dp = 1.9.dp,
+    contentDescription: String? = null,
+) {
+    Box(
+        modifier = modifier
+            .then(
+                if (contentDescription == null) {
+                    Modifier.clearAndSetSemantics {}
+                } else {
+                    Modifier.semantics { this.contentDescription = contentDescription }
+                },
+            )
+            .size(size)
+            .clip(CircleShape)
+            .background(containerColor),
+        contentAlignment = Alignment.Center,
+    ) {
+        YakCheckIcon(
+            tint = checkmarkColor,
+            strokeWidth = strokeWidth,
+            modifier = Modifier.size(size * 0.56f),
+        )
+    }
+}
+
+@Composable
+fun YakCheckboxIcon(
+    checked: Boolean,
+    modifier: Modifier = Modifier,
+    size: Dp = 22.dp,
+) {
+    val containerColor by animateColorAsState(
+        targetValue = if (checked) YakColors.SafeGreen else YakColors.CardWhite,
+        animationSpec = tween(durationMillis = 150),
+        label = "checkbox_container",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (checked) YakColors.SafeGreen else YakColors.BorderSubtle,
+        animationSpec = tween(durationMillis = 150),
+        label = "checkbox_border",
+    )
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(containerColor)
+            .border(1.5.dp, borderColor, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (checked) {
+            YakCheckIcon(
+                tint = Color.White,
+                strokeWidth = 2.dp,
+                modifier = Modifier.size(size * 0.55f),
+            )
+        }
+    }
 }
 
 @Composable

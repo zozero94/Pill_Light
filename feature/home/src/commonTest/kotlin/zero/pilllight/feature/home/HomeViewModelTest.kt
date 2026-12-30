@@ -91,9 +91,10 @@ class HomeViewModelTest {
         assertEquals(DoseCardStatus.PAST, vm.state.value.doseCards[2].status)
         assertEquals(DoseCardStatus.ACTIVE, vm.state.value.doseCards[3].status)
         assertEquals(DoseCardStatus.UPCOMING, vm.state.value.doseCards[4].status)
-        assertTrue(vm.state.value.doseCards[2].subtitle.endsWith("3/9포"))
-        assertTrue(vm.state.value.doseCards[3].subtitle.endsWith("4/9포"))
-        assertTrue(vm.state.value.doseCards[4].subtitle.endsWith("5/9포"))
+        assertTrue(vm.state.value.doseCards[2].subtitle.endsWith("3/9회"))
+        assertTrue(vm.state.value.doseCards[3].subtitle.endsWith("4/9회"))
+        assertTrue(vm.state.value.doseCards[4].subtitle.endsWith("5/9회"))
+        assertEquals("방금 먹었어요 ✓", vm.state.value.doseCards[3].ctaLabel)
         assertEquals(sampleImageUrl, vm.state.value.doseCards[3].drugs.first().pillImageUrl)
 
         val activeId = vm.state.value.doseCards[3].id
@@ -1210,5 +1211,75 @@ class HomeViewModelTest {
 
         assertTrue(lunch in alarmScheduler.activeSlotAlarms)
         assertTrue(loadPayload(lunch) != null)
+    }
+
+    @Test
+    fun launchAndPostTakeStayFocusedOnTodayWhenTodayCompletedAndTomorrowActive() = runTest(dispatcher) {
+        val todayStart = EpochMinute(20_700L * 1440L)
+        val todaySlot = todayStart + 9 * 60L
+        val tomorrowSlot = todayStart + (24 + 9) * 60L
+
+        val med = ActiveMedication(
+            id = MedicationId("med-today-done"),
+            prescriptionId = PrescriptionId("rx-today-done"),
+            drug = DrugSummary(ItemSeq("20"), "유한비타민씨정"),
+            schedule = DosageSchedule.Scheduled(
+                dailyCount = 1,
+                remainingDoses = 2,
+                totalDoses = 2,
+                nextAlarmAt = todaySlot,
+            ),
+        )
+        val medRepo = FakeMedicationRepository()
+        medRepo.registerPrescriptionSchedule(listOf(med), listOf(todaySlot, tomorrowSlot))
+        val clock = FakeClockProvider(epochMinutes = todayStart + 13 * 60L, hour = 13, minute = 0)
+        val vm = HomeViewModel(medRepo, FakeAlarmScheduler(), clock, calendarDispatcher = dispatcher)
+        advanceUntilIdle()
+
+        val expectedTodayDay = vm.state.value.todayEpochDay
+        val todayCardId = DoseCardId("slot-$todaySlot")
+        assertEquals(expectedTodayDay, vm.state.value.selectedEpochDay)
+        assertEquals(todayCardId, vm.state.value.focusTargetCardId)
+
+        // Taking today's only pending dose keeps calendar and card focused on today (not tomorrow's ACTIVE card)
+        vm.onIntent(HomeIntent.TakeDoseCard(todayCardId))
+        advanceUntilIdle()
+        assertEquals(DoseCardStatus.PAST, vm.state.value.doseCards[0].status)
+        assertEquals(DoseCardStatus.ACTIVE, vm.state.value.doseCards[1].status)
+        assertEquals(expectedTodayDay, vm.state.value.selectedEpochDay)
+        assertEquals(todayCardId, vm.state.value.focusTargetCardId)
+        assertEquals(0, vm.state.value.defaultCardIndex)
+
+        // Fresh launch after today is already completed still focuses on today's completed card
+        val relaunched = HomeViewModel(medRepo, FakeAlarmScheduler(), clock, calendarDispatcher = dispatcher)
+        advanceUntilIdle()
+        assertEquals(expectedTodayDay, relaunched.state.value.selectedEpochDay)
+        assertEquals(todayCardId, relaunched.state.value.focusTargetCardId)
+        assertEquals(0, relaunched.state.value.defaultCardIndex)
+    }
+
+    @Test
+    fun launchFocusesCalendarOnTodayEvenWhenScheduleStartsTomorrow() = runTest(dispatcher) {
+        val todayStart = EpochMinute(20_700L * 1440L)
+        val tomorrowSlot = todayStart + (24 + 9) * 60L
+
+        val med = ActiveMedication(
+            id = MedicationId("med-tomorrow"),
+            prescriptionId = PrescriptionId("rx-tomorrow"),
+            drug = DrugSummary(ItemSeq("21"), "마그비맥스"),
+            schedule = DosageSchedule.Scheduled(
+                dailyCount = 1,
+                remainingDoses = 1,
+                totalDoses = 1,
+                nextAlarmAt = tomorrowSlot,
+            ),
+        )
+        val medRepo = FakeMedicationRepository()
+        medRepo.registerPrescriptionSchedule(listOf(med), listOf(tomorrowSlot))
+        val clock = FakeClockProvider(epochMinutes = todayStart + 13 * 60L, hour = 13, minute = 0)
+        val vm = HomeViewModel(medRepo, FakeAlarmScheduler(), clock, calendarDispatcher = dispatcher)
+        advanceUntilIdle()
+
+        assertEquals(vm.state.value.todayEpochDay, vm.state.value.selectedEpochDay)
     }
 }

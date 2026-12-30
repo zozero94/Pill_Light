@@ -137,7 +137,7 @@ fun YakSettingsIconButton(
     ) {
         YakSettingsGearIcon(
             tint = YakColors.TextSecondary,
-            modifier = Modifier.size(22.dp),
+            modifier = Modifier.size(23.dp),
         )
     }
 }

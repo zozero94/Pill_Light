@@ -58,14 +58,14 @@ object DoseScheduleCalculator {
             currentTime in MORNING_CAPTURE_WINDOW -> FirstDoseAdvice(
                 recommendedSlot = FirstDoseSlot.IMMEDIATE_CURRENT_MEAL,
                 showProximityTooltip = true,
-                tooltipMessage = "$timeText 촬영 · 아침시간과 가까워요! 식사 후 바로 첫 1포 드세요",
+                tooltipMessage = "$timeText 촬영 · 아침시간과 가까워요! 식사 후 바로 첫 회 드세요",
                 immediateSubtitle = "오늘 아침",
             )
 
             currentTime in LUNCH_CAPTURE_WINDOW -> FirstDoseAdvice(
                 recommendedSlot = FirstDoseSlot.IMMEDIATE_CURRENT_MEAL,
                 showProximityTooltip = true,
-                tooltipMessage = "$timeText 촬영 · 점심시간과 가까워요! 식사 후 바로 첫 1포 드세요",
+                tooltipMessage = "$timeText 촬영 · 점심시간과 가까워요! 식사 후 바로 첫 회 드세요",
                 immediateSubtitle = "오늘 점심",
             )
 
@@ -179,12 +179,12 @@ object DoseScheduleCalculator {
                     else -> dailyOffsets.indexOfFirst { it >= localTimeOfDay }
                         .takeIf { it >= 0 } ?: dailyOffsets.lastIndex
                 }
-                val label = "오늘 ${mealNameForTime(localTimeOfDay)}(1포)"
+                val label = "오늘 ${mealNameForTime(localTimeOfDay)}(1회)"
                 Triple(0, slotIdx, label)
             }
 
-            FirstDoseSlot.TODAY_DINNER -> Triple(0, dailyOffsets.lastIndex, "오늘 저녁(1포)")
-            FirstDoseSlot.TOMORROW_MORNING -> Triple(1, 0, "내일 아침(1포)")
+            FirstDoseSlot.TODAY_DINNER -> Triple(0, dailyOffsets.lastIndex, "오늘 저녁(1회)")
+            FirstDoseSlot.TOMORROW_MORNING -> Triple(1, 0, "내일 아침(1회)")
         }
 
         val alarms = mutableListOf<EpochMinute>()
@@ -214,7 +214,7 @@ object DoseScheduleCalculator {
             dailyCount = safeDaily,
             alarmEpochMinutes = alarms,
             firstDoseLabel = firstLabel,
-            completionLabel = "$dayPrefix $lastMealName(${safeTotal}포)",
+            completionLabel = "$dayPrefix $lastMealName(${safeTotal}회)",
         )
     }
 
@@ -297,10 +297,10 @@ object DoseScheduleCalculator {
         val lastDayTime = resolveLocalDayTime(alarms.last(), dayStart)
         val firstLabel = "${formatRelativeDayPrefix(firstDayTime.dayDelta)} ${
             formatMinuteOfDayKorean(firstDayTime.timeOfDay.inWholeMinutes.toInt())
-        }(1포)"
+        }(1회)"
         val completionLabel = "${formatRelativeDayPrefix(lastDayTime.dayDelta)} ${
             mealNameForTime(lastDayTime.timeOfDay)
-        }(${safeTotal}포)"
+        }(${safeTotal}회)"
 
         return DoseAlarmPlan(
             firstSlot = when (firstDayTime.dayDelta) {
@@ -538,7 +538,7 @@ object DoseScheduleCalculator {
     }
 
     /**
-     * Deterministic safety minimum interval guard when user taps [방금 1포 먹었어요].
+     * Deterministic safety minimum interval guard when user taps [방금 먹었어요].
      */
     fun shiftNextAlarmIfTooClose(
         takenAt: EpochMinute,

@@ -49,6 +49,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import zero.pilllight.core.designsystem.YakCheckBadgeIcon
 import zero.pilllight.core.designsystem.YakColors
 import zero.pilllight.core.designsystem.YakTestTags
 import zero.pilllight.core.model.CalendarDayStatus
@@ -684,7 +685,7 @@ private fun CalendarSlotCard(
         CalendarSlotDisplayStatus.Taken -> {
             badgeBg = YakColors.SafeGreenTint
             badgeInk = YakColors.OnSafeGreenTint
-            badgeLabel = "복용 완료 ✓"
+            badgeLabel = "복용 완료"
         }
         CalendarSlotDisplayStatus.DueNow -> {
             badgeBg = YakColors.WarnYellowTint
@@ -747,13 +748,26 @@ private fun CalendarSlotCard(
                         .background(badgeBg)
                         .padding(horizontal = 8.dp, vertical = 3.dp),
                 ) {
-                    Text(
-                        text = badgeLabel,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = badgeInk,
-                        maxLines = 1,
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (item.status == CalendarSlotDisplayStatus.Taken) {
+                            YakCheckBadgeIcon(
+                                size = 14.dp,
+                                containerColor = YakColors.SafeGreen,
+                                checkmarkColor = Color.White,
+                                strokeWidth = 1.6.dp,
+                            )
+                        }
+                        Text(
+                            text = badgeLabel,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = badgeInk,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
             Text(
