@@ -539,22 +539,53 @@ class FakeMedicationRepository(
         val rxIds = targetMeds.map { it.effectivePrescriptionId }.toSet()
         val safeDaily = dailyCount.coerceIn(1, CustomScheduleSpec.MAX_DAILY_COUNT)
         val safeAlarms = alarmEpochMinutes.distinct().sorted()
-        val safeTotal = totalDoses.coerceAtLeast(safeAlarms.size).coerceAtLeast(1)
         val resolvedMeal = mealRelation.ifBlank { "식후 30분" }
+        val summaryByRx = LinkedHashMap<PrescriptionId, Triple<Int, Int, EpochMinute>>()
+
         schedulesFlow.update { existing ->
-            val kept = existing.filterNot { it.prescriptionId in rxIds && it.status == DoseScheduleStatus.PENDING }
+            val keptNonGroupPending = existing.filterNot {
+                it.prescriptionId in rxIds && it.status == DoseScheduleStatus.PENDING
+            }
             if (!alarmEnabled) {
-                kept
+                keptNonGroupPending
             } else {
-                kept + buildPendingScheduleRecords(
-                    rxIds = rxIds,
-                    alarmEpochMinutes = safeAlarms,
-                    dailyCount = safeDaily,
-                    totalDoses = safeTotal,
-                    startingDoseNumber = 1,
-                    mealRelation = resolvedMeal,
-                    idPrefix = "custom",
-                )
+                val otherRecords = keptNonGroupPending.filterNot {
+                    it.prescriptionId in rxIds && it.status == DoseScheduleStatus.TAKEN
+                }
+                val rebuiltTaken = mutableListOf<DoseScheduleRecord>()
+                val rebuiltPending = mutableListOf<DoseScheduleRecord>()
+
+                for (rxId in rxIds) {
+                    val takenRows = keptNonGroupPending
+                        .filter { it.prescriptionId == rxId && it.status == DoseScheduleStatus.TAKEN }
+                        .sortedWith(compareBy({ it.scheduledAt }, { it.doseNumber }, { it.id.value }))
+                    val takenCount = takenRows.size
+                    val pendingAlarmsForRx = if (takenCount in 1 until safeAlarms.size) {
+                        safeAlarms.take((safeAlarms.size - takenCount).coerceAtLeast(1))
+                    } else {
+                        safeAlarms
+                    }
+                    val exactTotalForRx = (takenCount + pendingAlarmsForRx.size).coerceAtLeast(1)
+
+                    takenRows.forEachIndexed { idx, row ->
+                        rebuiltTaken += row.copy(doseNumber = idx + 1, totalDoses = exactTotalForRx)
+                    }
+                    rebuiltPending += buildPendingScheduleRecords(
+                        rxIds = setOf(rxId),
+                        alarmEpochMinutes = pendingAlarmsForRx,
+                        dailyCount = safeDaily,
+                        totalDoses = exactTotalForRx,
+                        startingDoseNumber = takenCount + 1,
+                        mealRelation = resolvedMeal,
+                        idPrefix = "custom",
+                    )
+                    summaryByRx[rxId] = Triple(
+                        pendingAlarmsForRx.size,
+                        exactTotalForRx,
+                        pendingAlarmsForRx.firstOrNull() ?: EpochMinute(0L),
+                    )
+                }
+                otherRecords + rebuiltTaken + rebuiltPending
             }
         }
         flow.update { list ->
@@ -567,12 +598,14 @@ class FakeMedicationRepository(
                             customScheduleSpec = scheduleSpec ?: med.customScheduleSpec,
                         )
                     } else {
+                        val (remainingCount, exactTotal, nextAlarm) =
+                            summaryByRx[med.effectivePrescriptionId] ?: Triple(0, 1, EpochMinute(0L))
                         med.copy(
                             schedule = DosageSchedule.Scheduled(
                                 dailyCount = safeDaily,
-                                remainingDoses = safeAlarms.size,
-                                totalDoses = safeTotal,
-                                nextAlarmAt = safeAlarms.firstOrNull() ?: EpochMinute(0L),
+                                remainingDoses = remainingCount,
+                                totalDoses = exactTotal,
+                                nextAlarmAt = nextAlarm,
                             ),
                             mealRelation = resolvedMeal,
                             customScheduleSpec = scheduleSpec ?: med.customScheduleSpec,

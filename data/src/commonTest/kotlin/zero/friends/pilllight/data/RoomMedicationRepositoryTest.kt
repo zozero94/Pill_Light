@@ -859,12 +859,16 @@ class RoomMedicationRepositoryTest {
         )
         val updatedB = repo.getActiveMedications().first { it.prescriptionId == PrescriptionId("rx-b") }
         assertEquals(6, updatedB.scheduledOrNull?.dailyCount)
-        assertEquals(6, updatedB.scheduledOrNull?.remainingDoses)
+        assertEquals(5, updatedB.scheduledOrNull?.remainingDoses)
         assertEquals(6, updatedB.scheduledOrNull?.totalDoses)
         assertEquals(sixSpec, updatedB.customScheduleSpec)
-        assertEquals(1, dao.getTakenSchedulesForPrescriptions(listOf("rx-b")).size)
+        val takenB = dao.getTakenSchedulesForPrescriptions(listOf("rx-b"))
+        assertEquals(1, takenB.size)
+        assertEquals(1, takenB.single().doseNumber)
+        assertEquals(6, takenB.single().totalDoses)
         val pendingB = dao.getPendingSchedulesForPrescription("rx-b")
-        assertEquals((1..6).toList(), pendingB.map { it.doseNumber })
+        assertEquals((2..6).toList(), pendingB.map { it.doseNumber })
+        assertTrue(pendingB.all { it.totalDoses == 6 })
     }
 
     @Test
@@ -1223,5 +1227,58 @@ class RoomMedicationRepositoryTest {
             schedule = RestoreBagSchedule.AsNeeded(),
         )
         assertEquals(null, repo.getActiveMedications().single().folderId)
+    }
+
+    @Test
+    fun midCourseTimeEditAndUndoPreservesOriginalTotalDoses() = runTest {
+        val dao = FakeMedicationDao()
+        val repo = RoomMedicationRepository(dao)
+        val rxId = PrescriptionId("rx-365")
+        val day0 = EpochMinute(20_814L * 1440L)
+        val initialSlots = (0 until 10).map { d -> EpochMinute(day0.value + d * 1440L + 13 * 60L) }
+        repo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("med-365"),
+                    prescriptionId = rxId,
+                    drug = DrugSummary(ItemSeq("1"), "비타민C"),
+                    schedule = DosageSchedule.Scheduled(1, 10, 10, initialSlots.first()),
+                ),
+            ),
+            alarmEpochMinutes = initialSlots,
+        )
+
+        // Take day 0 dose (1/10)
+        repo.takeTimelineSlot(initialSlots.first(), initialSlots.first())
+
+        // Edit time from 13:00 -> 12:59 keeping 10 total days
+        val editedSlots = (1..10).map { d -> EpochMinute(day0.value + d * 1440L + 12 * 60L + 59L) }
+        repo.updateCardGroupAlarmSchedule(
+            cardGroupId = CardGroupId(rxId.value),
+            alarmEnabled = true,
+            alarmEpochMinutes = editedSlots,
+            dailyCount = 1,
+            totalDoses = 10,
+            mealRelation = "식후 30분",
+        )
+
+        val afterEdit = repo.getActiveMedications().single().scheduledOrNull!!
+        assertEquals(9, afterEdit.remainingDoses)
+        assertEquals(10, afterEdit.totalDoses)
+        val takenAfterEdit = dao.getTakenSchedulesForPrescriptions(listOf(rxId.value))
+        val pendingAfterEdit = dao.getPendingSchedulesForPrescription(rxId.value)
+        assertEquals(listOf(1), takenAfterEdit.map { it.doseNumber })
+        assertEquals(listOf(10), takenAfterEdit.map { it.totalDoses })
+        assertEquals((2..10).toList(), pendingAfterEdit.map { it.doseNumber })
+        assertTrue(pendingAfterEdit.all { it.totalDoses == 10 })
+
+        // Undo day 0 dose -> total stays 10, zero 10/11 denominator drift
+        repo.untakeTimelineSlot(initialSlots.first(), now = initialSlots.first() + 5L)
+        val afterUndo = repo.getActiveMedications().single().scheduledOrNull!!
+        assertEquals(10, afterUndo.remainingDoses)
+        assertEquals(10, afterUndo.totalDoses)
+        val allAfterUndo = dao.getPendingSchedulesForPrescription(rxId.value)
+        assertEquals((1..10).toList(), allAfterUndo.map { it.doseNumber })
+        assertTrue(allAfterUndo.all { it.totalDoses == 10 })
     }
 }

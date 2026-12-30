@@ -450,27 +450,66 @@ class RoomMedicationRepository(
         }
         val safeDaily = dailyCount.coerceIn(1, CustomScheduleSpec.MAX_DAILY_COUNT)
         val safeAlarms = alarmEpochMinutes.distinct().sorted()
-        val safeTotal = totalDoses.coerceAtLeast(safeAlarms.size).coerceAtLeast(1)
-        val nextAlarm = safeAlarms.firstOrNull()?.value ?: UNSCHEDULED_SORT_KEY
         val resolvedMeal = mealRelation.ifBlank { "식후 30분" }
-        val newSchedules = buildPendingScheduleEntities(
-            rxIds = rxIds,
-            alarmEpochMinutes = safeAlarms,
-            dailyCount = safeDaily,
-            totalDoses = safeTotal,
-            startingDoseNumber = 1,
-            mealRelation = resolvedMeal,
-            idPrefix = "custom",
-        )
+        val takenByRx = rxIds
+            .chunked(SQLITE_IN_CHUNK_SIZE)
+            .flatMap { dao.getTakenSchedulesForPrescriptions(it) }
+            .groupBy { it.prescriptionId }
+
+        val allNewPending = mutableListOf<DoseScheduleEntity>()
+        val allUpdatedTaken = mutableListOf<DoseScheduleEntity>()
+        val summaryByRx = LinkedHashMap<String, Triple<Int, Int, Long>>()
+
+        for (rxId in rxIds) {
+            val takenRows = takenByRx[rxId]
+                .orEmpty()
+                .sortedWith(compareBy({ it.scheduledEpochMinute }, { it.doseNumber }, { it.id }))
+            val takenCount = takenRows.size
+            val pendingAlarmsForRx = if (takenCount in 1 until safeAlarms.size) {
+                safeAlarms.take((safeAlarms.size - takenCount).coerceAtLeast(1))
+            } else {
+                safeAlarms
+            }
+            val exactTotalForRx = (takenCount + pendingAlarmsForRx.size).coerceAtLeast(1)
+
+            takenRows.forEachIndexed { idx, row ->
+                val expectedDoseNumber = idx + 1
+                if (row.doseNumber != expectedDoseNumber || row.totalDoses != exactTotalForRx) {
+                    allUpdatedTaken += row.copy(
+                        doseNumber = expectedDoseNumber,
+                        totalDoses = exactTotalForRx,
+                    )
+                }
+            }
+            allNewPending += buildPendingScheduleEntities(
+                rxIds = listOf(rxId),
+                alarmEpochMinutes = pendingAlarmsForRx,
+                dailyCount = safeDaily,
+                totalDoses = exactTotalForRx,
+                startingDoseNumber = takenCount + 1,
+                mealRelation = resolvedMeal,
+                idPrefix = "custom",
+            )
+            summaryByRx[rxId] = Triple(
+                pendingAlarmsForRx.size,
+                exactTotalForRx,
+                pendingAlarmsForRx.firstOrNull()?.value ?: UNSCHEDULED_SORT_KEY,
+            )
+        }
+
         dao.updateCardGroupAlarmScheduleAtomic(
             prescriptionIds = rxIds,
-            newPendingSchedules = newSchedules,
+            newPendingSchedules = allNewPending,
+            updatedTakenSchedules = allUpdatedTaken,
             medications = groupMeds.map { med ->
+                val rxId = med.prescriptionId.ifBlank { med.id }
+                val (remainingCount, exactTotal, nextAlarm) =
+                    summaryByRx[rxId] ?: Triple(0, 1, UNSCHEDULED_SORT_KEY)
                 med.copy(
                     alarmEnabled = true,
                     dailyCount = safeDaily,
-                    remainingDoses = safeAlarms.size,
-                    totalDoses = safeTotal,
+                    remainingDoses = remainingCount,
+                    totalDoses = exactTotal,
                     nextAlarmEpochMinute = nextAlarm,
                     mealRelation = resolvedMeal,
                     scheduleSpecJson = encodedSpec ?: med.scheduleSpecJson,
@@ -534,8 +573,19 @@ class RoomMedicationRepository(
                 )
                 val updatedTaken = rxIds.chunked(SQLITE_IN_CHUNK_SIZE)
                     .flatMap { dao.getTakenSchedulesForPrescriptions(it) }
-                    .filter { it.totalDoses != safeTotal }
-                    .map { it.copy(totalDoses = safeTotal) }
+                    .groupBy { it.prescriptionId }
+                    .values
+                    .flatMap { rows ->
+                        rows.sortedWith(compareBy({ it.scheduledEpochMinute }, { it.doseNumber }, { it.id }))
+                            .mapIndexedNotNull { idx, row ->
+                                val expectedDoseNumber = idx + 1
+                                if (row.doseNumber != expectedDoseNumber || row.totalDoses != safeTotal) {
+                                    row.copy(doseNumber = expectedDoseNumber, totalDoses = safeTotal)
+                                } else {
+                                    null
+                                }
+                            }
+                    }
                 dao.updateCardGroupAlarmScheduleAtomic(
                     prescriptionIds = rxIds,
                     newPendingSchedules = newSchedules,
