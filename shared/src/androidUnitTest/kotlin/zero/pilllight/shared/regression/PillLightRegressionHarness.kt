@@ -105,7 +105,6 @@ class PillLightRegressionHarness(
         medicationRepository = medicationRepository,
         alarmScheduler = alarmScheduler,
         clockProvider = clock,
-        drugCatalogRepository = drugCatalogRepository,
         calendarDispatcher = dispatcher,
         completeAlarmSlotUseCase = completeAlarmSlotUseCase,
     )

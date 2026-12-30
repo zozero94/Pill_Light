@@ -20,9 +20,7 @@ import zero.pilllight.core.model.MedicationId
 import zero.pilllight.core.model.PrescriptionId
 import zero.pilllight.core.testing.FakeAlarmScheduler
 import zero.pilllight.core.testing.FakeClockProvider
-import zero.pilllight.core.testing.FakeDrugCatalogRepository
 import zero.pilllight.core.testing.FakeMedicationRepository
-import zero.pilllight.domain.repository.DrugCatalogRepository
 import zero.pilllight.domain.usecase.LoadAlarmTriggerPayloadUseCase
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
@@ -354,7 +352,7 @@ class HomeViewModelTest {
     }
 
     @Test
-    fun backfillsMissingPillImageOnceAndSkipsNonPillSyrups() = runTest(dispatcher) {
+    fun loadsMedicationsWithMissingImagesWithoutRemoteBackfill() = runTest(dispatcher) {
         val medRepo = FakeMedicationRepository()
         val slot = EpochMinute(18 * 60L + 30L)
         val pillMed = ActiveMedication(
@@ -371,36 +369,17 @@ class HomeViewModelTest {
         )
         medRepo.registerPrescriptionSchedule(listOf(pillMed, syrupMed), listOf(slot))
 
-        val queriedNames = mutableListOf<String>()
-        val catalog = object : DrugCatalogRepository by FakeDrugCatalogRepository() {
-            override suspend fun searchRemoteDrugs(query: String): List<DrugSummary> {
-                queriedNames += query
-                return listOf(
-                    DrugSummary(
-                        itemSeq = ItemSeq("199401972"),
-                        name = "트라시논정1밀리그램(트리암시놀론)",
-                        pillImageUrl = "https://nedrug.mfds.go.kr/pbp/cmn/itemImageDownload/1OnUY_VtDEJ",
-                        catalogRevision = "20260309",
-                    ),
-                )
-            }
-        }
-
         val vm = HomeViewModel(
             medicationRepository = medRepo,
             alarmScheduler = FakeAlarmScheduler(),
             clockProvider = FakeClockProvider(epochMinutes = slot, hour = 18, minute = 0),
-            drugCatalogRepository = catalog,
             calendarDispatcher = dispatcher,
         )
         advanceUntilIdle()
 
-        assertEquals(listOf("트라시논정(트리암시놀론)_(4mg/"), queriedNames)
         val updatedPill = medRepo.getActiveMedications().first { it.id == MedicationId("rx-1-0") }
-        assertEquals(
-            "https://nedrug.mfds.go.kr/pbp/cmn/itemImageDownload/1OnUY_VtDEJ",
-            updatedPill.drug.pillImageUrl,
-        )
+        assertEquals(null, updatedPill.drug.pillImageUrl)
+        assertTrue(vm.state.value.doseCards.any { card -> card.drugs.any { it.name == pillMed.drug.name } })
     }
 
     @Test

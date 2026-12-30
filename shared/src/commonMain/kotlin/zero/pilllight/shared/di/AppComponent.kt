@@ -139,13 +139,11 @@ abstract class AppComponent(
         medicationRepository: MedicationRepository,
         alarmScheduler: AlarmScheduler,
         clockProvider: ClockProvider,
-        drugCatalogRepository: DrugCatalogRepository,
         completeAlarmSlotUseCase: CompleteAlarmSlotUseCase,
     ): HomeViewModel = HomeViewModel(
         medicationRepository = medicationRepository,
         alarmScheduler = alarmScheduler,
         clockProvider = clockProvider,
-        drugCatalogRepository = drugCatalogRepository,
         completeAlarmSlotUseCase = completeAlarmSlotUseCase,
     )
 
