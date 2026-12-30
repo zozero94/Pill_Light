@@ -140,11 +140,13 @@ abstract class AppComponent(
         alarmScheduler: AlarmScheduler,
         clockProvider: ClockProvider,
         completeAlarmSlotUseCase: CompleteAlarmSlotUseCase,
+        resyncUpcomingAlarmsUseCase: ResyncUpcomingAlarmsUseCase,
     ): HomeViewModel = HomeViewModel(
         medicationRepository = medicationRepository,
         alarmScheduler = alarmScheduler,
         clockProvider = clockProvider,
         completeAlarmSlotUseCase = completeAlarmSlotUseCase,
+        resyncUpcomingAlarmsUseCase = resyncUpcomingAlarmsUseCase,
     )
 
     @Provides
@@ -289,6 +291,7 @@ abstract class AppComponent(
     abstract val completeAlarmSlotUseCase: CompleteAlarmSlotUseCase
     abstract val snoozeAlarmSlotUseCase: SnoozeAlarmSlotUseCase
     abstract val resyncUpcomingAlarmsUseCase: ResyncUpcomingAlarmsUseCase
+    abstract val clockProvider: ClockProvider
 }
 
 expect fun createAppComponent(

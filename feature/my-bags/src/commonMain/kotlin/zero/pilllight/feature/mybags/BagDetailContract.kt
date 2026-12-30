@@ -43,6 +43,7 @@ data class BagDetailUiState(
     val dailyCount: Int = 3,
     val remainingDoses: Int = 0,
     val totalDoses: Int = 0,
+    val isUnlimited: Boolean = false,
     val mealRelation: String = "식후 30분",
     val alarmTimesSummary: String = "",
     val savedScheduleSpec: CustomScheduleSpec? = null,

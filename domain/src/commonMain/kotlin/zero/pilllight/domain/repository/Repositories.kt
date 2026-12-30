@@ -114,6 +114,10 @@ interface MedicationRepository {
         prescriptionIds: List<PrescriptionId>,
     ): List<EpochMinute> = emptyList()
     suspend fun getUpcomingPendingAlarmMinutes(from: EpochMinute, limit: Int = 30): List<EpochMinute> = emptyList()
+    suspend fun refillUnlimitedSchedulesIfNeeded(
+        now: EpochMinute,
+        localHourMinute: Pair<Int, Int>,
+    ): Int = 0
 
     suspend fun loadInitialTimelineWindow(pageSize: Int = 20): DoseTimelineWindow
     suspend fun loadOlderTimelinePage(before: EpochMinute, limit: Int = 20): DoseTimelineWindow

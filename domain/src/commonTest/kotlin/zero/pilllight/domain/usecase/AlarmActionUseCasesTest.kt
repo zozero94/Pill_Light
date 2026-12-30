@@ -36,11 +36,23 @@ class AlarmActionUseCasesTest {
     ) : MedicationRepository {
         var lastTakenSlot: Pair<EpochMinute, EpochMinute>? = null
         var lastUpcomingQuery: Pair<EpochMinute, Int>? = null
+        var refillCalls = 0
+        var lastRefillArgs: Pair<EpochMinute, Pair<Int, Int>>? = null
+        val callOrder = mutableListOf<String>()
         override fun observeActiveMedications(): Flow<List<ActiveMedication>> = flowOf(emptyList())
         override fun observeTimelineChanges(): Flow<Long> = flowOf(0L)
         override fun observeStreakDays(): Flow<Int> = flowOf(0)
         override suspend fun getActiveMedications(): List<ActiveMedication> = emptyList()
         override suspend fun addMedications(medications: List<ActiveMedication>) = Unit
+        override suspend fun refillUnlimitedSchedulesIfNeeded(
+            now: EpochMinute,
+            localHourMinute: Pair<Int, Int>,
+        ): Int {
+            callOrder += "refill"
+            refillCalls += 1
+            lastRefillArgs = now to localHourMinute
+            return 0
+        }
         override suspend fun loadInitialTimelineWindow(pageSize: Int): DoseTimelineWindow =
             DoseTimelineWindow(emptyList(), false, false)
         override suspend fun loadOlderTimelinePage(before: EpochMinute, limit: Int): DoseTimelineWindow =
@@ -53,6 +65,7 @@ class AlarmActionUseCasesTest {
             return takeOutcome
         }
         override suspend fun getUpcomingPendingAlarmMinutes(from: EpochMinute, limit: Int): List<EpochMinute> {
+            callOrder += "upcoming"
             lastUpcomingQuery = from to limit
             return upcoming
         }
@@ -88,7 +101,7 @@ class AlarmActionUseCasesTest {
         val scheduler = StubAlarmScheduler()
         val useCase = CompleteAlarmSlotUseCase(repo, scheduler)
 
-        val outcome = useCase(EpochMinute(1000L), EpochMinute(1010L))
+        val outcome = useCase(EpochMinute(1000L), EpochMinute(1010L), localHourMinute = 16 to 50)
 
         assertEquals(1, outcome.takenScheduleCount)
         assertEquals(EpochMinute(1000L) to EpochMinute(1010L), repo.lastTakenSlot)
@@ -104,9 +117,10 @@ class AlarmActionUseCasesTest {
         val scheduler = StubAlarmScheduler()
         val useCase = CompleteAlarmSlotUseCase(repo, scheduler)
 
-        val outcome = useCase(EpochMinute(1000L), EpochMinute(1010L))
+        val outcome = useCase(EpochMinute(1000L), EpochMinute(1010L), localHourMinute = 16 to 50)
 
         assertEquals(0, outcome.takenScheduleCount)
+        assertEquals(0, repo.refillCalls)
         assertEquals(listOf(EpochMinute(1000L)), scheduler.cancelled)
         assertTrue(scheduler.rescheduled.isEmpty())
         assertTrue(scheduler.synced.isEmpty())
@@ -131,7 +145,7 @@ class AlarmActionUseCasesTest {
         val scheduler = StubAlarmScheduler()
         val useCase = ResyncUpcomingAlarmsUseCase(repo, scheduler)
 
-        val result = useCase(EpochMinute(1100L))
+        val result = useCase(EpochMinute(1100L), localHourMinute = 18 to 20)
 
         assertEquals(2, result.size)
         assertEquals(EpochMinute(1100L) to 30, repo.lastUpcomingQuery)
@@ -172,5 +186,29 @@ class AlarmActionUseCasesTest {
             schedules = pendingSlot.schedules.map { it.copy(status = DoseScheduleStatus.TAKEN) },
         )
         assertNull(LoadAlarmTriggerPayloadUseCase(StubMedicationRepository(slotAtResult = takenSlot))(slot))
+    }
+
+    @Test
+    fun completeAndResyncUseCasesTriggerUnlimitedRefillWithLocalTime() = runTest {
+        val repo = StubMedicationRepository(upcoming = listOf(EpochMinute(2000L)))
+        val scheduler = StubAlarmScheduler()
+        val completeUseCase = CompleteAlarmSlotUseCase(repo, scheduler)
+        val resyncUseCase = ResyncUpcomingAlarmsUseCase(repo, scheduler)
+
+        completeUseCase(EpochMinute(1000L), EpochMinute(1005L), localHourMinute = 16 to 45)
+        assertEquals(1, repo.refillCalls)
+        assertEquals(EpochMinute(1005L) to (16 to 45), repo.lastRefillArgs)
+        assertEquals(listOf("refill", "upcoming"), repo.callOrder)
+
+        repo.callOrder.clear()
+        resyncUseCase(EpochMinute(1200L), localHourMinute = 20 to 0)
+        assertEquals(2, repo.refillCalls)
+        assertEquals(EpochMinute(1200L) to (20 to 0), repo.lastRefillArgs)
+        assertEquals(listOf("refill", "upcoming"), repo.callOrder)
+
+        repo.callOrder.clear()
+        resyncUseCase(EpochMinute(1205L), localHourMinute = 20 to 5, refillUnlimited = false)
+        assertEquals(2, repo.refillCalls)
+        assertEquals(listOf("upcoming"), repo.callOrder)
     }
 }

@@ -199,4 +199,40 @@ class AlarmAlertViewModelTest {
         advanceUntilIdle()
         assertTrue(slot2 in scheduler.cancelledSlots)
     }
+
+    @Test
+    fun unlimitedRingingSlotOmitsZeroDenominatorInDoseLabel() = runTest(dispatcher) {
+        val slot = EpochMinute(20_000L * 1440L + 8 * 60)
+        val unlimitedMed = sampleMedication(slot, id = "m-unl", rxId = "rx-unl").let {
+            it.copy(
+                schedule = DosageSchedule.Scheduled(dailyCount = 1, remainingDoses = 1, totalDoses = 0, nextAlarmAt = slot),
+                customScheduleSpec = zero.pilllight.core.model.CustomScheduleSpec(
+                    dailyTimesMinuteOfDay = listOf(8 * 60),
+                    duration = zero.pilllight.core.model.ScheduleDuration.Unlimited,
+                ),
+            )
+        }
+        val repo = FakeMedicationRepository()
+        repo.registerPrescriptionSchedule(listOf(unlimitedMed), listOf(slot))
+        val scheduler = FakeAlarmScheduler()
+        val vm = AlarmAlertViewModel(
+            initialLaunch = AlarmAlertLaunch(slot, isSnoozeTrigger = false, isLockedDevice = false),
+            medicationRepository = repo,
+            alarmScheduler = scheduler,
+            completeAlarmSlotUseCase = CompleteAlarmSlotUseCase(repo, scheduler),
+            snoozeAlarmSlotUseCase = SnoozeAlarmSlotUseCase(repo, scheduler),
+            clockProvider = FakeClockProvider(epochMinutes = slot, hour = 8, minute = 0),
+            completionCloseDelay = Duration.ZERO,
+            snoozeCloseDelay = Duration.ZERO,
+        )
+        advanceUntilIdle()
+        val ringing = assertIs<AlarmAlertPhase.Ringing>(vm.state.value.phase)
+        assertEquals("1회차", ringing.remainingDoseLabel)
+
+        vm.onIntent(AlarmAlertIntent.ClickTakeNow)
+        advanceUntilIdle()
+        val updated = repo.getActiveMedications().single()
+        assertEquals(false, updated.isCompleted)
+        assertEquals(89, updated.scheduledOrNull?.remainingDoses)
+    }
 }

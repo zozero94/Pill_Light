@@ -18,6 +18,7 @@ import zero.pilllight.core.model.DurAlert
 import zero.pilllight.core.model.EpochMinute
 import zero.pilllight.core.model.RemoveDrugFromBagOutcome
 import zero.pilllight.core.model.RestoreBagSchedule
+import zero.pilllight.core.model.ScheduleDuration
 import zero.pilllight.core.mvi.ClockProvider
 import zero.pilllight.core.mvi.MviViewModel
 import zero.pilllight.domain.repository.AlarmScheduler
@@ -326,6 +327,7 @@ class BagDetailViewModel(
                 val takenCount = medicationRepository.countTakenSchedules(completedBag.prescriptionId)
                 val originalTotal = currentState.totalDoses.coerceAtLeast(0)
                 val (restoredAlarms, restoredTotal, startingDoseNumber) = when {
+                    restoreSpec.isUnlimited -> Triple(plan.alarmEpochMinutes, 0, takenCount + 1)
                     takenCount in 1 until originalTotal -> {
                         val needed = (originalTotal - takenCount).coerceAtLeast(1)
                         val alarms = plan.alarmEpochMinutes.take(needed)
@@ -349,8 +351,10 @@ class BagDetailViewModel(
                     scheduleSpec = restoreSpec,
                 )
             }
-            medicationRepository.restoreCompletedBag(completedBag.prescriptionId, schedule)
-            syncUpcomingAlarms(nowMin)
+            withContext(NonCancellable) {
+                medicationRepository.restoreCompletedBag(completedBag.prescriptionId, schedule)
+                syncUpcomingAlarms(nowMin)
+            }
             isNavigatingBack = true
             sendEffect(BagDetailEffect.ShowToast("복용 중 목록으로 되돌렸어요"))
             sendEffect(BagDetailEffect.NavigateBack)
@@ -362,8 +366,9 @@ class BagDetailViewModel(
         if (existing != null) {
             return if (resetStartOffset) existing.copy(startDayOffset = 0) else existing
         }
+        val isUnlimitedFallback = currentState.isUnlimited || currentState.medications.any { it.isUnlimitedSchedule }
         val fallbackDaily = currentState.dailyCount.coerceIn(1, CustomScheduleSpec.MAX_DAILY_COUNT)
-        val fallbackDays = if (currentState.totalDoses > 0) {
+        val fallbackDays = if (!isUnlimitedFallback && currentState.totalDoses > 0) {
             ((currentState.totalDoses + fallbackDaily - 1) / fallbackDaily)
                 .coerceIn(1, CustomScheduleSpec.MAX_TOTAL_DAYS)
         } else {
@@ -373,6 +378,7 @@ class BagDetailViewModel(
             startDayOffset = 0,
             dailyTimesMinuteOfDay = DoseScheduleCalculator.defaultTimesForDailyCount(fallbackDaily),
             totalDays = fallbackDays,
+            duration = if (isUnlimitedFallback) ScheduleDuration.Unlimited else ScheduleDuration.FixedDays(fallbackDays),
         )
     }
 
@@ -398,7 +404,7 @@ class BagDetailViewModel(
                     dailyCount = currentState.dailyCount,
                     totalDoses = currentState.totalDoses,
                     mealRelation = "필요시 복용",
-                    scheduleSpec = preservedSpec,
+                    scheduleSpec = if (currentState.isMerged) null else preservedSpec,
                 )
                 syncUpcomingAlarms(nowMin)
                 updateState { copy(feedbackBanner = "알람을 껐어요") }
@@ -415,7 +421,7 @@ class BagDetailViewModel(
                     alarmEnabled = true,
                     alarmEpochMinutes = plan.alarmEpochMinutes,
                     dailyCount = plan.dailyCount,
-                    totalDoses = plan.totalDoses,
+                    totalDoses = if (restoreSpec.isUnlimited) 0 else plan.totalDoses,
                     mealRelation = resolveScheduledMealRelation(),
                     scheduleSpec = restoreSpec,
                 )
@@ -441,7 +447,7 @@ class BagDetailViewModel(
                 alarmEnabled = true,
                 alarmEpochMinutes = plan.alarmEpochMinutes,
                 dailyCount = plan.dailyCount,
-                totalDoses = plan.totalDoses,
+                totalDoses = if (spec.isUnlimited) 0 else plan.totalDoses,
                 mealRelation = resolveScheduledMealRelation(),
                 scheduleSpec = spec,
             )
@@ -458,7 +464,10 @@ class BagDetailViewModel(
 
     private suspend fun syncUpcomingAlarms(nowMin: EpochMinute) {
         val scheduler = alarmScheduler ?: return
-        ResyncUpcomingAlarmsUseCase(medicationRepository, scheduler)(nowMin)
+        ResyncUpcomingAlarmsUseCase(medicationRepository, scheduler)(
+            now = nowMin,
+            localHourMinute = clockProvider.currentHourMinute(),
+        )
     }
 
     private suspend fun rebuildState(
@@ -491,6 +500,7 @@ class BagDetailViewModel(
         val isCompleted = target is BagDetailTarget.CompletedBag || groupMeds.all { it.isCompleted }
         val isMerged = !isCompleted && distinctRxIds.size >= 2
         val scheduledMed = groupMeds.firstOrNull { it.isScheduled }
+        val hasUnlimitedMed = groupMeds.any { it.isScheduled && it.isUnlimitedSchedule }
         val persistedSpec = if (isMerged) {
             val perRxSpecs = byRx.values.map { rxMeds -> rxMeds.firstNotNullOfOrNull { it.customScheduleSpec } }
             if (perRxSpecs.all { it != null } && perRxSpecs.distinct().size == 1) perRxSpecs.first() else null
@@ -526,13 +536,14 @@ class BagDetailViewModel(
             persistedSpec != null -> persistedSpec.copy(startDayOffset = 0)
             alarmEnabled -> {
                 val pendingAlarms = medicationRepository.getPendingAlarmMinutesForPrescriptions(distinctRxIds)
-                DoseScheduleCalculator.inferSpecFromPendingAlarms(
+                val inferred = DoseScheduleCalculator.inferSpecFromPendingAlarms(
                     pendingAlarms = pendingAlarms,
                     fallbackDailyCount = dailyCount,
                     fallbackTotalDoses = totalDoses,
                     now = nowMin,
                     localHourMinute = localHm,
                 )
+                if (hasUnlimitedMed) inferred.copy(duration = ScheduleDuration.Unlimited) else inferred
             }
             else -> lastKnownScheduleSpec
         }
@@ -594,6 +605,7 @@ class BagDetailViewModel(
                 dailyCount = dailyCount,
                 remainingDoses = remainingDoses,
                 totalDoses = totalDoses,
+                isUnlimited = alarmEnabled && (hasUnlimitedMed || resolvedSpec?.isUnlimited == true),
                 mealRelation = mealRelation,
                 alarmTimesSummary = timesSummary,
                 savedScheduleSpec = resolvedSpec,

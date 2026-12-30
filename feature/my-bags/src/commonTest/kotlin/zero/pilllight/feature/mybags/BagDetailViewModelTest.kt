@@ -25,6 +25,7 @@ import zero.pilllight.core.model.ItemSeq
 import zero.pilllight.core.model.MedicationId
 import zero.pilllight.core.model.PrescriptionId
 import zero.pilllight.core.model.RemoveDrugFromBagOutcome
+import zero.pilllight.core.model.ScheduleDuration
 import zero.pilllight.core.model.UtcOffsetMinutes
 import zero.pilllight.core.testing.FakeAlarmScheduler
 import zero.pilllight.core.testing.FakeClockProvider
@@ -1185,5 +1186,153 @@ class BagDetailViewModelTest {
         advanceUntilIdle()
         assertEquals(BagDetailSheetState.Hidden, deleteVm.state.value.sheetState)
         assertEquals(1, deleteCalls)
+    }
+
+    @Test
+    fun unlimitedSchedulePersistsAcrossToggleAlarmAndCompleteRestore() = runTest(dispatcher) {
+        val medRepo = FakeMedicationRepository()
+        val alarmScheduler = FakeAlarmScheduler()
+        val day0 = EpochMinute(20_800L * 1440L + 7 * 60L)
+        medRepo.registerPrnMedication(
+            ActiveMedication(
+                id = MedicationId("u-bag"),
+                prescriptionId = PrescriptionId("rx-ubag"),
+                cardGroupId = CardGroupId("g-ubag"),
+                drug = DrugSummary(ItemSeq("1"), "매일비타민"),
+                schedule = DosageSchedule.AsNeeded,
+            ),
+        )
+        val vm = BagDetailViewModel(
+            cardGroupId = CardGroupId("g-ubag"),
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            clockProvider = FakeClockProvider(epochMinutes = day0, hour = 7, minute = 0),
+            alarmScheduler = alarmScheduler,
+            durDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+
+        val unlimitedSpec = CustomScheduleSpec(
+            startDayOffset = 0,
+            dailyTimesMinuteOfDay = listOf(8 * 60),
+            duration = ScheduleDuration.Unlimited,
+        )
+        vm.onIntent(BagDetailIntent.ApplySchedule(unlimitedSpec))
+        advanceUntilIdle()
+        assertTrue(vm.state.value.isUnlimited)
+        assertEquals(0, vm.state.value.totalDoses)
+        assertEquals(0, medRepo.getActiveMedications().single().scheduledOrNull?.totalDoses)
+
+        // Toggle off -> on retains Unlimited
+        vm.onIntent(BagDetailIntent.ToggleAlarm(false))
+        advanceUntilIdle()
+        assertFalse(vm.state.value.alarmEnabled)
+        vm.onIntent(BagDetailIntent.ToggleAlarm(true))
+        advanceUntilIdle()
+        assertTrue(vm.state.value.isUnlimited)
+        assertEquals(0, vm.state.value.totalDoses)
+
+        // Complete -> restore retains Unlimited
+        vm.onIntent(BagDetailIntent.CompleteGroup)
+        advanceUntilIdle()
+        val completedVm = BagDetailViewModel(
+            target = BagDetailTarget.CompletedBag(PrescriptionId("rx-ubag")),
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            clockProvider = FakeClockProvider(epochMinutes = day0, hour = 7, minute = 0),
+            alarmScheduler = alarmScheduler,
+            durDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+        completedVm.onIntent(BagDetailIntent.RestoreCompletedBag)
+        advanceUntilIdle()
+        val restored = medRepo.getActiveMedications().single()
+        assertTrue(restored.isUnlimitedSchedule)
+        assertEquals(0, restored.scheduledOrNull?.totalDoses)
+
+        // Switch Unlimited -> FixedDays(5) via ApplySchedule
+        val fixedVm = BagDetailViewModel(
+            cardGroupId = CardGroupId(restored.effectivePrescriptionId.value),
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            clockProvider = FakeClockProvider(epochMinutes = day0, hour = 7, minute = 0),
+            alarmScheduler = alarmScheduler,
+            durDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+        fixedVm.onIntent(
+            BagDetailIntent.ApplySchedule(
+                CustomScheduleSpec(
+                    startDayOffset = 0,
+                    dailyTimesMinuteOfDay = listOf(8 * 60),
+                    totalDays = 5,
+                    duration = ScheduleDuration.FixedDays(5),
+                ),
+            ),
+        )
+        advanceUntilIdle()
+        assertFalse(fixedVm.state.value.isUnlimited)
+        assertEquals(5, fixedVm.state.value.totalDoses)
+    }
+
+    @Test
+    fun mixedMergedCardWithFixedFirstKeepsUnlimitedStatusAcrossEditAndToggle() = runTest(dispatcher) {
+        val medRepo = FakeMedicationRepository()
+        val alarmScheduler = FakeAlarmScheduler()
+        val day0 = EpochMinute(20_800L * 1440L + 7 * 60L)
+        val slot = EpochMinute(20_800L * 1440L + 8 * 60L)
+        val fixedSpec = CustomScheduleSpec(
+            startDayOffset = 0,
+            dailyTimesMinuteOfDay = listOf(8 * 60),
+            totalDays = 3,
+            duration = ScheduleDuration.FixedDays(3),
+        )
+        val unlimitedSpec = CustomScheduleSpec(
+            startDayOffset = 0,
+            dailyTimesMinuteOfDay = listOf(8 * 60),
+            duration = ScheduleDuration.Unlimited,
+        )
+        medRepo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("fix-first"),
+                    prescriptionId = PrescriptionId("rx-fix-first"),
+                    cardGroupId = CardGroupId("g-mixed"),
+                    drug = DrugSummary(ItemSeq("1"), "단기약"),
+                    schedule = DosageSchedule.Scheduled(1, 3, 3, slot),
+                    customScheduleSpec = fixedSpec,
+                ),
+                ActiveMedication(
+                    id = MedicationId("unl-second"),
+                    prescriptionId = PrescriptionId("rx-unl-second"),
+                    cardGroupId = CardGroupId("g-mixed"),
+                    drug = DrugSummary(ItemSeq("2"), "상시혈압약"),
+                    schedule = DosageSchedule.Scheduled(1, 90, 0, slot),
+                    customScheduleSpec = unlimitedSpec,
+                ),
+            ),
+            alarmEpochMinutes = listOf(slot),
+        )
+        val vm = BagDetailViewModel(
+            cardGroupId = CardGroupId("g-mixed"),
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            clockProvider = FakeClockProvider(epochMinutes = day0, hour = 7, minute = 0),
+            alarmScheduler = alarmScheduler,
+            durDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+        assertTrue(vm.state.value.isUnlimited)
+        assertTrue(vm.state.value.savedScheduleSpec?.isUnlimited == true)
+
+        vm.onIntent(BagDetailIntent.ToggleAlarm(false))
+        advanceUntilIdle()
+        val finiteAfterOff = medRepo.getActiveMedications().first { it.id == MedicationId("fix-first") }
+        assertFalse(finiteAfterOff.customScheduleSpec?.isUnlimited == true)
+        assertEquals(ScheduleDuration.FixedDays(3), finiteAfterOff.customScheduleSpec?.effectiveDuration)
+
+        vm.onIntent(BagDetailIntent.ToggleAlarm(true))
+        advanceUntilIdle()
+        assertTrue(vm.state.value.isUnlimited)
     }
 }

@@ -1,7 +1,10 @@
 package zero.pilllight.domain.usecase
 
+import zero.pilllight.core.model.CustomScheduleSpec
+import zero.pilllight.core.model.DoseRecurrence
 import zero.pilllight.core.model.EpochMinute
 import zero.pilllight.core.model.FirstDoseSlot
+import zero.pilllight.core.model.ScheduleDuration
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -414,5 +417,163 @@ class DoseScheduleCalculatorTest {
                 localHourMinute = localHm,
             ),
         )
+    }
+
+    @Test
+    fun buildCustomAlarmPlanSupportsUnlimitedAcrossRecurrencesAndDailyCounts() {
+        val day0 = 20_800L * 1440L
+        val now = EpochMinute(day0 + 7 * 60L)
+        val localHm = 7 to 0
+
+        val daily6 = CustomScheduleSpec(
+            startDayOffset = 0,
+            dailyTimesMinuteOfDay = listOf(450, 600, 750, 900, 1050, 1200),
+            recurrence = DoseRecurrence.Daily,
+            duration = ScheduleDuration.Unlimited,
+        )
+        val dailyPlan = DoseScheduleCalculator.buildCustomAlarmPlan(daily6, now, localHm)
+        assertEquals(0, dailyPlan.totalDoses)
+        assertEquals(6, dailyPlan.dailyCount)
+        assertEquals(90 * 6, dailyPlan.alarmEpochMinutes.size)
+        assertEquals("무제한 (계속 반복)", dailyPlan.completionLabel)
+
+        val weekly = CustomScheduleSpec(
+            startDayOffset = 0,
+            dailyTimesMinuteOfDay = listOf(8 * 60),
+            recurrence = DoseRecurrence.Weekly(setOf(1, 3, 5)),
+            duration = ScheduleDuration.Unlimited,
+        )
+        val weeklyPlan = DoseScheduleCalculator.buildCustomAlarmPlan(weekly, now, localHm)
+        assertEquals(0, weeklyPlan.totalDoses)
+        val expectedWeeklyCount = (0L until 90L).count { dayDelta ->
+            DoseScheduleCalculator.dayOfWeekSunday0(20_800L + dayDelta) in setOf(1, 3, 5)
+        }
+        assertEquals(expectedWeeklyCount, weeklyPlan.alarmEpochMinutes.size)
+        assertTrue(
+            weeklyPlan.alarmEpochMinutes.all { slot ->
+                DoseScheduleCalculator.dayOfWeekSunday0(slot.value.floorDiv(1440L)) in setOf(1, 3, 5)
+            },
+        )
+
+        val interval3 = CustomScheduleSpec(
+            startDayOffset = 0,
+            dailyTimesMinuteOfDay = listOf(9 * 60),
+            recurrence = DoseRecurrence.IntervalDays(3),
+            duration = ScheduleDuration.Unlimited,
+        )
+        val intervalPlan = DoseScheduleCalculator.buildCustomAlarmPlan(interval3, now, localHm)
+        assertEquals(0, intervalPlan.totalDoses)
+        assertEquals(30, intervalPlan.alarmEpochMinutes.size)
+        assertTrue(intervalPlan.alarmEpochMinutes.all { ((it.value - (day0 + 9 * 60L)) / 1440L) % 3L == 0L })
+    }
+
+    @Test
+    fun buildUnlimitedRefillAlarmsRespectsThresholdPreservesPhaseAndSkipsBacklog() {
+        val day0 = 20_800L * 1440L
+        val localHm = 7 to 0
+        val dailySpec = CustomScheduleSpec(
+            dailyTimesMinuteOfDay = listOf(8 * 60),
+            recurrence = DoseRecurrence.Daily,
+            duration = ScheduleDuration.Unlimited,
+        )
+
+        // Buffer >= 45 days -> empty (idempotent)
+        val healthyLast = EpochMinute(day0 + 45 * 1440L + 8 * 60L)
+        assertTrue(
+            DoseScheduleCalculator.buildUnlimitedRefillAlarms(
+                spec = dailySpec,
+                lastScheduledAt = healthyLast,
+                now = EpochMinute(day0 + 7 * 60L),
+                localHourMinute = localHm,
+            ).isEmpty(),
+        )
+
+        // Buffer < 45 days -> refills to day 89 without duplicate
+        val lowLast = EpochMinute(day0 + 20 * 1440L + 8 * 60L)
+        val refilled = DoseScheduleCalculator.buildUnlimitedRefillAlarms(
+            spec = dailySpec,
+            lastScheduledAt = lowLast,
+            now = EpochMinute(day0 + 7 * 60L),
+            localHourMinute = localHm,
+        )
+        assertEquals(69, refilled.size)
+        assertTrue(refilled.all { it > lowLast })
+
+        // IntervalDays(3) preserves phase from lastScheduledAt
+        val intervalSpec = CustomScheduleSpec(
+            dailyTimesMinuteOfDay = listOf(8 * 60),
+            recurrence = DoseRecurrence.IntervalDays(3),
+            duration = ScheduleDuration.Unlimited,
+        )
+        val lastIntervalSlot = EpochMinute(day0 + 10 * 1440L + 8 * 60L)
+        val intervalRefill = DoseScheduleCalculator.buildUnlimitedRefillAlarms(
+            spec = intervalSpec,
+            lastScheduledAt = lastIntervalSlot,
+            now = EpochMinute(day0 + 7 * 60L),
+            localHourMinute = localHm,
+        )
+        assertTrue(intervalRefill.isNotEmpty())
+        assertTrue(intervalRefill.all { ((it.value - lastIntervalSlot.value) / 1440L) % 3L == 0L })
+
+        // Exact 44-day vs 45-day threshold boundary
+        val day44Last = EpochMinute(day0 + 44 * 1440L + 8 * 60L)
+        assertEquals(
+            45,
+            DoseScheduleCalculator.buildUnlimitedRefillAlarms(
+                spec = dailySpec,
+                lastScheduledAt = day44Last,
+                now = EpochMinute(day0 + 7 * 60L),
+                localHourMinute = localHm,
+            ).size,
+        )
+
+        // KST (+540m) midnight boundary (00:30 KST == previous day 15:30 UTC)
+        val kstDay0Start = EpochMinute(day0 - 9 * 60L)
+        val kstNow = EpochMinute(kstDay0Start.value + 30L)
+        val kstRefill = DoseScheduleCalculator.buildUnlimitedRefillAlarms(
+            spec = dailySpec,
+            lastScheduledAt = null,
+            now = kstNow,
+            localHourMinute = 0 to 30,
+        )
+        assertEquals(90, kstRefill.size)
+        assertEquals(EpochMinute(kstDay0Start.value + 8 * 60L), kstRefill.first())
+
+        // FixedDays guard returns emptyList
+        val fixedSpec = CustomScheduleSpec(
+            dailyTimesMinuteOfDay = listOf(8 * 60),
+            duration = ScheduleDuration.FixedDays(7),
+        )
+        assertTrue(
+            DoseScheduleCalculator.buildUnlimitedRefillAlarms(
+                spec = fixedSpec,
+                lastScheduledAt = null,
+                now = EpochMinute(day0 + 7 * 60L),
+                localHourMinute = localHm,
+            ).isEmpty(),
+        )
+
+        // Late take of final daily slot respects 18h minimum interval on first refilled slot
+        val lateTakenLast = EpochMinute(day0 + 20 * 60L)
+        val lateTakeRefill = DoseScheduleCalculator.buildUnlimitedRefillAlarms(
+            spec = dailySpec,
+            lastScheduledAt = EpochMinute(day0 + 8 * 60L),
+            now = lateTakenLast,
+            localHourMinute = 20 to 0,
+            lastTakenAt = lateTakenLast,
+        )
+        assertEquals(EpochMinute(lateTakenLast.value + 18 * 60L), lateTakeRefill.first())
+
+        // Returning after 120-day gap generates ZERO past slots (starts >= now)
+        val oldLast = EpochMinute(day0 + 8 * 60L)
+        val returnedNow = EpochMinute(day0 + 120 * 1440L + 10 * 60L)
+        val afterGap = DoseScheduleCalculator.buildUnlimitedRefillAlarms(
+            spec = dailySpec,
+            lastScheduledAt = oldLast,
+            now = returnedNow,
+            localHourMinute = 10 to 0,
+        )
+        assertTrue(afterGap.isNotEmpty())
+        assertTrue(afterGap.all { it >= returnedNow })
     }
 }

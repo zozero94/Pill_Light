@@ -76,6 +76,7 @@ import zero.pilllight.core.model.CustomScheduleSpec
 import zero.pilllight.core.model.DrugSummary
 import zero.pilllight.core.model.DurSignal
 import zero.pilllight.core.model.FolderId
+import zero.pilllight.core.model.ScheduleDuration
 import zero.pilllight.domain.usecase.DoseScheduleCalculator
 
 /**
@@ -340,7 +341,7 @@ fun BagDetailScreen(
                                     checkedThumbColor = Color.White,
                                     checkedTrackColor = YakColors.SafeGreen,
                                     uncheckedThumbColor = Color.White,
-                                    uncheckedTrackColor = YakColors.BorderSubtle,
+                                    uncheckedTrackColor = YakColors.SwitchTrackOff,
                                 ),
                             )
                         }
@@ -367,7 +368,31 @@ fun BagDetailScreen(
                                 )
                             }
 
-                            if (state.totalDoses > 0) {
+                            if (state.isUnlimited) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(YakColors.CardInnerRowBg)
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "계속 복용 중",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = YakColors.TextSecondary,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        text = "종료일 없음",
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = YakColors.OnSafeGreenTint,
+                                    )
+                                }
+                            } else if (state.totalDoses > 0) {
                                 val fraction = (state.remainingDoses.toFloat() / state.totalDoses.toFloat())
                                     .coerceIn(0f, 1f)
                                 Row(
@@ -616,11 +641,17 @@ fun BagDetailScreen(
         if (state.sheetState is BagDetailSheetState.EditSchedule) {
             val defaultDaily = state.dailyCount.coerceIn(1, CustomScheduleSpec.MAX_DAILY_COUNT)
             val fallbackTimes = DoseScheduleCalculator.defaultTimesForDailyCount(defaultDaily)
+            val fallbackDays = (state.totalDoses / defaultDaily)
+                .coerceIn(1, CustomScheduleSpec.MAX_TOTAL_DAYS)
             val initialSpec = state.savedScheduleSpec ?: CustomScheduleSpec(
                 startDayOffset = 0,
                 dailyTimesMinuteOfDay = fallbackTimes,
-                totalDays = (state.totalDoses / defaultDaily)
-                    .coerceIn(1, CustomScheduleSpec.MAX_TOTAL_DAYS),
+                totalDays = fallbackDays,
+                duration = if (state.isUnlimited) {
+                    ScheduleDuration.Unlimited
+                } else {
+                    ScheduleDuration.FixedDays(fallbackDays)
+                },
             )
             YakCustomScheduleScreen(
                 todayEpochDay = state.todayEpochDay,

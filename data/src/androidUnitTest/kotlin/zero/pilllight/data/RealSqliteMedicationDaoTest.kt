@@ -30,7 +30,9 @@ import zero.pilllight.core.model.MedicationId
 import zero.pilllight.core.model.PrescriptionId
 import zero.pilllight.core.model.RemoveDrugFromBagOutcome
 import zero.pilllight.core.model.RestoreBagSchedule
+import zero.pilllight.core.model.ScheduleDuration
 import zero.pilllight.core.model.UtcOffsetMinutes
+import zero.pilllight.domain.usecase.DoseScheduleCalculator
 import zero.pilllight.data.local.RoomDrugCatalogLocalDataSource
 import zero.pilllight.data.remote.BagScannerRemoteDataSource
 import zero.pilllight.data.remote.DrugCatalogRemoteDataSource
@@ -49,6 +51,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.days
@@ -1014,5 +1017,183 @@ class RealSqliteMedicationDaoTest {
         assertTrue(db.medicationDao().getPendingSchedulesForPrescription("rx-del-a").isEmpty())
         assertTrue(db.medicationDao().getPendingSchedulesForPrescription("rx-del-b").isEmpty())
         assertEquals(listOf(slotKeep.value), db.medicationDao().getPendingSchedulesForPrescription("rx-keep").map { it.scheduledEpochMinute })
+    }
+
+    @Test
+    fun unlimitedScheduleNeverAutoCompletesRefillsIdempotentlyAndIsolatesMergeInRealSqlite() = runTest {
+        val spec = zero.pilllight.core.model.CustomScheduleSpec(
+            startDayOffset = 0,
+            dailyTimesMinuteOfDay = listOf(8 * 60),
+            duration = ScheduleDuration.Unlimited,
+        )
+        val slotDay0 = kstDayStart + 8.hours
+        val unlimitedMed = ActiveMedication(
+            id = MedicationId("unl-1"),
+            prescriptionId = PrescriptionId("rx-unl"),
+            drug = DrugSummary(ItemSeq("1"), "혈압약"),
+            schedule = DosageSchedule.Scheduled(1, 1, 0, slotDay0),
+            customScheduleSpec = spec,
+        )
+        // Register with single slot (simulates last day of rolling buffer)
+        repo.registerPrescriptionSchedule(listOf(unlimitedMed), listOf(slotDay0))
+        repo.takeTimelineSlot(slotDay0, slotDay0)
+
+        val afterLastTaken = repo.getActiveMedications().single()
+        assertFalse(afterLastTaken.isCompleted)
+        assertNull(afterLastTaken.completedAt)
+        assertEquals(0, afterLastTaken.scheduledOrNull?.totalDoses)
+
+        // Refill fills 90 days starting from today+interval without duplicating, then repeats idempotently
+        val addedFirst = repo.refillUnlimitedSchedulesIfNeeded(slotDay0 + 1.hours, 9 to 0)
+        assertEquals(89, addedFirst)
+        val addedSecond = repo.refillUnlimitedSchedulesIfNeeded(slotDay0 + 2.hours, 10 to 0)
+        assertEquals(0, addedSecond)
+        val allPending = db.medicationDao().getPendingSchedulesForPrescription("rx-unl")
+        val allTaken = db.medicationDao().getTakenSchedulesForPrescriptions(listOf("rx-unl"))
+        assertEquals(89, allPending.size)
+        assertTrue(allPending.all { it.totalDoses == 0 })
+        assertTrue(allTaken.all { it.totalDoses == 0 })
+        assertEquals((2..90).toList(), allPending.map { it.doseNumber })
+        assertEquals(89, repo.getActiveMedications().single().scheduledOrNull?.remainingDoses)
+
+        // KST midnight boundary refill respects local day anchor (00:30 KST -> 08:00 KST, not 17:00 KST)
+        val kstNight = kstDayStart + 30.minutes
+        val spec2 = spec.copy(dailyTimesMinuteOfDay = listOf(8 * 60))
+        val medKst = ActiveMedication(
+            id = MedicationId("unl-kst"),
+            prescriptionId = PrescriptionId("rx-unl-kst"),
+            drug = DrugSummary(ItemSeq("3"), "새벽무제한약"),
+            schedule = DosageSchedule.Scheduled(1, 0, 0, kstNight),
+            customScheduleSpec = spec2,
+        )
+        repo.registerPrescriptionSchedule(listOf(medKst), emptyList())
+        db.medicationDao().deleteAllSchedulesForPrescriptions(listOf("rx-unl-kst"))
+        assertEquals(90, repo.refillUnlimitedSchedulesIfNeeded(kstNight, 0 to 30))
+        val firstKstPending = db.medicationDao().getPendingSchedulesForPrescription("rx-unl-kst").first()
+        assertEquals((kstDayStart + 8.hours).value, firstKstPending.scheduledEpochMinute)
+        db.medicationDao().deleteMedicationsByIds(listOf("unl-kst"))
+        db.medicationDao().deleteAllSchedulesForPrescriptions(listOf("rx-unl-kst"))
+
+        // Complete -> restore keeps totalDoses == 0; untake also keeps totalDoses == 0 and renumbers
+        repo.untakeTimelineSlot(slotDay0, slotDay0 + 3.hours)
+        val afterUntake = repo.getActiveMedications().single()
+        assertEquals(0, afterUntake.scheduledOrNull?.totalDoses)
+        assertEquals(90, afterUntake.scheduledOrNull?.remainingDoses)
+        val afterUntakePending = db.medicationDao().getPendingSchedulesForPrescription("rx-unl")
+        assertTrue(afterUntakePending.all { it.totalDoses == 0 })
+        assertEquals((1..90).toList(), afterUntakePending.map { it.doseNumber })
+
+        // Re-take day 0 so restore starts at doseNumber 2
+        repo.takeTimelineSlot(slotDay0, slotDay0)
+        repo.completeCardGroup(CardGroupId("rx-unl"), slotDay0 + 4.hours)
+        val refillPlan = DoseScheduleCalculator.buildCustomAlarmPlan(spec, slotDay0 + 4.hours, 12 to 0)
+        repo.restoreCompletedBag(
+            PrescriptionId("rx-unl"),
+            RestoreBagSchedule.Scheduled(
+                alarmEpochMinutes = refillPlan.alarmEpochMinutes,
+                dailyCount = 1,
+                totalDoses = 0,
+                startingDoseNumber = 2,
+                scheduleSpec = spec,
+            ),
+        )
+        val restoredMed = repo.getActiveMedications().single()
+        assertFalse(restoredMed.isCompleted)
+        assertEquals(0, restoredMed.scheduledOrNull?.totalDoses)
+        assertEquals(refillPlan.alarmEpochMinutes.size, restoredMed.scheduledOrNull?.remainingDoses)
+        assertTrue(db.medicationDao().getTakenSchedulesForPrescriptions(listOf("rx-unl")).all { it.totalDoses == 0 })
+
+        // Unlimited -> FixedDays(5) transition with 1 taken row preserves taken history and updates totalDoses
+        val fixed5Spec = spec.copy(totalDays = 5, duration = ScheduleDuration.FixedDays(5))
+        val fixed5Alarms = (1..5).map { d -> slotDay0 + d.days }
+        repo.updateCardGroupAlarmSchedule(
+            cardGroupId = CardGroupId("rx-unl"),
+            alarmEnabled = true,
+            alarmEpochMinutes = fixed5Alarms,
+            dailyCount = 1,
+            totalDoses = 5,
+            mealRelation = "식후 30분",
+            scheduleSpec = fixed5Spec,
+        )
+        assertEquals(5, repo.getActiveMedications().single().scheduledOrNull?.totalDoses)
+        assertEquals(4, repo.getActiveMedications().single().scheduledOrNull?.remainingDoses)
+
+        // Transition back FixedDays -> Unlimited restores totalDoses == 0 and round-trips JSON
+        repo.updateCardGroupAlarmSchedule(
+            cardGroupId = CardGroupId("rx-unl"),
+            alarmEnabled = true,
+            alarmEpochMinutes = fixed5Alarms,
+            dailyCount = 1,
+            totalDoses = 0,
+            mealRelation = "식후 30분",
+            scheduleSpec = spec,
+        )
+        val backToUnl = repo.getActiveMedications().single()
+        assertTrue(backToUnl.isUnlimitedSchedule)
+        assertEquals(0, backToUnl.scheduledOrNull?.totalDoses)
+        assertTrue(backToUnl.customScheduleSpec?.isUnlimited == true)
+
+        // Partial refill (0 < pendingCount < 45 days): preserves minPendingEpochMinute & sequential doseNumbers
+        val partialSpec = spec.copy(dailyTimesMinuteOfDay = listOf(8 * 60))
+        val pDay0 = kstDayStart + 8.hours
+        val pDay1 = kstDayStart + 1.days + 8.hours
+        val partialMed = ActiveMedication(
+            id = MedicationId("unl-part"),
+            prescriptionId = PrescriptionId("rx-unl-part"),
+            drug = DrugSummary(ItemSeq("4"), "부분리필약"),
+            schedule = DosageSchedule.Scheduled(1, 2, 0, pDay0),
+            customScheduleSpec = partialSpec,
+        )
+        repo.registerPrescriptionSchedule(listOf(partialMed), listOf(pDay0, pDay1))
+        repo.refillUnlimitedSchedulesIfNeeded(pDay0 + 1.hours, 9 to 0)
+        val partAfter = repo.getActiveMedications().first { it.id == MedicationId("unl-part") }
+        assertEquals(90, partAfter.scheduledOrNull?.remainingDoses)
+        assertEquals(pDay0, partAfter.scheduledOrNull?.nextAlarmAt)
+        val partPending = db.medicationDao().getPendingSchedulesForPrescription("rx-unl-part")
+        assertEquals((1..90).toList(), partPending.map { it.doseNumber })
+        db.medicationDao().deleteMedicationsByIds(listOf("unl-part"))
+        db.medicationDao().deleteAllSchedulesForPrescriptions(listOf("rx-unl-part"))
+
+        // Late take of final pending slot uses SQL COALESCE(takenAtEpochMinute, scheduledEpochMinute) + 18h shift
+        val lateSlot = kstDayStart + 8.hours
+        val lateTakenAt = kstDayStart + 20.hours
+        val lateMed = ActiveMedication(
+            id = MedicationId("unl-late"),
+            prescriptionId = PrescriptionId("rx-unl-late"),
+            drug = DrugSummary(ItemSeq("5"), "지연복용무제한약"),
+            schedule = DosageSchedule.Scheduled(1, 1, 0, lateSlot),
+            customScheduleSpec = spec,
+        )
+        repo.registerPrescriptionSchedule(listOf(lateMed), listOf(lateSlot))
+        repo.takeTimelineSlot(lateSlot, lateTakenAt)
+        assertEquals(89, repo.refillUnlimitedSchedulesIfNeeded(lateTakenAt, 20 to 0))
+        val firstShifted = db.medicationDao().getPendingSchedulesForPrescription("rx-unl-late").first()
+        assertEquals((lateTakenAt + 18.hours).value, firstShifted.scheduledEpochMinute)
+        db.medicationDao().deleteMedicationsByIds(listOf("unl-late"))
+        db.medicationDao().deleteAllSchedulesForPrescriptions(listOf("rx-unl-late"))
+
+        // Merged unlimited + fixed 1-dose bag: completing fixed bag auto-graduates unlimited bag
+        val folderA = repo.createFolder("혈압", emptyList(), slotDay0)
+        val folderB = repo.createFolder("감기", emptyList(), slotDay0 + 1.minutes)
+        repo.assignCardGroupFolder(CardGroupId("rx-unl"), folderA.id)
+        val fixedSlot = slotDay0 + 1.days + 8.hours
+        val fixedMed = ActiveMedication(
+            id = MedicationId("fix-1"),
+            prescriptionId = PrescriptionId("rx-fix"),
+            folderId = folderB.id,
+            drug = DrugSummary(ItemSeq("2"), "단기감기약"),
+            schedule = DosageSchedule.Scheduled(1, 1, 1, fixedSlot),
+        )
+        repo.registerPrescriptionSchedule(listOf(fixedMed), listOf(fixedSlot))
+        repo.mergeCardGroups(CardGroupId("rx-unl"), CardGroupId("rx-fix"), UtcOffsetMinutes(540L))
+        repo.takeTimelineSlot(fixedSlot, fixedSlot)
+
+        val medsAfter = repo.getActiveMedications().associateBy { it.id }
+        assertTrue(medsAfter.getValue(MedicationId("fix-1")).isCompleted)
+        val survivingUnl = medsAfter.getValue(MedicationId("unl-1"))
+        assertFalse(survivingUnl.isCompleted)
+        assertEquals(CardGroupId(""), survivingUnl.cardGroupId)
+        assertEquals(folderA.id, survivingUnl.folderId)
+        assertNull(survivingUnl.originalFolderId)
     }
 }

@@ -902,6 +902,7 @@ class DurResultViewModel(
                 val firstAlarm = plan.alarmEpochMinutes.firstOrNull() ?: nowMin
                 val mealRelation = content.prescription.mealRelation.ifBlank { "식후 30분" }
                 val customSpec = (content.scheduleSelection as? DurScheduleSelection.Custom)?.spec
+                val isUnlimited = customSpec?.isUnlimited == true || plan.totalDoses <= 0
                 val autoBagTitle = when {
                     targetDrugs.size == 1 -> targetDrugs.first().name
                     else -> "${targetDrugs.first().efficacyGroup.ifBlank { "처방" }} 약봉투"
@@ -913,8 +914,8 @@ class DurResultViewModel(
                         drug = drug,
                         schedule = DosageSchedule.Scheduled(
                             dailyCount = plan.dailyCount,
-                            remainingDoses = plan.totalDoses,
-                            totalDoses = plan.totalDoses,
+                            remainingDoses = plan.alarmEpochMinutes.size,
+                            totalDoses = if (isUnlimited) 0 else plan.totalDoses,
                             nextAlarmAt = firstAlarm,
                         ),
                         mealRelation = mealRelation,
@@ -2120,7 +2121,11 @@ private fun FirstDoseSelectionCard(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = "첫 복용: ${plan.firstDoseLabel} → 완주: ${plan.completionLabel}",
+                        text = if (plan.totalDoses <= 0) {
+                            "첫 복용: ${plan.firstDoseLabel} → ${plan.completionLabel}"
+                        } else {
+                            "첫 복용: ${plan.firstDoseLabel} → 완주: ${plan.completionLabel}"
+                        },
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = YakColors.OnSafeGreenTint,
@@ -2176,12 +2181,14 @@ private fun DurBottomActionBar(
         }
 
         val actionsEnabled = !state.isRegisteringAlarms
+        val customSpec = (state.scheduleSelection as? DurScheduleSelection.Custom)?.spec
+        val isUnlimited = customSpec?.isUnlimited == true || (state.alarmPlan?.totalDoses ?: 1) <= 0
         when {
             !state.hasConflicts -> {
-                val customSpec = (state.scheduleSelection as? DurScheduleSelection.Custom)?.spec
-                val totalDays = customSpec?.totalDays ?: state.evaluatedContent?.effectiveTotalDays
+                val totalDays = customSpec?.effectiveFixedDays ?: state.evaluatedContent?.effectiveTotalDays
                 val ctaLabel = when {
                     state.isRegisteringAlarms -> "알람 저장 중..."
+                    isUnlimited -> "이대로 무제한 알람 한 번에 켜기"
                     totalDays != null && totalDays > 0 -> "이대로 ${totalDays}일치 알람 한 번에 켜기"
                     else -> "이대로 알람 한 번에 켜기"
                 }
@@ -2219,7 +2226,9 @@ private fun DurBottomActionBar(
                     Text(
                         text = when {
                             state.isRegisteringAlarms -> "알람 저장 중..."
+                            state.isEfficacyOnlyWarn && isUnlimited -> "주의사항 확인하고 무제한 알람 켜기"
                             state.isEfficacyOnlyWarn -> "주의사항 확인하고 전체 알람 켜기"
+                            isUnlimited -> "안전한 ${state.safeDrugs.size}종만 무제한 알람 켜기"
                             else -> "충돌 약 빼고 안전한 약만 알람 켜기"
                         },
                         fontSize = 16.sp,

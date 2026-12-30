@@ -69,6 +69,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -78,6 +79,7 @@ import kotlinx.coroutines.launch
 import zero.pilllight.core.model.CustomScheduleSpec
 import zero.pilllight.core.model.DoseRecurrence
 import zero.pilllight.core.model.KOREAN_WEEKDAYS
+import zero.pilllight.core.model.ScheduleDuration
 import zero.pilllight.core.model.civilDateToEpochDay
 import zero.pilllight.core.model.clockTime
 import zero.pilllight.core.model.dayOfWeekSunday0
@@ -169,8 +171,8 @@ fun YakCustomScheduleScreen(
 ) {
     val focusManager = LocalFocusManager.current
     val initialSpecKey = remember(initialSpec) {
-        "${initialSpec.startDayOffset}|${initialSpec.totalDays}|${initialSpec.recurrence}|" +
-            initialSpec.dailyTimesMinuteOfDay.joinToString(",")
+        "${initialSpec.startDayOffset}|${initialSpec.effectiveFixedDays}|${initialSpec.isUnlimited}|" +
+            "${initialSpec.recurrence}|${initialSpec.dailyTimesMinuteOfDay.joinToString(",")}"
     }
     val initialClampedOffset = initialSpec.startDayOffset.coerceIn(0, CustomScheduleSpec.MAX_START_DAY_OFFSET)
     val initialSeededTimes = seedSixSlotTimes(initialSpec)
@@ -194,7 +196,10 @@ fun YakCustomScheduleScreen(
     val startDaySelectionMode = StartDaySelectionMode.entries
         .firstOrNull { it.name == startDaySelectionModeName } ?: StartDaySelectionMode.AUTO
     var totalDays by rememberSaveable(initialSpecKey) {
-        mutableIntStateOf(initialSpec.totalDays.coerceIn(1, CustomScheduleSpec.MAX_TOTAL_DAYS))
+        mutableIntStateOf(initialSpec.effectiveFixedDays)
+    }
+    var isUnlimited by rememberSaveable(initialSpecKey) {
+        mutableStateOf(initialSpec.isUnlimited)
     }
     var selectedTabName by rememberSaveable(initialSpecKey) {
         mutableStateOf(
@@ -243,12 +248,16 @@ fun YakCustomScheduleScreen(
             RecurrenceTab.INTERVAL -> DoseRecurrence.IntervalDays(intervalDays)
         }
     }
-    val windowPreview = remember(todayEpochDay, startDayOffset, totalDays, dailyCount, timesList, activeRecurrence) {
+    val activeDuration: ScheduleDuration = remember(isUnlimited, totalDays) {
+        if (isUnlimited) ScheduleDuration.Unlimited else ScheduleDuration.FixedDays(totalDays)
+    }
+    val windowPreview = remember(todayEpochDay, startDayOffset, activeDuration, dailyCount, timesList, activeRecurrence) {
         CustomScheduleSpec(
             startDayOffset = startDayOffset,
             dailyTimesMinuteOfDay = timesList.take(dailyCount),
             totalDays = totalDays,
             recurrence = activeRecurrence,
+            duration = activeDuration,
         ).evaluateWindowPreview(todayEpochDay)
     }
 
@@ -369,12 +378,84 @@ fun YakCustomScheduleScreen(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    Text(
-                        text = "언제부터 얼마나",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = YakColors.TextPrimary,
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "언제부터 얼마나",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = YakColors.TextPrimary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        val unlimitedInteraction = remember { MutableInteractionSource() }
+                        val pillShape = RoundedCornerShape(999.dp)
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag(YakTestTags.CUSTOM_SCHEDULE_UNLIMITED_TOGGLE)
+                                .toggleable(
+                                    value = isUnlimited,
+                                    interactionSource = unlimitedInteraction,
+                                    indication = null,
+                                    role = Role.Switch,
+                                    onValueChange = {
+                                        focusManager.clearFocus()
+                                        isUnlimited = it
+                                    },
+                                ),
+                            contentAlignment = Alignment.CenterEnd,
+                        ) {
+                            val switchAccent = if (YakColors.IsDark) YakColors.SafeGreenBright else YakColors.SafeGreen
+                            val switchOff = YakColors.SwitchTrackOff
+                            Row(
+                                modifier = Modifier
+                                    .heightIn(min = 34.dp)
+                                    .clip(pillShape)
+                                    .background(if (isUnlimited) YakColors.SafeGreenTint else YakColors.CanvasBg)
+                                    .border(
+                                        1.dp,
+                                        if (isUnlimited) switchAccent else switchOff,
+                                        pillShape,
+                                    )
+                                    .indication(
+                                        interactionSource = unlimitedInteraction,
+                                        indication = LocalIndication.current,
+                                    )
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "무제한",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isUnlimited) YakColors.OnSafeGreenTint else YakColors.TextSecondary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 34.dp, height = 18.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isUnlimited) switchAccent else switchOff)
+                                        .padding(2.dp),
+                                    contentAlignment = if (isUnlimited) Alignment.CenterEnd else Alignment.CenterStart,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(14.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (isUnlimited && YakColors.IsDark) YakColors.CanvasBg else Color.White,
+                                            ),
+                                    )
+                                }
+                            }
+                        }
+                    }
 
                     // 3-Column Reference Date Strip
                     Row(
@@ -485,12 +566,18 @@ fun YakCustomScheduleScreen(
                                 softWrap = false,
                             )
                             Text(
-                                text = formatMonthDayShortKorean(windowPreview.endEpochDay),
+                                text = if (isUnlimited) "∞ 무제한" else formatMonthDayShortKorean(windowPreview.endEpochDay),
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = YakColors.OnSafeGreenTint,
                                 maxLines = 1,
                                 softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = if (isUnlimited) {
+                                    Modifier.semantics { contentDescription = "무제한" }
+                                } else {
+                                    Modifier
+                                },
                             )
                         }
                     }
@@ -606,46 +693,95 @@ fun YakCustomScheduleScreen(
                         )
                     }
 
-                    // 1-Row Fixed Duration Direct-Input Stepper
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
+                    // 1-Row Fixed Duration Direct-Input Stepper vs Unlimited Banner
+                    if (isUnlimited) {
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(YakColors.SafeGreenTint)
+                                .border(1.dp, YakColors.SafeGreen.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                                .testTag(YakTestTags.CUSTOM_SCHEDULE_UNLIMITED_BANNER),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "투약 일수",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = YakColors.TextPrimary,
+                                text = "종료일 없이 계속 반복해요",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = YakColors.OnSafeGreenTint,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                             )
                             Box(
                                 modifier = Modifier
+                                    .padding(start = 8.dp)
                                     .clip(RoundedCornerShape(999.dp))
-                                    .background(YakColors.SafeGreenTint)
+                                    .background(YakColors.CardWhite)
                                     .padding(horizontal = 10.dp, vertical = 4.dp),
                             ) {
                                 Text(
-                                    text = "총 ${windowPreview.totalDoses}회",
+                                    text = "∞ 계속",
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = YakColors.OnSafeGreenTint,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.semantics { contentDescription = "계속 반복" },
                                 )
                             }
                         }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = "투약 일수",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = YakColors.TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(YakColors.SafeGreenTint)
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                ) {
+                                    Text(
+                                        text = "총 ${windowPreview.totalDoses}회",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = YakColors.OnSafeGreenTint,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
 
-                        DirectNumberStepper(
-                            value = totalDays,
-                            min = 1,
-                            max = CustomScheduleSpec.MAX_TOTAL_DAYS,
-                            unit = "일",
-                            accessibilityLabel = "투약 일수",
-                            testTagPrefix = YakTestTags.CUSTOM_SCHEDULE_DAYS_STEPPER,
-                            onValueChange = { totalDays = it },
-                        )
+                            DirectNumberStepper(
+                                value = totalDays,
+                                min = 1,
+                                max = CustomScheduleSpec.MAX_TOTAL_DAYS,
+                                unit = "일",
+                                accessibilityLabel = "투약 일수",
+                                testTagPrefix = YakTestTags.CUSTOM_SCHEDULE_DAYS_STEPPER,
+                                onValueChange = { totalDays = it },
+                            )
+                        }
                     }
                 }
 
@@ -872,6 +1008,7 @@ fun YakCustomScheduleScreen(
                                 dailyTimesMinuteOfDay = activeTimes,
                                 totalDays = totalDays,
                                 recurrence = activeRecurrence,
+                                duration = activeDuration,
                             ),
                         )
                     },

@@ -26,6 +26,7 @@ import zero.pilllight.core.model.MedicationId
 import zero.pilllight.core.model.PrescriptionId
 import zero.pilllight.core.model.RemoveDrugFromBagOutcome
 import zero.pilllight.core.model.RestoreBagSchedule
+import zero.pilllight.core.model.ScheduleDuration
 import zero.pilllight.core.model.UtcOffsetMinutes
 import zero.pilllight.data.source.dao.MedicationDao
 import zero.pilllight.data.source.entity.ActiveMedicationEntity
@@ -348,6 +349,29 @@ class RoomMedicationRepositoryTest {
             schedules.value.values.count {
                 it.prescriptionId == prescriptionId && it.status == DoseScheduleStatus.TAKEN.name
             }
+
+        override suspend fun getScheduleStatsForPrescriptions(
+            prescriptionIds: List<String>,
+        ): List<zero.pilllight.data.source.dao.PrescriptionScheduleStats> {
+            val rxSet = prescriptionIds.toSet()
+            return schedules.value.values
+                .filter { it.prescriptionId in rxSet }
+                .groupBy { it.prescriptionId }
+                .map { (rxId, rows) ->
+                    val pending = rows.filter { it.status == DoseScheduleStatus.PENDING.name }
+                    val taken = rows.filter { it.status == DoseScheduleStatus.TAKEN.name }
+                    zero.pilllight.data.source.dao.PrescriptionScheduleStats(
+                        prescriptionId = rxId,
+                        pendingCount = pending.size,
+                        minPendingEpochMinute = pending.minOfOrNull { it.scheduledEpochMinute },
+                        maxScheduledEpochMinute = rows.maxOfOrNull { it.scheduledEpochMinute },
+                        maxDoseNumber = rows.maxOfOrNull { it.doseNumber },
+                        maxTakenAtEpochMinute = taken.maxOfOrNull {
+                            it.takenAtEpochMinute ?: it.scheduledEpochMinute
+                        },
+                    )
+                }
+        }
 
         fun allSchedules(): List<DoseScheduleEntity> = schedules.value.values.toList()
     }
@@ -1461,5 +1485,85 @@ class RoomMedicationRepositoryTest {
         assertTrue(dao.getPendingSchedulesForPrescription("rx-del-1").isEmpty())
         assertTrue(dao.getPendingSchedulesForPrescription("rx-del-2").isEmpty())
         assertEquals(listOf(slotKeep.value), dao.getPendingSchedulesForPrescription("rx-keep").map { it.scheduledEpochMinute })
+    }
+
+    @Test
+    fun unlimitedLifecyclePreservesZeroTotalDosesAndRefillsIdempotently() = runTest {
+        val dao = FakeMedicationDao()
+        val repo = RoomMedicationRepository(dao)
+        val day0 = EpochMinute(20_800L * 1440L)
+        val slot0 = EpochMinute(day0.value + 8 * 60L)
+        val spec = CustomScheduleSpec(
+            startDayOffset = 0,
+            dailyTimesMinuteOfDay = listOf(8 * 60),
+            duration = ScheduleDuration.Unlimited,
+        )
+        repo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("u-1"),
+                    prescriptionId = PrescriptionId("rx-u"),
+                    drug = DrugSummary(ItemSeq("1"), "무제한약"),
+                    schedule = DosageSchedule.Scheduled(1, 1, 0, slot0),
+                    customScheduleSpec = spec,
+                ),
+            ),
+            alarmEpochMinutes = listOf(slot0),
+        )
+        repo.takeTimelineSlot(slot0, slot0)
+        assertFalse(repo.getActiveMedications().single().isCompleted)
+
+        val added1 = repo.refillUnlimitedSchedulesIfNeeded(EpochMinute(slot0.value + 60L), 9 to 0)
+        assertEquals(89, added1)
+        assertEquals(0, repo.refillUnlimitedSchedulesIfNeeded(EpochMinute(slot0.value + 120L), 10 to 0))
+        assertTrue(dao.getPendingSchedulesForPrescription("rx-u").all { it.totalDoses == 0 })
+
+        // Update schedule mid-course keeps totalDoses == 0
+        val editedSlots = (1..3).map { d -> EpochMinute(day0.value + d * 1440L + 9 * 60L) }
+        repo.updateCardGroupAlarmSchedule(
+            cardGroupId = CardGroupId("rx-u"),
+            alarmEnabled = true,
+            alarmEpochMinutes = editedSlots,
+            dailyCount = 1,
+            totalDoses = 0,
+            mealRelation = "식후 30분",
+            scheduleSpec = spec.copy(dailyTimesMinuteOfDay = listOf(9 * 60)),
+        )
+        assertEquals(0, repo.getActiveMedications().single().scheduledOrNull?.totalDoses)
+        assertTrue(dao.getPendingSchedulesForPrescription("rx-u").all { it.totalDoses == 0 })
+        assertTrue(dao.getTakenSchedulesForPrescriptions(listOf("rx-u")).all { it.totalDoses == 0 })
+
+        // Untake preserves totalDoses == 0 and updates remainingDoses + doseNumber sequence
+        repo.untakeTimelineSlot(slot0, EpochMinute(slot0.value + 180L))
+        val afterUntake = repo.getActiveMedications().single()
+        assertEquals(0, afterUntake.scheduledOrNull?.totalDoses)
+        assertEquals(4, afterUntake.scheduledOrNull?.remainingDoses)
+        assertEquals((1..4).toList(), dao.getPendingSchedulesForPrescription("rx-u").map { it.doseNumber })
+
+        // Unlimited -> FixedDays(3) transition updates totalDoses properly
+        repo.updateCardGroupAlarmSchedule(
+            cardGroupId = CardGroupId("rx-u"),
+            alarmEnabled = true,
+            alarmEpochMinutes = editedSlots,
+            dailyCount = 1,
+            totalDoses = 3,
+            mealRelation = "식후 30분",
+            scheduleSpec = spec.copy(totalDays = 3, duration = ScheduleDuration.FixedDays(3)),
+        )
+        assertEquals(3, repo.getActiveMedications().single().scheduledOrNull?.totalDoses)
+        assertFalse(repo.getActiveMedications().single().isUnlimitedSchedule)
+
+        // FixedDays -> Unlimited transition clears totalDoses back to 0
+        repo.updateCardGroupAlarmSchedule(
+            cardGroupId = CardGroupId("rx-u"),
+            alarmEnabled = true,
+            alarmEpochMinutes = editedSlots,
+            dailyCount = 1,
+            totalDoses = 0,
+            mealRelation = "식후 30분",
+            scheduleSpec = spec,
+        )
+        assertEquals(0, repo.getActiveMedications().single().scheduledOrNull?.totalDoses)
+        assertTrue(repo.getActiveMedications().single().isUnlimitedSchedule)
     }
 }

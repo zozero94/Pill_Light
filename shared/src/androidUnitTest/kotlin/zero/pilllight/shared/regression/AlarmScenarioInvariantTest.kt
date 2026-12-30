@@ -102,7 +102,10 @@ class AlarmScenarioInvariantTest {
             ),
             alarmEpochMinutes = slots,
         )
-        harness.resyncUpcomingAlarmsUseCase(harness.clock.nowEpochMinutes())
+        harness.resyncUpcomingAlarmsUseCase(
+            now = harness.clock.nowEpochMinutes(),
+            localHourMinute = harness.clock.currentHourMinute(),
+        )
     }
 
     @Test
@@ -147,7 +150,10 @@ class AlarmScenarioInvariantTest {
             // 3) Simulate OS trigger at 12:00 -> payload non-null, resync(+1) prevents re-trigger loop
             setClock(clock, noon)
             assertNotNull(harness.loadAlarmTriggerPayloadUseCase(noon))
-            harness.resyncUpcomingAlarmsUseCase(EpochMinute(maxOf(clock.nowEpochMinutes().value, noon.value) + 1L))
+            harness.resyncUpcomingAlarmsUseCase(
+                now = EpochMinute(maxOf(clock.nowEpochMinutes().value, noon.value) + 1L),
+                localHourMinute = clock.currentHourMinute(),
+            )
             assertFalse(noon in harness.alarmScheduler.activeSlotAlarms)
 
             // 4) Snooze 10 minutes from AlarmAlertViewModel
@@ -320,7 +326,11 @@ class AlarmScenarioInvariantTest {
                             // Take earliest pending slot (covers pre-take, on-time, and late take)
                             val target = pendingSlots.firstOrNull()
                             if (target != null) {
-                                harness.completeAlarmSlotUseCase(target, now)
+                                harness.completeAlarmSlotUseCase(
+                                    scheduledAt = target,
+                                    takenAt = now,
+                                    localHourMinute = clock.currentHourMinute(),
+                                )
                                 osSyncedWithClock = true
                                 actionLabel = "take($target)"
                             } else {
@@ -332,7 +342,10 @@ class AlarmScenarioInvariantTest {
                             val target = takenSlots.randomOrNull(rng)
                             if (target != null) {
                                 harness.medicationRepository.untakeTimelineSlot(target, now)
-                                harness.resyncUpcomingAlarmsUseCase(now)
+                                harness.resyncUpcomingAlarmsUseCase(
+                                    now = now,
+                                    localHourMinute = clock.currentHourMinute(),
+                                )
                                 osSyncedWithClock = true
                                 actionLabel = "undo($target)"
                             } else {
@@ -361,7 +374,10 @@ class AlarmScenarioInvariantTest {
                                     harness.alarmScheduler.cancelSlotAlarmAndNotification(dueSnooze)
                                 }
                                 val nextFrom = EpochMinute(maxOf(now.value, target.value) + 1L)
-                                harness.resyncUpcomingAlarmsUseCase(nextFrom)
+                                harness.resyncUpcomingAlarmsUseCase(
+                                    now = nextFrom,
+                                    localHourMinute = clock.currentHourMinute(),
+                                )
                                 // Invariant 4: triggered slot must not be rescheduled for immediate re-trigger.
                                 assertFalse(
                                     target in harness.alarmScheduler.activeSlotAlarms,

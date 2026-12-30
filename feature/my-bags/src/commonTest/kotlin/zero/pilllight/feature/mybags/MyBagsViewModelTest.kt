@@ -11,6 +11,7 @@ import kotlinx.coroutines.test.setMain
 import zero.pilllight.core.model.ActiveMedication
 import zero.pilllight.core.model.BagDetailTarget
 import zero.pilllight.core.model.CardGroupId
+import zero.pilllight.core.model.CustomScheduleSpec
 import zero.pilllight.core.model.DosageSchedule
 import zero.pilllight.core.model.DrugSummary
 import zero.pilllight.core.model.EpochMinute
@@ -18,6 +19,7 @@ import zero.pilllight.core.model.IngredientCode
 import zero.pilllight.core.model.ItemSeq
 import zero.pilllight.core.model.MedicationId
 import zero.pilllight.core.model.PrescriptionId
+import zero.pilllight.core.model.ScheduleDuration
 import zero.pilllight.core.testing.FakeAlarmScheduler
 import zero.pilllight.core.testing.FakeClockProvider
 import zero.pilllight.core.testing.FakeDrugCatalogRepository
@@ -664,5 +666,95 @@ class MyBagsViewModelTest {
 
         assertEquals(1, medRepo.getFolders().size)
         assertEquals(MyBagsSheetState.Hidden, vm.state.value.sheetState)
+    }
+
+    @Test
+    fun unlimitedCardsShowContinuingAndCompletedCopyWithoutZeroDenominator() = runTest(dispatcher) {
+        val medRepo = FakeMedicationRepository()
+        val slot = EpochMinute(20_800L * 1440L + 8 * 60L)
+        val unlimitedSpec = CustomScheduleSpec(
+            startDayOffset = 0,
+            dailyTimesMinuteOfDay = listOf(8 * 60),
+            duration = ScheduleDuration.Unlimited,
+        )
+        medRepo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("u-active"),
+                    prescriptionId = PrescriptionId("rx-u-active"),
+                    drug = DrugSummary(ItemSeq("1"), "활성무제한약"),
+                    schedule = DosageSchedule.Scheduled(1, 90, 0, slot),
+                    customScheduleSpec = unlimitedSpec,
+                ),
+            ),
+            alarmEpochMinutes = listOf(slot),
+        )
+        medRepo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("u-done"),
+                    prescriptionId = PrescriptionId("rx-u-done"),
+                    drug = DrugSummary(ItemSeq("2"), "완료무제한약"),
+                    schedule = DosageSchedule.Scheduled(1, 0, 0, slot),
+                    customScheduleSpec = unlimitedSpec,
+                    completedAt = slot,
+                ),
+            ),
+            alarmEpochMinutes = listOf(slot),
+        )
+        val vm = MyBagsViewModel(
+            medRepo,
+            EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            FakeClockProvider(epochMinutes = slot, hour = 8, minute = 0),
+            durDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+
+        assertEquals("계속 복용 중", vm.state.value.activeCards.single().doseProgressText)
+        assertEquals("복용 완료", vm.state.value.completedCards.single().doseProgressText)
+    }
+
+    @Test
+    fun mergedCardSubGroupShowsContinuingInsteadOfZeroDenominatorForUnlimited() = runTest(dispatcher) {
+        val medRepo = FakeMedicationRepository()
+        val slot = EpochMinute(20_800L * 1440L + 8 * 60L)
+        val unlimitedSpec = CustomScheduleSpec(
+            startDayOffset = 0,
+            dailyTimesMinuteOfDay = listOf(8 * 60),
+            duration = ScheduleDuration.Unlimited,
+        )
+        medRepo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("fix-m"),
+                    prescriptionId = PrescriptionId("rx-fix-m"),
+                    cardGroupId = CardGroupId("g-merged-u"),
+                    drug = DrugSummary(ItemSeq("1"), "단기약"),
+                    schedule = DosageSchedule.Scheduled(1, 3, 3, slot),
+                ),
+                ActiveMedication(
+                    id = MedicationId("unl-m"),
+                    prescriptionId = PrescriptionId("rx-unl-m"),
+                    cardGroupId = CardGroupId("g-merged-u"),
+                    drug = DrugSummary(ItemSeq("2"), "무제한약"),
+                    schedule = DosageSchedule.Scheduled(1, 90, 0, slot),
+                    customScheduleSpec = unlimitedSpec,
+                ),
+            ),
+            alarmEpochMinutes = listOf(slot, EpochMinute(slot.value + 1440L), EpochMinute(slot.value + 2880L)),
+        )
+        val vm = MyBagsViewModel(
+            medRepo,
+            EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            FakeClockProvider(epochMinutes = slot, hour = 8, minute = 0),
+            durDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+
+        val card = vm.state.value.activeCards.single()
+        assertEquals("계속 복용 중", card.doseProgressText)
+        val unlimitedSub = card.subGroups.first { it.prescriptionId == PrescriptionId("rx-unl-m") }
+        assertEquals("계속 복용 중", unlimitedSub.remainingLabel)
+        assertFalse(card.subGroups.any { it.remainingLabel.contains("/0회") })
     }
 }

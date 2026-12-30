@@ -244,7 +244,11 @@ class DebugViewModel(
         if (currentState.isBusy) return
         runBusy("예약 재동기화 중...") {
             val now = clockProvider.nowEpochMinutes()
-            val synced = resyncUpcomingAlarmsUseCase(EpochMinute(now.value + 1L))
+            val synced = resyncUpcomingAlarmsUseCase(
+                now = EpochMinute(now.value + 1L),
+                localHourMinute = clockProvider.currentHourMinute(),
+                refillNow = now,
+            )
             loadSnapshotIntoState()
             DebugFeedback.Success("예약 알람 ${synced.size}건을 재동기화했어요")
         }

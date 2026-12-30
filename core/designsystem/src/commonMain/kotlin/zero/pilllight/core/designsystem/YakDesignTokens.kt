@@ -51,6 +51,7 @@ data class YakColorPalette(
     val calendarSaturdayBlue: Color,
     val borderSubtle: Color,
     val dividerSubtle: Color,
+    val switchTrackOff: Color,
     val inputClearBg: Color,
     val inputClearIcon: Color,
 )
@@ -93,6 +94,7 @@ val LightYakColors = YakColorPalette(
     calendarSaturdayBlue = Color(0xFF2563EB),
     borderSubtle = Color(0xFFE2E8E4),
     dividerSubtle = Color(0xFFEEF2EF),
+    switchTrackOff = Color(0xFF7B8794), // WCAG 1.4.11 >= 3.4:1 on CanvasBg/CardWhite
     inputClearBg = Color(0xFFD8DFE8),
     inputClearIcon = Color(0xFF334155),
 )
@@ -138,6 +140,7 @@ val DarkYakColors = YakColorPalette(
     calendarSaturdayBlue = Color(0xFF60A5FA), // WCAG AA 7.53:1 on CardWhite (#18202B)
     borderSubtle = Color(0xFF283342),
     dividerSubtle = Color(0xFF222C3A),
+    switchTrackOff = Color(0xFF64748B), // WCAG 1.4.11 >= 3.4:1 on CanvasBg/CardWhite
     inputClearBg = Color(0xFF3B485B),
     inputClearIcon = Color(0xFFE2E8F0),
 )
@@ -229,6 +232,8 @@ object YakColors {
     val CalendarSaturdayBlue: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.calendarSaturdayBlue
     val BorderSubtle: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.borderSubtle
     val DividerSubtle: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.dividerSubtle
+    val SwitchTrackOff: Color @Composable @ReadOnlyComposable get() = LocalYakColors.current.switchTrackOff
+    val IsDark: Boolean @Composable @ReadOnlyComposable get() = LocalYakColors.current.isDark
 }
 
 object YakTestTags {
@@ -297,6 +302,8 @@ object YakTestTags {
     const val CUSTOM_SCHEDULE_START_CALENDAR_BTN = "custom_schedule_start_calendar_btn"
     const val CUSTOM_SCHEDULE_TODAY_PASSED_HINT = "custom_schedule_today_passed_hint"
     const val CUSTOM_SCHEDULE_DAYS_STEPPER = "custom_schedule_days_stepper"
+    const val CUSTOM_SCHEDULE_UNLIMITED_TOGGLE = "custom_schedule_unlimited_toggle"
+    const val CUSTOM_SCHEDULE_UNLIMITED_BANNER = "custom_schedule_unlimited_banner"
     const val CUSTOM_SCHEDULE_INTERVAL_STEPPER = "custom_schedule_interval_stepper"
     const val CUSTOM_SCHEDULE_DAILY_COUNT_STEPPER = "custom_schedule_daily_count_stepper"
     const val CUSTOM_SCHEDULE_TAB_PREFIX = "custom_schedule_tab_"

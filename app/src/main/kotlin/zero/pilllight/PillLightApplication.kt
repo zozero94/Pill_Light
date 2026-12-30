@@ -69,8 +69,16 @@ class PillLightApplication : Application() {
         }
 
         appScope.launch {
-            val nextMinute = EpochMinute((System.currentTimeMillis() / 60_000L) + 1L)
-            runCatching { appComponent.resyncUpcomingAlarmsUseCase(nextMinute) }
+            val nowMin = EpochMinute(System.currentTimeMillis() / 60_000L)
+            val nextMinute = EpochMinute(nowMin.value + 1L)
+            val localHm = appComponent.clockProvider.currentHourMinute()
+            runCatching {
+                appComponent.resyncUpcomingAlarmsUseCase(
+                    now = nextMinute,
+                    localHourMinute = localHm,
+                    refillNow = nowMin,
+                )
+            }
         }
     }
 

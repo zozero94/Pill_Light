@@ -90,6 +90,7 @@ fun initializeIosAlarmBridge() {
     val delegate = IosNotificationDelegate(
         completeAlarmSlotUseCase = sharedAppComponent.completeAlarmSlotUseCase,
         snoozeAlarmSlotUseCase = sharedAppComponent.snoozeAlarmSlotUseCase,
+        clockProvider = sharedAppComponent.clockProvider,
     )
     iosNotificationDelegate = delegate
     UNUserNotificationCenter.currentNotificationCenter().delegate = delegate
@@ -100,7 +101,12 @@ fun initializeIosAlarmBridge() {
             scheduler.registerCategories(prefs.snoozeMinutes)
         }
         val nowMin = EpochMinute((NSDate().timeIntervalSince1970 / 60.0).toLong())
-        runCatching { sharedAppComponent.resyncUpcomingAlarmsUseCase(nowMin) }
+        runCatching {
+            sharedAppComponent.resyncUpcomingAlarmsUseCase(
+                now = nowMin,
+                localHourMinute = sharedAppComponent.clockProvider.currentHourMinute(),
+            )
+        }
     }
 }
 

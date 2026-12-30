@@ -224,83 +224,118 @@ object DoseScheduleCalculator {
         localHourMinute: Pair<Int, Int>? = null,
         earliestAllowed: EpochMinute = now,
     ): DoseAlarmPlan {
-        val safeTimes: List<Duration> = spec.dailyTimesMinuteOfDay
-            .map { it.coerceIn(0, (MINUTES_PER_DAY - 1L).toInt()).minutes }
-            .distinct()
-            .sorted()
-            .ifEmpty { listOf(MORNING_TIME) }
-            .take(CustomScheduleSpec.MAX_DAILY_COUNT)
+        val safeTimes = normalizeDailyTimes(spec)
         val safeDaily = safeTimes.size
-        val safeDays = spec.totalDays.coerceIn(1, CustomScheduleSpec.MAX_TOTAL_DAYS)
+        val isUnlimited = spec.isUnlimited
+        val safeDays = if (isUnlimited) {
+            CustomScheduleSpec.UNLIMITED_ROLLING_HORIZON_DAYS
+        } else {
+            spec.effectiveFixedDays
+        }
         val safeStartOffset = spec.startDayOffset.coerceIn(0, CustomScheduleSpec.MAX_START_DAY_OFFSET)
         val (dayStart, _) = resolveLocalDayAnchor(now, localHourMinute)
-        val todayEpochDay = if (localHourMinute != null) {
-            todayLocalEpochDay(now, localHourMinute)
-        } else {
-            now.value.floorDiv(MINUTES_PER_DAY)
-        }
+        val todayEpochDay = resolveTodayEpochDay(now, localHourMinute)
         val startEpochDay = todayEpochDay + safeStartOffset.toLong()
+        val safeWeekdays = (spec.recurrence as? DoseRecurrence.Weekly)
+            ?.weekdays
+            ?.filter { it in 0..6 }
+            ?.toSet()
+            ?.ifEmpty { setOf(dayOfWeekSunday0(startEpochDay)) }
+        val intervalStep = (spec.recurrence as? DoseRecurrence.IntervalDays)
+            ?.intervalDays
+            ?.coerceIn(
+                CustomScheduleSpec.MIN_INTERVAL_DAYS,
+                CustomScheduleSpec.MAX_INTERVAL_DAYS,
+            )
 
-        val activeDaysCount: Int
-        val isActiveDayIndex: (Int) -> Boolean
-        when (val r = spec.recurrence) {
-            DoseRecurrence.Daily -> {
-                activeDaysCount = safeDays
-                isActiveDayIndex = { true }
-            }
+        fun isActiveDayIndex(dayIdx: Int): Boolean = when (spec.recurrence) {
+            DoseRecurrence.Daily -> true
             is DoseRecurrence.IntervalDays -> {
-                val step = r.intervalDays.coerceIn(
-                    CustomScheduleSpec.MIN_INTERVAL_DAYS,
-                    CustomScheduleSpec.MAX_INTERVAL_DAYS,
-                )
-                activeDaysCount = ((safeDays - 1) / step) + 1
-                isActiveDayIndex = { dayIdx -> dayIdx >= 0 && dayIdx % step == 0 }
+                val step = intervalStep ?: 1
+                dayIdx >= 0 && dayIdx % step == 0
             }
-            is DoseRecurrence.Weekly -> {
-                val safeWeekdays = r.weekdays
-                    .filter { it in 0..6 }
-                    .toSet()
-                    .ifEmpty { setOf(dayOfWeekSunday0(startEpochDay)) }
-                val matchedInWindow = (0 until safeDays).count { dayIdx ->
-                    dayOfWeekSunday0(startEpochDay + dayIdx.toLong()) in safeWeekdays
-                }
-                activeDaysCount = matchedInWindow.coerceAtLeast(1)
-                isActiveDayIndex = { dayIdx ->
-                    dayIdx >= 0 && dayOfWeekSunday0(startEpochDay + dayIdx.toLong()) in safeWeekdays
-                }
-            }
+            is DoseRecurrence.Weekly ->
+                dayIdx >= 0 && dayOfWeekSunday0(startEpochDay + dayIdx.toLong()) in (safeWeekdays ?: emptySet())
         }
-        val safeTotal = (activeDaysCount * safeDaily).coerceAtLeast(1)
-        val cutoff = maxOf(now, earliestAllowed)
-        val extraCutoffDays = ((cutoff - dayStart).coerceAtLeast(0L) / MINUTES_PER_DAY).toInt()
-        val maxSearchDays = safeDays + extraCutoffDays + CustomScheduleSpec.MAX_INTERVAL_DAYS + MAX_WEEKDAY_LOOKAHEAD_DAYS
 
+        val cutoff = maxOf(now, earliestAllowed)
         val alarms = mutableListOf<EpochMinute>()
-        var dayIdx = 0
-        while (alarms.size < safeTotal && dayIdx <= maxSearchDays) {
-            if (isActiveDayIndex(dayIdx)) {
+        val safeTotal: Int
+        if (isUnlimited) {
+            safeTotal = 0
+            val maxUnlimitedSlots = safeDays * CustomScheduleSpec.MAX_DAILY_COUNT
+            for (dayIdx in 0 until safeDays) {
+                if (!isActiveDayIndex(dayIdx)) continue
                 val dayFromToday = safeStartOffset + dayIdx
                 for (timeOfDay in safeTimes) {
-                    if (alarms.size >= safeTotal) break
+                    if (alarms.size >= maxUnlimitedSlots) break
                     val candidate = dayStart + dayFromToday.days + timeOfDay
                     if (candidate < cutoff) continue
                     alarms += candidate
                 }
             }
-            dayIdx++
+            if (alarms.isEmpty()) {
+                val fallbackSearchDays = CustomScheduleSpec.MAX_INTERVAL_DAYS + MAX_WEEKDAY_LOOKAHEAD_DAYS
+                var dayIdx = safeDays
+                while (alarms.isEmpty() && dayIdx <= safeDays + fallbackSearchDays) {
+                    if (isActiveDayIndex(dayIdx)) {
+                        val dayFromToday = safeStartOffset + dayIdx
+                        for (timeOfDay in safeTimes) {
+                            val candidate = dayStart + dayFromToday.days + timeOfDay
+                            if (candidate >= cutoff) {
+                                alarms += candidate
+                                break
+                            }
+                        }
+                    }
+                    dayIdx++
+                }
+            }
+        } else {
+            val activeDaysCount = when (spec.recurrence) {
+                DoseRecurrence.Daily -> safeDays
+                is DoseRecurrence.IntervalDays -> {
+                    val step = intervalStep ?: 1
+                    ((safeDays - 1) / step) + 1
+                }
+                is DoseRecurrence.Weekly -> {
+                    (0 until safeDays).count { dayIdx -> isActiveDayIndex(dayIdx) }.coerceAtLeast(1)
+                }
+            }
+            safeTotal = (activeDaysCount * safeDaily).coerceAtLeast(1)
+            val extraCutoffDays = ((cutoff - dayStart).coerceAtLeast(0L) / MINUTES_PER_DAY).toInt()
+            val maxSearchDays = safeDays + extraCutoffDays + CustomScheduleSpec.MAX_INTERVAL_DAYS + MAX_WEEKDAY_LOOKAHEAD_DAYS
+
+            var dayIdx = 0
+            while (alarms.size < safeTotal && dayIdx <= maxSearchDays) {
+                if (isActiveDayIndex(dayIdx)) {
+                    val dayFromToday = safeStartOffset + dayIdx
+                    for (timeOfDay in safeTimes) {
+                        if (alarms.size >= safeTotal) break
+                        val candidate = dayStart + dayFromToday.days + timeOfDay
+                        if (candidate < cutoff) continue
+                        alarms += candidate
+                    }
+                }
+                dayIdx++
+            }
         }
         if (alarms.isEmpty()) {
             alarms += cutoff
         }
 
         val firstDayTime = resolveLocalDayTime(alarms.first(), dayStart)
-        val lastDayTime = resolveLocalDayTime(alarms.last(), dayStart)
         val firstLabel = "${formatRelativeDayPrefix(firstDayTime.dayDelta)} ${
             formatMinuteOfDayKorean(firstDayTime.timeOfDay.inWholeMinutes.toInt())
         }(1회)"
-        val completionLabel = "${formatRelativeDayPrefix(lastDayTime.dayDelta)} ${
-            mealNameForTime(lastDayTime.timeOfDay)
-        }(${safeTotal}회)"
+        val completionLabel = if (isUnlimited) {
+            "무제한 (계속 반복)"
+        } else {
+            val lastDayTime = resolveLocalDayTime(alarms.last(), dayStart)
+            "${formatRelativeDayPrefix(lastDayTime.dayDelta)} ${
+                mealNameForTime(lastDayTime.timeOfDay)
+            }(${safeTotal}회)"
+        }
 
         return DoseAlarmPlan(
             firstSlot = when (firstDayTime.dayDelta) {
@@ -313,6 +348,106 @@ object DoseScheduleCalculator {
             firstDoseLabel = firstLabel,
             completionLabel = completionLabel,
         )
+    }
+
+    fun buildUnlimitedRefillAlarms(
+        spec: CustomScheduleSpec,
+        lastScheduledAt: EpochMinute?,
+        now: EpochMinute,
+        localHourMinute: Pair<Int, Int>,
+        lastTakenAt: EpochMinute? = null,
+        horizonDays: Int = CustomScheduleSpec.UNLIMITED_ROLLING_HORIZON_DAYS,
+        refillThresholdDays: Int = CustomScheduleSpec.UNLIMITED_REFILL_THRESHOLD_DAYS,
+    ): List<EpochMinute> {
+        if (!spec.isUnlimited) return emptyList()
+        val safeHorizon = horizonDays.coerceAtLeast(1)
+        val safeThreshold = refillThresholdDays.coerceIn(1, safeHorizon)
+        val safeTimes = normalizeDailyTimes(spec)
+        val (dayStart, _) = resolveLocalDayAnchor(now, localHourMinute)
+        val todayEpochDay = resolveTodayEpochDay(now, localHourMinute)
+        val lastDay = lastScheduledAt?.let { slot ->
+            todayEpochDay + (slot - dayStart).floorDiv(MINUTES_PER_DAY)
+        }
+        if (lastDay != null && lastDay >= todayEpochDay + safeThreshold.toLong()) {
+            return emptyList()
+        }
+
+        val horizonEndDay = todayEpochDay + safeHorizon.toLong() - 1L
+        val cutoff = maxOf(now, lastScheduledAt?.let { EpochMinute(it.value + 1L) } ?: now)
+        val firstCandidateDay = maxOf(todayEpochDay, lastDay ?: todayEpochDay)
+        val anchorDay = lastDay ?: todayEpochDay
+        val safeWeekdays = (spec.recurrence as? DoseRecurrence.Weekly)
+            ?.weekdays
+            ?.filter { it in 0..6 }
+            ?.toSet()
+            ?.ifEmpty { setOf(dayOfWeekSunday0(todayEpochDay)) }
+        val intervalStep = (spec.recurrence as? DoseRecurrence.IntervalDays)
+            ?.intervalDays
+            ?.coerceIn(
+                CustomScheduleSpec.MIN_INTERVAL_DAYS,
+                CustomScheduleSpec.MAX_INTERVAL_DAYS,
+            )
+            ?.toLong()
+
+        fun isActiveDay(day: Long): Boolean = when (spec.recurrence) {
+            DoseRecurrence.Daily -> true
+            is DoseRecurrence.Weekly -> dayOfWeekSunday0(day) in (safeWeekdays ?: emptySet())
+            is DoseRecurrence.IntervalDays -> {
+                val step = intervalStep ?: 1L
+                val diff = day - anchorDay
+                diff >= 0L && diff % step == 0L
+            }
+        }
+
+        val maxSlots = safeHorizon * CustomScheduleSpec.MAX_DAILY_COUNT
+        val result = mutableListOf<EpochMinute>()
+        var day = firstCandidateDay
+        while (day <= horizonEndDay && result.size < maxSlots) {
+            if (isActiveDay(day)) {
+                val dayDelta = day - todayEpochDay
+                for (timeOfDay in safeTimes) {
+                    if (result.size >= maxSlots) break
+                    val candidate = dayStart + dayDelta.days + timeOfDay
+                    if (candidate >= cutoff) {
+                        result += candidate
+                    }
+                }
+            }
+            day += 1L
+        }
+        if (lastTakenAt != null && result.isNotEmpty()) {
+            var prevTime: EpochMinute = lastTakenAt
+            for (i in result.indices) {
+                val adjusted = shiftNextAlarmIfTooClose(
+                    takenAt = prevTime,
+                    scheduledNext = result[i],
+                    dailyCount = safeTimes.size,
+                )
+                if (adjusted <= result[i]) {
+                    break
+                }
+                result[i] = adjusted
+                prevTime = adjusted
+            }
+        }
+        return result
+    }
+
+    private fun normalizeDailyTimes(spec: CustomScheduleSpec): List<Duration> =
+        spec.dailyTimesMinuteOfDay
+            .map { it.coerceIn(0, (MINUTES_PER_DAY - 1L).toInt()).minutes }
+            .distinct()
+            .sorted()
+            .ifEmpty { listOf(MORNING_TIME) }
+            .take(CustomScheduleSpec.MAX_DAILY_COUNT)
+
+    private fun resolveTodayEpochDay(
+        now: EpochMinute,
+        localHourMinute: Pair<Int, Int>?,
+    ): Long = if (localHourMinute != null) {
+        todayLocalEpochDay(now, localHourMinute)
+    } else {
+        now.value.floorDiv(MINUTES_PER_DAY)
     }
 
     fun formatRecurrenceSummary(spec: CustomScheduleSpec): String {

@@ -23,6 +23,7 @@ import platform.UserNotifications.UNUserNotificationCenterDelegateProtocol
 import platform.darwin.NSObject
 import zero.pilllight.core.model.EpochMinute
 import zero.pilllight.core.model.PendingAlarmAlert
+import zero.pilllight.core.mvi.ClockProvider
 import zero.pilllight.domain.usecase.CompleteAlarmSlotUseCase
 import zero.pilllight.domain.usecase.SnoozeAlarmSlotUseCase
 
@@ -30,6 +31,7 @@ import zero.pilllight.domain.usecase.SnoozeAlarmSlotUseCase
 class IosNotificationDelegate(
     private val completeAlarmSlotUseCase: CompleteAlarmSlotUseCase,
     private val snoozeAlarmSlotUseCase: SnoozeAlarmSlotUseCase,
+    private val clockProvider: ClockProvider,
 ) : NSObject(), UNUserNotificationCenterDelegateProtocol {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -70,7 +72,13 @@ class IosNotificationDelegate(
         when (didReceiveNotificationResponse.actionIdentifier) {
             IosAlarmScheduler.ACTION_TAKE_NOW -> {
                 scope.launch {
-                    runCatching { completeAlarmSlotUseCase(scheduledAt = scheduledAt, takenAt = nowMin) }
+                    runCatching {
+                        completeAlarmSlotUseCase(
+                            scheduledAt = scheduledAt,
+                            takenAt = nowMin,
+                            localHourMinute = clockProvider.currentHourMinute(),
+                        )
+                    }
                     withContext(Dispatchers.Main) { withCompletionHandler() }
                 }
             }

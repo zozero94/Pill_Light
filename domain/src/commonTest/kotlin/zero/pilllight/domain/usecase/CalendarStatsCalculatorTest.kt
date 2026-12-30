@@ -131,4 +131,59 @@ class CalendarStatsCalculatorTest {
         assertEquals(0, futureStats.elapsedScheduledDoses)
         assertEquals(0, futureStats.completionRatePercent)
     }
+
+    @Test
+    fun ninetyDayFutureUnlimitedPendingSlotsDoNotDistortMonthlyStatsOrStreak() {
+        val futureUnlimited = (1L..90L).map { dayOffset ->
+            record(dayOffset = dayOffset, hour = 8, status = DoseScheduleStatus.PENDING).copy(totalDoses = 0)
+        }
+        val records = listOf(
+            record(dayOffset = -2, hour = 8, status = DoseScheduleStatus.TAKEN).copy(totalDoses = 0),
+            record(dayOffset = -1, hour = 8, status = DoseScheduleStatus.TAKEN).copy(totalDoses = 0),
+            record(dayOffset = 0, hour = 8, status = DoseScheduleStatus.TAKEN).copy(totalDoses = 0),
+        ) + futureUnlimited
+        val monthDays = CalendarStatsCalculator.buildDaySummaries(
+            dayRange = CalendarStatsCalculator.monthDayRange(2026, 12),
+            records = records,
+            todayEpochDay = todayEpochDay,
+            todayStart = todayStart,
+        )
+        val stats = CalendarStatsCalculator.computeMonthlyStats(
+            monthDays = monthDays,
+            monthRecords = records,
+            streakRecords = records,
+            now = todayStart + 12.hours,
+            todayEpochDay = todayEpochDay,
+            todayStart = todayStart,
+        )
+        assertEquals(100, stats.completionRatePercent)
+        assertEquals(3, stats.streakDays)
+        assertEquals(3, stats.elapsedScheduledDoses)
+    }
+
+    @Test
+    fun pastMissedUnlimitedSlotLowersCompletionRateAndBreaksStreak() {
+        val records = listOf(
+            record(dayOffset = -2, hour = 8, status = DoseScheduleStatus.TAKEN).copy(totalDoses = 0),
+            record(dayOffset = -1, hour = 8, status = DoseScheduleStatus.PENDING).copy(totalDoses = 0),
+            record(dayOffset = 0, hour = 8, status = DoseScheduleStatus.TAKEN).copy(totalDoses = 0),
+        )
+        val monthDays = CalendarStatsCalculator.buildDaySummaries(
+            dayRange = CalendarStatsCalculator.monthDayRange(2026, 12),
+            records = records,
+            todayEpochDay = todayEpochDay,
+            todayStart = todayStart,
+        )
+        val stats = CalendarStatsCalculator.computeMonthlyStats(
+            monthDays = monthDays,
+            monthRecords = records,
+            streakRecords = records,
+            now = todayStart + 12.hours,
+            todayEpochDay = todayEpochDay,
+            todayStart = todayStart,
+        )
+        assertEquals(3, stats.elapsedScheduledDoses)
+        assertEquals(67, stats.completionRatePercent)
+        assertEquals(1, stats.streakDays)
+    }
 }

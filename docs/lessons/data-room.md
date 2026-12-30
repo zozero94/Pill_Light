@@ -13,3 +13,4 @@
 7. **iOS `pill_light.db` 백업 제외:** 건강 데이터 보호 및 SQLite WAL iCloud 백업 손상을 막기 위해 Android `allowBackup=false`와 맞춰 `NSURLIsExcludedFromBackupKey=true`를 설정한다.
 8. **건강기능식품(`HTFS_*`) DUR 오탐 제외:** 건강기능식품은 `ingredientName`에 제조사명, `efficacyGroup`에 `'영양제'`가 저장된다. 성분 토큰·효능군 중복 DUR 검사에서 둘 다 제외해 같은 브랜드의 무관한 영양제 오탐을 막는다.
 9. **DUR 병용금기 시 `safeDrugs` 기준 일정 일관성:** `hasBlockingConflicts` 때문에 `safeDrugs`만 등록하는 경우 `hasMixedDrugDosages` 배너뿐 아니라 대표 일정·`alarmPlan`·CTA 일수도 동일한 `safeDrugs` 기준으로 계산한다. `replaceRecognizedDrug`도 `removeRecognizedDrug`와 마찬가지로 `alarmPlan` 재계산과 안내 다이얼로그 자동 닫기를 공유한다.
+10. **무제한 롤링 리필 시각 기준 분리:** `ResyncUpcomingAlarmsUseCase`에 다음 알람 조회용 `now + 1L`과 현재 시각의 `localHourMinute`를 함께 넘기면 `dayStart`가 +1분 이상 밀려 90일치 리필 알람이 어긋난다. 리필 전용 `refillNow` 파라미터로 `localHourMinute`와 같은 순간을 전달하고, 집계 쿼리(`PrescriptionScheduleStats`)로 과거 `TAKEN` 행 전수 로드를 피하며, `ToggleAlarm(false)` 시 병합 카드는 `scheduleSpec = null`로 처방별 원본 스펙을 보존한다.

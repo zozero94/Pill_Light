@@ -32,8 +32,15 @@ class AlarmResyncReceiver : BroadcastReceiver() {
             try {
                 withTimeoutOrNull(AlarmConstants.RECEIVER_TIMEOUT_MS) {
                     AlarmChannelInitializer.ensureChannels(context)
-                    val nowMin = EpochMinute((System.currentTimeMillis() / 60_000L) + 1L)
-                    runCatching { app.appComponent.resyncUpcomingAlarmsUseCase(nowMin) }
+                    val currentMin = EpochMinute(System.currentTimeMillis() / 60_000L)
+                    val nowMin = EpochMinute(currentMin.value + 1L)
+                    runCatching {
+                        app.appComponent.resyncUpcomingAlarmsUseCase(
+                            now = nowMin,
+                            localHourMinute = app.appComponent.clockProvider.currentHourMinute(),
+                            refillNow = currentMin,
+                        )
+                    }
                 }
             } catch (error: Throwable) {
                 Timber.e(error, "AlarmResyncReceiver failed")

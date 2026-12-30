@@ -1261,4 +1261,51 @@ class HomeViewModelTest {
 
         assertEquals(vm.state.value.todayEpochDay, vm.state.value.selectedEpochDay)
     }
+
+    @Test
+    fun unlimitedCardRendersDoseRoundWithoutDenominatorAndRefillsLowBufferOnLaunch() = runTest(dispatcher) {
+        val todayStart = EpochMinute(20_800L * 1440L)
+        val slot0 = todayStart + 8 * 60L
+        val unlimitedSpec = zero.pilllight.core.model.CustomScheduleSpec(
+            startDayOffset = 0,
+            dailyTimesMinuteOfDay = listOf(8 * 60),
+            duration = zero.pilllight.core.model.ScheduleDuration.Unlimited,
+        )
+        val medRepo = FakeMedicationRepository()
+        val alarmScheduler = FakeAlarmScheduler()
+        medRepo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("u-home"),
+                    prescriptionId = PrescriptionId("rx-u-home"),
+                    drug = DrugSummary(ItemSeq("1"), "매일혈압약"),
+                    schedule = DosageSchedule.Scheduled(1, 1, 0, slot0),
+                    customScheduleSpec = unlimitedSpec,
+                ),
+            ),
+            alarmEpochMinutes = listOf(slot0),
+        )
+        val vm = HomeViewModel(
+            medicationRepository = medRepo,
+            alarmScheduler = alarmScheduler,
+            clockProvider = FakeClockProvider(epochMinutes = todayStart + 7 * 60L, hour = 7, minute = 0),
+            calendarDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+
+        val firstCard = vm.state.value.doseCards.first()
+        assertTrue(firstCard.subtitle.endsWith("1회차"), "Expected '1회차' suffix, got: ${firstCard.subtitle}")
+        assertFalse(firstCard.subtitle.contains("/1회"))
+        assertTrue(firstCard.remainingDoses > 0)
+        assertEquals(0, firstCard.totalDoses)
+        assertEquals(30, alarmScheduler.syncedUnifiedSlots.last().size)
+        assertEquals(90, medRepo.getActiveMedications().single().scheduledOrNull?.remainingDoses)
+
+        // Taking slot triggers resync without turning unlimited into completed
+        vm.onIntent(HomeIntent.TakeDoseNow)
+        advanceUntilIdle()
+        assertFalse(medRepo.getActiveMedications().single().isCompleted)
+        val pastCard = vm.state.value.doseCards.first { it.status == DoseCardStatus.PAST }
+        assertTrue(pastCard.subtitle.endsWith("1회차"), "Expected past '1회차', got: ${pastCard.subtitle}")
+    }
 }

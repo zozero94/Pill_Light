@@ -93,7 +93,13 @@ class AlarmTriggerReceiver : BroadcastReceiver() {
                     // Advance past the current slot (+1 min) so the just-triggered PENDING slot never loops at now+1s.
                     val nowMin = System.currentTimeMillis() / 60_000L
                     val nextFrom = EpochMinute(maxOf(nowMin, scheduledAt.value) + 1L)
-                    runCatching { app.appComponent.resyncUpcomingAlarmsUseCase(nextFrom) }
+                    runCatching {
+                        app.appComponent.resyncUpcomingAlarmsUseCase(
+                            now = nextFrom,
+                            localHourMinute = app.appComponent.clockProvider.currentHourMinute(),
+                            refillNow = EpochMinute(nowMin),
+                        )
+                    }
                 }
             } catch (error: Throwable) {
                 Timber.e(error, "AlarmTriggerReceiver failed")

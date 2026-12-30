@@ -39,6 +39,7 @@ class AlarmActionReceiver : BroadcastReceiver() {
                                 app.appComponent.completeAlarmSlotUseCase(
                                     scheduledAt = scheduledAt,
                                     takenAt = nowMin,
+                                    localHourMinute = app.appComponent.clockProvider.currentHourMinute(),
                                 )
                             }.onFailure { error ->
                                 AnalyticsRegistry.current().recordNonFatal(

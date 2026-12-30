@@ -66,7 +66,7 @@ class DebugSeedUseCase(
         localHourMinute: Pair<Int, Int>,
     ): String = when (preset) {
         DebugSeedPreset.BASIC_DAILY -> seedBasicDaily(now, localHourMinute)
-        DebugSeedPreset.DUR_CONFLICT -> seedDurConflict(now)
+        DebugSeedPreset.DUR_CONFLICT -> seedDurConflict(now, localHourMinute)
         DebugSeedPreset.THIRTY_DAY_HISTORY -> seedThirtyDayHistory(now, localHourMinute)
     }
 
@@ -191,11 +191,18 @@ class DebugSeedUseCase(
             now = now,
         )
 
-        resyncUpcomingAlarmsUseCase(EpochMinute(now.value + 1L))
+        resyncUpcomingAlarmsUseCase(
+            now = EpochMinute(now.value + 1L),
+            localHourMinute = localHourMinute,
+            refillNow = now,
+        )
         return "기본 복약 세트를 주입했어요 (약봉투 2 · PRN 1 · 폴더 2)"
     }
 
-    private suspend fun seedDurConflict(now: EpochMinute): String {
+    private suspend fun seedDurConflict(
+        now: EpochMinute,
+        localHourMinute: Pair<Int, Int>,
+    ): String {
         val catalog = drugCatalogRepository.getAllDrugs()
         val aspirin = findOrFallback(catalog, "202100007", FALLBACK_ASPIRIN)
         val tylenol = findOrFallback(catalog, "202100001", FALLBACK_TYLENOL)
@@ -225,7 +232,11 @@ class DebugSeedUseCase(
             alarmEpochMinutes = listOf(slot1, slot2),
             mealRelation = "식후 30분",
         )
-        resyncUpcomingAlarmsUseCase(EpochMinute(now.value + 1L))
+        resyncUpcomingAlarmsUseCase(
+            now = EpochMinute(now.value + 1L),
+            localHourMinute = localHourMinute,
+            refillNow = now,
+        )
         return "아스피린·타이레놀 등록 완료 (이부프로펜=빨강, 코대원=노랑)"
     }
 
@@ -310,7 +321,11 @@ class DebugSeedUseCase(
             completedAt = EpochMinute(now.value - (5L * MINUTES_PER_DAY)),
         )
 
-        resyncUpcomingAlarmsUseCase(EpochMinute(now.value + 1L))
+        resyncUpcomingAlarmsUseCase(
+            now = EpochMinute(now.value + 1L),
+            localHourMinute = localHourMinute,
+            refillNow = now,
+        )
         return "30일 캘린더 이력을 주입했어요 (완료 약봉투 1개 포함)"
     }
 

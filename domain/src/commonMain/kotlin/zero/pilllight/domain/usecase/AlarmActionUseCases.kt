@@ -48,6 +48,7 @@ class CompleteAlarmSlotUseCase(
     suspend operator fun invoke(
         scheduledAt: EpochMinute,
         takenAt: EpochMinute,
+        localHourMinute: Pair<Int, Int>,
     ): TakeDoseOutcome = withContext(NonCancellable) {
         val outcome = medicationRepository.takeTimelineSlot(
             scheduledAt = scheduledAt,
@@ -55,6 +56,10 @@ class CompleteAlarmSlotUseCase(
         )
         alarmScheduler.cancelSlotAlarmAndNotification(scheduledAt)
         if (outcome.takenScheduleCount > 0) {
+            medicationRepository.refillUnlimitedSchedulesIfNeeded(
+                now = takenAt,
+                localHourMinute = localHourMinute,
+            )
             outcome.shiftedAlarms.forEach { (rxId, adjustedMinute) ->
                 alarmScheduler.rescheduleNextAlarm(rxId, adjustedMinute)
             }
@@ -93,7 +98,16 @@ class ResyncUpcomingAlarmsUseCase(
     suspend operator fun invoke(
         now: EpochMinute,
         limit: Int = DEFAULT_UPCOMING_LIMIT,
+        localHourMinute: Pair<Int, Int>,
+        refillUnlimited: Boolean = true,
+        refillNow: EpochMinute = now,
     ): List<EpochMinute> = withContext(NonCancellable) {
+        if (refillUnlimited) {
+            medicationRepository.refillUnlimitedSchedulesIfNeeded(
+                now = refillNow,
+                localHourMinute = localHourMinute,
+            )
+        }
         val snoozedSlots = alarmScheduler.getScheduledSnoozeSlots()
         for (snoozedSlot in snoozedSlots) {
             val slot = medicationRepository.loadTimelineSlotAt(snoozedSlot)

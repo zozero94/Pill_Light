@@ -94,6 +94,7 @@ data class ScheduleWindowPreview(
     val startEpochDay: Long,
     val endEpochDay: Long,
     val totalDoses: Int,
+    val isUnlimited: Boolean = false,
 )
 
 /**
@@ -103,7 +104,15 @@ data class ScheduleWindowPreview(
 fun CustomScheduleSpec.evaluateWindowPreview(todayEpochDay: Long): ScheduleWindowPreview {
     val safeStartOffset = startDayOffset.coerceIn(0, CustomScheduleSpec.MAX_START_DAY_OFFSET)
     val startDay = todayEpochDay + safeStartOffset.toLong()
-    val safeDays = totalDays.coerceIn(1, CustomScheduleSpec.MAX_TOTAL_DAYS)
+    if (isUnlimited) {
+        return ScheduleWindowPreview(
+            startEpochDay = startDay,
+            endEpochDay = startDay,
+            totalDoses = 0,
+            isUnlimited = true,
+        )
+    }
+    val safeDays = effectiveFixedDays
     val safeDaily = dailyTimesMinuteOfDay
         .map { ((it % MINUTES_IN_DAY_INT) + MINUTES_IN_DAY_INT) % MINUTES_IN_DAY_INT }
         .distinct()

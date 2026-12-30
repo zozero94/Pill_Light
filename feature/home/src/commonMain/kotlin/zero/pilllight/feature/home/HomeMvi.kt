@@ -115,6 +115,7 @@ import zero.pilllight.domain.repository.AlarmScheduler
 import zero.pilllight.domain.repository.MedicationRepository
 import zero.pilllight.domain.usecase.CalendarStatsCalculator
 import zero.pilllight.domain.usecase.CompleteAlarmSlotUseCase
+import zero.pilllight.domain.usecase.ResyncUpcomingAlarmsUseCase
 import zero.pilllight.domain.usecase.DEFAULT_COLLAPSED_DRUG_LIMIT
 import zero.pilllight.domain.usecase.formatCombinedBagTitle
 import zero.pilllight.domain.usecase.DoseScheduleCalculator
@@ -285,6 +286,8 @@ class HomeViewModel(
     private val calendarDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val completeAlarmSlotUseCase: CompleteAlarmSlotUseCase =
         CompleteAlarmSlotUseCase(medicationRepository, alarmScheduler),
+    private val resyncUpcomingAlarmsUseCase: ResyncUpcomingAlarmsUseCase =
+        ResyncUpcomingAlarmsUseCase(medicationRepository, alarmScheduler),
 ) : MviViewModel<HomeUiState, HomeIntent, HomeEffect>(HomeUiState()) {
 
     private var loadedSlots: List<DoseTimelineSlot> = emptyList()
@@ -301,6 +304,9 @@ class HomeViewModel(
 
     init {
         viewModelScope.launch {
+            refillAndResyncUnlimitedIfNeeded()
+        }
+        viewModelScope.launch {
             combine(
                 medicationRepository.observeActiveMedications(),
                 medicationRepository.observeTimelineChanges(),
@@ -310,11 +316,34 @@ class HomeViewModel(
         }
     }
 
+    private suspend fun refillAndResyncUnlimitedIfNeeded() {
+        try {
+            val nowMin = clockProvider.nowEpochMinutes()
+            val localHm = clockProvider.currentHourMinute()
+            val added = medicationRepository.refillUnlimitedSchedulesIfNeeded(
+                now = nowMin,
+                localHourMinute = localHm,
+            )
+            if (added > 0) {
+                resyncUpcomingAlarmsUseCase(
+                    now = nowMin,
+                    localHourMinute = localHm,
+                    refillUnlimited = false,
+                )
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            // Best-effort rolling refill should never crash Home loading.
+        }
+    }
+
     override fun onIntent(intent: HomeIntent) {
         when (intent) {
             HomeIntent.Load -> {
                 preservedFocusMinute = null
                 viewModelScope.launch {
+                    refillAndResyncUnlimitedIfNeeded()
                     val list = medicationRepository.getActiveMedications()
                     reloadInitialWindow(list, timelineVersion = null)
                 }
@@ -797,6 +826,7 @@ class HomeViewModel(
                 val outcome = completeAlarmSlotUseCase(
                     scheduledAt = activeCard.scheduledAt,
                     takenAt = nowMin,
+                    localHourMinute = clockProvider.currentHourMinute(),
                 )
                 if (outcome.takenScheduleCount == 0) return@launch
                 updateState {
@@ -918,11 +948,17 @@ class HomeViewModel(
             val primarySchedule = visibleSchedules.first()
             val distinctRxIds = visibleSchedules.map { it.prescriptionId }.distinct()
             val distinctRxCount = distinctRxIds.size
-            val totalDoses = primarySchedule.totalDoses.coerceAtLeast(1)
-            val remainingAtSlot = if (slot.isAllTaken) {
-                0
+            val isUnlimitedSlot = primarySchedule.totalDoses <= 0
+            val totalDoses = if (isUnlimitedSlot) 0 else primarySchedule.totalDoses.coerceAtLeast(1)
+            val remainingAtSlot = when {
+                slot.isAllTaken -> 0
+                isUnlimitedSlot -> 1
+                else -> (totalDoses - primarySchedule.doseNumber + 1).coerceAtLeast(1)
+            }
+            val doseLabel = if (isUnlimitedSlot) {
+                "${primarySchedule.doseNumber}회차"
             } else {
-                (totalDoses - primarySchedule.doseNumber + 1).coerceAtLeast(1)
+                "${primarySchedule.doseNumber}/${totalDoses}회"
             }
             val slotTimeLabel = DoseScheduleCalculator.formatSlotScheduleLabel(
                 slotAt = slot.scheduledAt,
@@ -950,21 +986,14 @@ class HomeViewModel(
                     if (distinctRxCount > 1) {
                         "$takenLabel · 총 ${slot.drugs.size}종"
                     } else {
-                        "$takenLabel · ${primarySchedule.doseNumber}/${totalDoses}회"
+                        "$takenLabel · $doseLabel"
                     }
                 }
-                DoseCardStatus.ACTIVE -> {
+                DoseCardStatus.ACTIVE, DoseCardStatus.UPCOMING -> {
                     if (distinctRxCount > 1) {
                         "$slotTimeLabel · $mealRelation · 총 ${slot.drugs.size}종"
                     } else {
-                        "$slotTimeLabel · $mealRelation · ${primarySchedule.doseNumber}/${totalDoses}회"
-                    }
-                }
-                DoseCardStatus.UPCOMING -> {
-                    if (distinctRxCount > 1) {
-                        "$slotTimeLabel · $mealRelation · 총 ${slot.drugs.size}종"
-                    } else {
-                        "$slotTimeLabel · $mealRelation · ${primarySchedule.doseNumber}/${totalDoses}회"
+                        "$slotTimeLabel · $mealRelation · $doseLabel"
                     }
                 }
             }

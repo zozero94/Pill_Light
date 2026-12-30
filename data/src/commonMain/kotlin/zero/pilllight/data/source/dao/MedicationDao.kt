@@ -23,6 +23,7 @@ import zero.pilllight.data.source.entity.ActiveMedicationEntity
 import zero.pilllight.data.source.entity.AppMetaEntity
 import zero.pilllight.data.source.entity.BagFolderEntity
 import zero.pilllight.data.source.entity.DoseScheduleEntity
+import zero.pilllight.data.source.entity.decodeScheduleSpecJson
 import zero.pilllight.domain.usecase.DoseScheduleCalculator
 import zero.pilllight.domain.usecase.isDuplicateDrugFields
 
@@ -51,6 +52,21 @@ interface MedicationDao {
 
     @Query("SELECT MIN(scheduledEpochMinute) FROM dose_schedule WHERE status = 'PENDING'")
     suspend fun findFirstPendingSlotMinute(): Long?
+
+    @Query(
+        "SELECT prescriptionId, " +
+            "SUM(CASE WHEN status = 'PENDING' THEN 1 ELSE 0 END) AS pendingCount, " +
+            "MIN(CASE WHEN status = 'PENDING' THEN scheduledEpochMinute ELSE NULL END) AS minPendingEpochMinute, " +
+            "MAX(scheduledEpochMinute) AS maxScheduledEpochMinute, " +
+            "MAX(doseNumber) AS maxDoseNumber, " +
+            "MAX(CASE WHEN status = 'TAKEN' THEN COALESCE(takenAtEpochMinute, scheduledEpochMinute) ELSE NULL END) AS maxTakenAtEpochMinute " +
+            "FROM dose_schedule " +
+            "WHERE prescriptionId IN (:prescriptionIds) " +
+            "GROUP BY prescriptionId",
+    )
+    suspend fun getScheduleStatsForPrescriptions(
+        prescriptionIds: List<String>,
+    ): List<PrescriptionScheduleStats>
 
     @Query(
         "SELECT DISTINCT scheduledEpochMinute FROM dose_schedule " +
@@ -225,7 +241,8 @@ interface MedicationDao {
 
             val exactRemainingCount = remainingPending.size
             for (med in medsByRx[rxId].orEmpty()) {
-                val justCompleted = exactRemainingCount == 0 && med.alarmEnabled
+                val isUnlimited = med.isUnlimitedEntity()
+                val justCompleted = exactRemainingCount == 0 && med.alarmEnabled && !isUnlimited
                 updatedMedications += med.copy(
                     remainingDoses = exactRemainingCount,
                     nextAlarmEpochMinute = nextAlarmMinute,
@@ -335,13 +352,15 @@ interface MedicationDao {
                 ?.scheduledEpochMinute
             val remainingTaken = takenByRx[rxId].orEmpty()
             val latestTakenMinute = remainingTaken.maxOfOrNull { it.takenAtEpochMinute ?: it.scheduledEpochMinute }
-            val exactTotalDoses = remainingTaken.size + exactRemainingCount
+            val rxMeds = medsByRx[rxId].orEmpty()
+            val isUnlimitedRx = rxMeds.any { it.isUnlimitedEntity() }
+            val exactTotalDoses = if (isUnlimitedRx) 0 else remainingTaken.size + exactRemainingCount
             if (nextFuturePendingMinute != null) {
                 restoredNextAlarms[PrescriptionId(rxId)] = EpochMinute(nextFuturePendingMinute)
             }
 
             // Reconcile doseNumber/totalDoses when prior schedule truncation (early complete / alarm off) shrank rows
-            if (exactTotalDoses > 0) {
+            if (isUnlimitedRx || exactTotalDoses > 0) {
                 val orderedAll = (remainingTaken + remainingPending)
                     .sortedWith(compareBy({ it.scheduledEpochMinute }, { it.doseNumber }, { it.id }))
                 orderedAll.forEachIndexed { idx, row ->
@@ -360,7 +379,7 @@ interface MedicationDao {
                 ?.takeIf { it.isNotBlank() && it != "필요시 복용" }
                 ?: "식후 30분"
 
-            for (med in medsByRx[rxId].orEmpty()) {
+            for (med in rxMeds) {
                 val wasCompleted = med.completedAtEpochMinute != null ||
                     (med.alarmEnabled && med.totalDoses > 0 && med.remainingDoses <= 0)
                 val nextMealRelation = if (!med.alarmEnabled && med.mealRelation == "필요시 복용") {
@@ -733,6 +752,97 @@ interface MedicationDao {
         )
     }
 
+    @Transaction
+    suspend fun refillUnlimitedSchedulesAtomic(
+        nowEpochMinute: Long,
+        localHour: Int,
+        localMinute: Int,
+    ): Int {
+        val localHm = localHour to localMinute
+        val candidatesWithSpec = getAll().mapNotNull { med ->
+            if (!med.alarmEnabled || med.completedAtEpochMinute != null) return@mapNotNull null
+            val spec = decodeScheduleSpecJson(med.scheduleSpecJson)?.takeIf { it.isUnlimited }
+                ?: return@mapNotNull null
+            med to spec
+        }
+        if (candidatesWithSpec.isEmpty()) return 0
+        val byRx = candidatesWithSpec.groupBy { (med, _) -> med.prescriptionId.ifBlank { med.id } }
+        val statsByRx = byRx.keys.toList()
+            .chunked(400)
+            .flatMap { chunk -> getScheduleStatsForPrescriptions(chunk) }
+            .associateBy { it.prescriptionId }
+        val allNewRows = mutableListOf<DoseScheduleEntity>()
+        val allUpdatedMeds = mutableListOf<ActiveMedicationEntity>()
+        val batchToken = Random.nextLong(0L, Long.MAX_VALUE).toString(36)
+
+        for ((rxId, pairs) in byRx) {
+            val meds = pairs.map { it.first }
+            val spec = pairs.first().second
+            val stats = statsByRx[rxId]
+            val pendingCount = stats?.pendingCount ?: 0
+            val lastScheduledAt = stats?.maxScheduledEpochMinute?.let(::EpochMinute)
+            val lastTakenAt = if (pendingCount == 0) {
+                stats?.maxTakenAtEpochMinute?.let(::EpochMinute)
+            } else {
+                null
+            }
+            val maxDoseNumber = stats?.maxDoseNumber ?: 0
+            val newAlarms = DoseScheduleCalculator.buildUnlimitedRefillAlarms(
+                spec = spec,
+                lastScheduledAt = lastScheduledAt,
+                now = EpochMinute(nowEpochMinute),
+                localHourMinute = localHm,
+                lastTakenAt = lastTakenAt,
+            )
+            if (newAlarms.isEmpty()) continue
+            val mealRelation = meds.first().mealRelation.ifBlank { "식후 30분" }
+            val safeDaily = spec.dailyCount
+            newAlarms.forEachIndexed { idx, min ->
+                val doseNum = maxDoseNumber + idx + 1
+                allNewRows += DoseScheduleEntity(
+                    id = "$rxId-refill-$batchToken-${min.value}-$doseNum",
+                    prescriptionId = rxId,
+                    doseNumber = doseNum,
+                    totalDoses = 0,
+                    dailyCount = safeDaily,
+                    mealRelation = mealRelation,
+                    scheduledEpochMinute = min.value,
+                    status = DoseScheduleStatus.PENDING.name,
+                )
+            }
+            val nextRemaining = pendingCount + newAlarms.size
+            val nextAlarm = listOfNotNull(
+                stats?.minPendingEpochMinute,
+                newAlarms.first().value,
+            ).minOrNull() ?: newAlarms.first().value
+            meds.forEach { med ->
+                allUpdatedMeds += med.copy(
+                    dailyCount = safeDaily,
+                    remainingDoses = nextRemaining,
+                    totalDoses = 0,
+                    nextAlarmEpochMinute = nextAlarm,
+                )
+            }
+        }
+        if (allNewRows.isNotEmpty()) {
+            upsertSchedules(allNewRows)
+            updateMedications(allUpdatedMeds)
+        }
+        return allNewRows.size
+    }
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertMeta(meta: AppMetaEntity)
 }
+
+data class PrescriptionScheduleStats(
+    val prescriptionId: String,
+    val pendingCount: Int,
+    val minPendingEpochMinute: Long?,
+    val maxScheduledEpochMinute: Long?,
+    val maxDoseNumber: Int?,
+    val maxTakenAtEpochMinute: Long?,
+)
+
+private fun ActiveMedicationEntity.isUnlimitedEntity(): Boolean =
+    (alarmEnabled && totalDoses <= 0) || decodeScheduleSpecJson(scheduleSpecJson)?.isUnlimited == true

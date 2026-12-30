@@ -455,6 +455,7 @@ class RoomMedicationRepository(
         val safeDaily = dailyCount.coerceIn(1, CustomScheduleSpec.MAX_DAILY_COUNT)
         val safeAlarms = alarmEpochMinutes.distinct().sorted()
         val resolvedMeal = mealRelation.ifBlank { "식후 30분" }
+        val isUnlimited = totalDoses <= 0 || scheduleSpec?.isUnlimited == true
         val takenByRx = rxIds
             .chunked(SQLITE_IN_CHUNK_SIZE)
             .flatMap { dao.getTakenSchedulesForPrescriptions(it) }
@@ -469,12 +470,12 @@ class RoomMedicationRepository(
                 .orEmpty()
                 .sortedWith(compareBy({ it.scheduledEpochMinute }, { it.doseNumber }, { it.id }))
             val takenCount = takenRows.size
-            val pendingAlarmsForRx = if (takenCount in 1 until safeAlarms.size) {
+            val pendingAlarmsForRx = if (!isUnlimited && takenCount in 1 until safeAlarms.size) {
                 safeAlarms.take((safeAlarms.size - takenCount).coerceAtLeast(1))
             } else {
                 safeAlarms
             }
-            val exactTotalForRx = (takenCount + pendingAlarmsForRx.size).coerceAtLeast(1)
+            val exactTotalForRx = if (isUnlimited) 0 else (takenCount + pendingAlarmsForRx.size).coerceAtLeast(1)
 
             takenRows.forEachIndexed { idx, row ->
                 val expectedDoseNumber = idx + 1
@@ -563,7 +564,8 @@ class RoomMedicationRepository(
                 val safeAlarms = schedule.alarmEpochMinutes.distinct().sorted()
                 val safeDaily = schedule.dailyCount.coerceIn(1, CustomScheduleSpec.MAX_DAILY_COUNT)
                 val safeStart = schedule.startingDoseNumber.coerceAtLeast(1)
-                val safeTotal = (safeStart - 1 + safeAlarms.size).coerceAtLeast(1)
+                val isUnlimited = schedule.totalDoses <= 0 || schedule.scheduleSpec?.isUnlimited == true
+                val safeTotal = if (isUnlimited) 0 else (safeStart - 1 + safeAlarms.size).coerceAtLeast(1)
                 val nextAlarm = safeAlarms.first().value
                 val resolvedMeal = schedule.mealRelation.ifBlank { "식후 30분" }
                 val newSchedules = buildPendingScheduleEntities(
@@ -700,34 +702,54 @@ class RoomMedicationRepository(
         val schedules = mutableListOf<DoseScheduleEntity>()
         val fallbackAlarm = normalizedMeds.first().scheduledOrNull?.nextAlarmAt ?: EpochMinute(0L)
         val safeAlarms = alarmEpochMinutes.ifEmpty { listOf(fallbackAlarm) }
+        val medEntities = mutableListOf<ActiveMedicationEntity>()
         for (rxId in prescriptionIds) {
-            val sampleSchedule = normalizedMeds.first { it.effectivePrescriptionId == rxId }.scheduledOrNull
+            val rxMeds = normalizedMeds.filter { it.effectivePrescriptionId == rxId }
+            val sampleMed = rxMeds.first()
+            val sampleSchedule = sampleMed.scheduledOrNull
+            val isUnlimited = rxMeds.any { it.isUnlimitedSchedule }
             val totalDoses = sampleSchedule?.totalDoses ?: 0
             val remainingDoses = sampleSchedule?.remainingDoses ?: 0
             val dailyCount = sampleSchedule?.dailyCount ?: 1
-            val completedCount = (totalDoses - remainingDoses).coerceIn(0, safeAlarms.size)
+            val completedCount = if (isUnlimited) 0 else (totalDoses - remainingDoses).coerceIn(0, safeAlarms.size)
+            val scheduleTotalDoses = if (isUnlimited) 0 else safeAlarms.size
             safeAlarms.forEachIndexed { idx, epochMin ->
                 val isTaken = idx < completedCount
                 schedules += DoseScheduleEntity(
                     id = "$rxId-dose-${idx + 1}",
                     prescriptionId = rxId.value,
                     doseNumber = idx + 1,
-                    totalDoses = safeAlarms.size,
+                    totalDoses = scheduleTotalDoses,
                     dailyCount = dailyCount,
-                    mealRelation = mealRelation.ifBlank {
-                        normalizedMeds.first { it.effectivePrescriptionId == rxId }.mealRelation
-                    },
+                    mealRelation = mealRelation.ifBlank { sampleMed.mealRelation },
                     scheduledEpochMinute = epochMin.value,
                     status = if (isTaken) DoseScheduleStatus.TAKEN.name else DoseScheduleStatus.PENDING.name,
                     takenAtEpochMinute = if (isTaken) epochMin.value else null,
                 )
             }
+            rxMeds.forEach { med ->
+                val entity = med.toEntity()
+                medEntities += if (isUnlimited) {
+                    entity.copy(remainingDoses = safeAlarms.size, totalDoses = 0)
+                } else {
+                    entity
+                }
+            }
         }
         dao.upsertMedicationsWithSchedules(
-            medications = normalizedMeds.map { it.toEntity() },
+            medications = medEntities,
             schedules = schedules,
         )
     }
+
+    override suspend fun refillUnlimitedSchedulesIfNeeded(
+        now: EpochMinute,
+        localHourMinute: Pair<Int, Int>,
+    ): Int = dao.refillUnlimitedSchedulesAtomic(
+        nowEpochMinute = now.value,
+        localHour = localHourMinute.first,
+        localMinute = localHourMinute.second,
+    )
 
     override suspend fun loadInitialTimelineWindow(pageSize: Int): DoseTimelineWindow {
         val safePageSize = pageSize.coerceIn(1, MAX_TIMELINE_PAGE_SIZE)
@@ -950,9 +972,15 @@ class RoomMedicationRepository(
         for ((rxId, group) in grouped) {
             val sample = group.first()
             val scheduled = sample.scheduledOrNull ?: continue
-            val safeTotal = scheduled.totalDoses.coerceIn(1, MAX_SYNTHESIZED_DOSES)
+            val isUnlimited = sample.isUnlimitedSchedule
+            val safeTotal = if (isUnlimited) {
+                scheduled.remainingDoses.coerceIn(1, MAX_SYNTHESIZED_DOSES)
+            } else {
+                scheduled.totalDoses.coerceIn(1, MAX_SYNTHESIZED_DOSES)
+            }
             val safeRemaining = scheduled.remainingDoses.coerceIn(0, safeTotal)
-            val completedCount = safeTotal - safeRemaining
+            val completedCount = if (isUnlimited) 0 else safeTotal - safeRemaining
+            val recordTotalDoses = if (isUnlimited) 0 else safeTotal
             val interval: Duration = when {
                 scheduled.dailyCount >= 3 -> 6.hours
                 scheduled.dailyCount == 2 -> 10.hours + 30.minutes
@@ -966,7 +994,7 @@ class RoomMedicationRepository(
                     id = ScheduleId("$rxId-dose-${i + 1}"),
                     prescriptionId = rxId,
                     doseNumber = i + 1,
-                    totalDoses = safeTotal,
+                    totalDoses = recordTotalDoses,
                     dailyCount = scheduled.dailyCount,
                     mealRelation = sample.mealRelation,
                     scheduledAt = slotMinute,

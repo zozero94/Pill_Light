@@ -1445,4 +1445,51 @@ class DurResultViewModelTest {
         val removedEffect = effects.filterIsInstance<DurResultEffect.WrongDrugRemoved>().last()
         assertFalse(removedEffect.wasMfdsMatched)
     }
+
+    @Test
+    fun applyUnlimitedCustomScheduleSetsLabelAndRegistersZeroTotalDoses() = runTest(dispatcher) {
+        val medRepo = FakeMedicationRepository()
+        val scannerRepo = FakeBagScannerRepository(
+            nextResult = ScannedPrescription(
+                drugs = listOf(DrugSummary(ItemSeq("202100001"), "타이레놀정 500mg")),
+                dailyCount = 1,
+                totalDays = 3,
+            ),
+        )
+        val vm = DurResultViewModel(
+            bagScannerRepository = scannerRepo,
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(20_800L * 1440L + 7 * 60L), hour = 7, minute = 0),
+        )
+        val effects = mutableListOf<DurResultEffect>()
+        val effectJob = launch { vm.effect.collect { effects += it } }
+        vm.onIntent(DurResultIntent.StartAnalysis)
+        advanceUntilIdle()
+        vm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+        advanceUntilIdle()
+
+        val unlimitedSpec = CustomScheduleSpec(
+            startDayOffset = 0,
+            dailyTimesMinuteOfDay = listOf(8 * 60),
+            duration = zero.pilllight.core.model.ScheduleDuration.Unlimited,
+        )
+        vm.onIntent(DurResultIntent.ApplyCustomSchedule(unlimitedSpec))
+        advanceUntilIdle()
+
+        assertEquals(0, vm.state.value.alarmPlan?.totalDoses)
+        assertEquals("무제한 (계속 반복)", vm.state.value.alarmPlan?.completionLabel)
+
+        vm.onIntent(DurResultIntent.ConfirmRegisterAlarms)
+        advanceUntilIdle()
+
+        val saved = medRepo.getActiveMedications().single()
+        assertTrue(saved.isUnlimitedSchedule)
+        assertEquals(0, saved.scheduledOrNull?.totalDoses)
+        assertEquals(90, saved.scheduledOrNull?.remainingDoses)
+        assertTrue(saved.customScheduleSpec?.isUnlimited == true)
+        assertTrue(effects.any { it is DurResultEffect.AlarmsRegistered && it.totalDoses == 0 })
+        effectJob.cancel()
+    }
 }

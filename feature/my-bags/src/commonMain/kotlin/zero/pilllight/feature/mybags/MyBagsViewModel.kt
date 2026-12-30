@@ -352,7 +352,10 @@ class MyBagsViewModel(
 
     private suspend fun syncUpcomingAlarms(nowMin: EpochMinute) {
         val scheduler = alarmScheduler ?: return
-        ResyncUpcomingAlarmsUseCase(medicationRepository, scheduler)(nowMin)
+        ResyncUpcomingAlarmsUseCase(medicationRepository, scheduler)(
+            now = nowMin,
+            localHourMinute = clockProvider.currentHourMinute(),
+        )
     }
 
     private suspend fun rebuildState(
@@ -528,10 +531,11 @@ class MyBagsViewModel(
             } else {
                 null
             }
-            val remainingLabel = if (firstScheduled == null) {
-                "필요시 복용"
-            } else {
-                "${firstScheduled.remainingDoses}/${firstScheduled.totalDoses}회 남음"
+            val remainingLabel = when {
+                firstScheduled == null -> "필요시 복용"
+                firstMed.isUnlimitedSchedule || firstScheduled.totalDoses <= 0 ->
+                    if (isCompleted) "복용 완료" else "계속 복용 중"
+                else -> "${firstScheduled.remainingDoses}/${firstScheduled.totalDoses}회 남음"
             }
             MyBagSubGroupUi(
                 prescriptionId = rxId,
@@ -560,17 +564,18 @@ class MyBagsViewModel(
 
         val primaryDrug = sample.drug
         val sampleScheduled = sample.scheduledOrNull
+        val isUnlimited = group.any { it.isUnlimitedSchedule }
         val singleDrugLabel = if (group.size == 1) {
             primaryDrug.name
         } else {
             "${primaryDrug.name} 외 ${group.size - 1}종"
         }
-        val doseProgressText = if (!anyAlarmEnabled || sampleScheduled == null) {
-            null
-        } else if (isCompleted) {
-            "총 ${sampleScheduled.totalDoses}회 복용 완료"
-        } else {
-            "${sampleScheduled.remainingDoses}/${sampleScheduled.totalDoses}회 남음"
+        val doseProgressText = when {
+            !anyAlarmEnabled || sampleScheduled == null -> null
+            isCompleted && isUnlimited -> "복용 완료"
+            isCompleted -> "총 ${sampleScheduled.totalDoses}회 복용 완료"
+            isUnlimited -> "계속 복용 중"
+            else -> "${sampleScheduled.remainingDoses}/${sampleScheduled.totalDoses}회 남음"
         }
         val singleSummaryText = if (doseProgressText == null) {
             singleDrugLabel

@@ -158,7 +158,11 @@ class AlarmAlertViewModel(
             }
             val pendingSchedules = slot.schedules.filter { it.status == DoseScheduleStatus.PENDING }
             val firstSchedule = pendingSchedules.firstOrNull() ?: slot.schedules.first()
-            val remainingDoseLabel = "${firstSchedule.doseNumber}/${firstSchedule.totalDoses}회차"
+            val remainingDoseLabel = if (firstSchedule.totalDoses <= 0) {
+                "${firstSchedule.doseNumber}회차"
+            } else {
+                "${firstSchedule.doseNumber}/${firstSchedule.totalDoses}회차"
+            }
             val mealRelation = firstSchedule.mealRelation.ifBlank { "복약 시간" }
             val showDrugNames = !isLockedDevice || prefs.showDrugNamesOnLockScreen
             val nowMin = clockProvider.nowEpochMinutes()
@@ -215,6 +219,7 @@ class AlarmAlertViewModel(
                 val outcome = completeAlarmSlotUseCase(
                     scheduledAt = targetSlot,
                     takenAt = nowMin,
+                    localHourMinute = clockProvider.currentHourMinute(),
                 )
                 isClosing = true
                 sendEffect(AlarmAlertEffect.StopRinging)

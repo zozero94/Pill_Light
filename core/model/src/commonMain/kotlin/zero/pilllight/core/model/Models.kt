@@ -325,6 +325,17 @@ sealed interface DoseRecurrence {
 }
 
 @Serializable
+sealed interface ScheduleDuration {
+    @Serializable
+    @SerialName("fixed_days")
+    data class FixedDays(val days: Int) : ScheduleDuration
+
+    @Serializable
+    @SerialName("unlimited")
+    data object Unlimited : ScheduleDuration
+}
+
+@Serializable
 data class CustomScheduleSpec(
     val startDayOffset: Int = 0,
     val dailyTimesMinuteOfDay: List<Int> = listOf(
@@ -334,7 +345,18 @@ data class CustomScheduleSpec(
     ),
     val totalDays: Int = 3,
     val recurrence: DoseRecurrence = DoseRecurrence.Daily,
+    val duration: ScheduleDuration? = null,
 ) {
+    val effectiveDuration: ScheduleDuration
+        get() = duration ?: ScheduleDuration.FixedDays(totalDays.coerceIn(1, MAX_TOTAL_DAYS))
+
+    val isUnlimited: Boolean
+        get() = effectiveDuration is ScheduleDuration.Unlimited
+
+    val effectiveFixedDays: Int
+        get() = (effectiveDuration as? ScheduleDuration.FixedDays)?.days?.coerceIn(1, MAX_TOTAL_DAYS)
+            ?: totalDays.coerceIn(1, MAX_TOTAL_DAYS)
+
     val dailyCount: Int
         get() = dailyTimesMinuteOfDay
             .distinct()
@@ -343,7 +365,7 @@ data class CustomScheduleSpec(
 
     /** Use [evaluateWindowPreview] when [todayEpochDay] is available for exact weekday matching. */
     val totalDoses: Int
-        get() = evaluateWindowPreview(todayEpochDay = 0L).totalDoses
+        get() = if (isUnlimited) 0 else evaluateWindowPreview(todayEpochDay = 0L).totalDoses
 
     companion object {
         const val MAX_DAILY_COUNT = 6
@@ -351,6 +373,8 @@ data class CustomScheduleSpec(
         const val MAX_START_DAY_OFFSET = 60
         const val MIN_INTERVAL_DAYS = 2
         const val MAX_INTERVAL_DAYS = 30
+        const val UNLIMITED_ROLLING_HORIZON_DAYS = 90
+        const val UNLIMITED_REFILL_THRESHOLD_DAYS = 45
     }
 }
 
@@ -400,6 +424,10 @@ data class ActiveMedication(
 
     val isScheduled: Boolean
         get() = schedule is DosageSchedule.Scheduled
+
+    val isUnlimitedSchedule: Boolean
+        get() = schedule is DosageSchedule.Scheduled &&
+            (schedule.totalDoses <= 0 || customScheduleSpec?.isUnlimited == true)
 
     val isCompleted: Boolean
         get() = completedAt != null ||
