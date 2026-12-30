@@ -330,6 +330,7 @@ fun PillLightApp(
     onOpenExternalUrl: ((String) -> Unit)? = null,
     backHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit = { _, _ -> },
     onDarkSystemBarsChanged: ((useDarkBarsForDarkBackground: Boolean) -> Unit)? = null,
+    onThemeModeChanged: ((AppThemeMode) -> Unit)? = null,
 ) {
     setSingletonImageLoaderFactory { context ->
         ImageLoader.Builder(context)
@@ -348,6 +349,7 @@ fun PillLightApp(
     val currentOnConsumePendingAlarmSlot by rememberUpdatedState(onConsumePendingAlarmSlot)
     val currentOnOpenExternalUrl by rememberUpdatedState(onOpenExternalUrl)
     val currentOnDarkSystemBarsChanged by rememberUpdatedState(onDarkSystemBarsChanged)
+    val currentOnThemeModeChanged by rememberUpdatedState(onThemeModeChanged)
     val latestPendingAlarmSlot by rememberUpdatedState(pendingAlarmSlot)
     val openSystemSettings: (SystemSettingsDestination) -> Unit = { destination ->
         val handler = currentOnOpenSystemSettings
@@ -603,8 +605,13 @@ fun PillLightApp(
         }
     }
 
-    LaunchedEffect(currentRoute, isDarkTheme) {
-        currentOnDarkSystemBarsChanged?.invoke(isDarkTheme || currentRoute == AppRootRoute.CAMERA)
+    val useDarkSystemBars = isDarkTheme || currentRoute == AppRootRoute.CAMERA
+    LaunchedEffect(useDarkSystemBars) {
+        currentOnDarkSystemBarsChanged?.invoke(useDarkSystemBars)
+    }
+
+    LaunchedEffect(themeMode) {
+        currentOnThemeModeChanged?.invoke(themeMode)
     }
 
     // Track screen views, Crashlytics last_screen breadcrumb, and monotonic dwell duration

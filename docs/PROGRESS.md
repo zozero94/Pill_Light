@@ -3,7 +3,7 @@
 <!-- 덮어쓰기 방식으로 최대 80줄 이내를 유지한다. 오래된 완료 항목은 git log에 위임한다. -->
 
 - **기준일:** 2026-12-30
-- **최신 커밋:** `a14d6de` (보안·과금 최적화 패키지 반영)
+- **최신 커밋:** `6f2905c` (개인정보처리방침 GitHub Pages 게시 완료 반영)
 - **현재 단계:** 실제 OS 알람 + 디버그 화면 + 3D 캡슐 브랜딩 + Workers 커스텀 도메인·WAF·엣지 캐시·HMAC 교정 토큰 완료 → **실기기 확인 및 출시 전 점검 단계**
 
 ## 다음 할 일 (출시 전 점검)
@@ -16,14 +16,14 @@
 
 ## 최근 완료 (최대 8건)
 
-- (이번 작업) 개인정보처리방침 GitHub Pages 파일(`privacy.md` 한/영 전문, `_config.yml`, `README.md` 지원 안내) 작성 및 `PillLightApp.DEFAULT_PRIVACY_POLICY_URL` 연결 완료
-- (이전 작업) Android 릴리즈 업로드 키스토어(`pilllight-upload.jks`) 생성·`keystore.properties` 서명 연동·환경변수 폴백 추가, R8 서명 APK/AAB 빌드·서명 검증 및 Google Drive(`보안/PillLight-Keystore`) 백업 완료 (Apple Guideline 5.6 리젝 방지를 위해 1차 출시에서 강제 업데이트 제외 기록)
-- (이전 작업) 보안·과금 최적화 및 근본 리팩터링: `workers/` 모듈 분리(`edge-cache.ts`, `correction-token.ts`), `preview_urls: false`, `/v1/*` 본문 파싱 전 단일 인증 게이트, 동일 origin `__edge_cache/v1` + 클라이언트 `private, no-store` + D1/HTFS 실패 미캐시, 흐린 약봉투 Pass 2 복구 프롬프트 분리, `isLikelyPiiOrNonDrugName` 강화(`verifier.ts` SSOT), `correctionToken` `deviceIdHash` 바인딩 + D1 정식 품목 검증 + KMP `:data` 내부 은닉, `InstallDeviceId` CSPRNG·락 검증, WAF 429 vs 일일 쿼터 429 분리, 개인정보 고지(자동·수동 교정 90일, `X-Device-Id`) 최신화, Cloudflare WAF 단일 헤더 규칙 강화
+- (이번 작업) Android·iOS 상단 스크롤 Edge-to-Edge 대응(`YakCollapsingTopBarContainer` 풀블리드·`showTopBar`·`onSizeChanged`·고스트 클릭 차단·비유한 가드, `yakTopSystemBarInsets()` 통일), iOS `overrideUserInterfaceStyle`·`StatusBarHostViewController` 상태바 연동 분리, 내 약봉투 드래그 상단 인셋 보정 및 단위 테스트 추가
+- `6f2905c` 개인정보처리방침 GitHub Pages 파일(`privacy.md` 한/영 전문, `_config.yml`, `README.md` 지원 안내) 작성 및 `PillLightApp.DEFAULT_PRIVACY_POLICY_URL` 연결 완료
+- `b13edd4` Android 릴리즈 업로드 키스토어(`pilllight-upload.jks`) 생성·`keystore.properties` 서명 연동·환경변수 폴백 추가, R8 서명 APK/AAB 빌드·서명 검증 및 Google Drive(`보안/PillLight-Keystore`) 백업 완료 (Apple Guideline 5.6 리젝 방지를 위해 1차 출시에서 강제 업데이트 제외 기록)
+- `a14d6de` 보안·과금 최적화 및 근본 리팩터링: `workers/` 모듈 분리(`edge-cache.ts`, `correction-token.ts`), `preview_urls: false`, `/v1/*` 본문 파싱 전 단일 인증 게이트, 동일 origin `__edge_cache/v1` + 클라이언트 `private, no-store` + D1/HTFS 실패 미캐시, 흐린 약봉투 Pass 2 복구 프롬프트 분리, `isLikelyPiiOrNonDrugName` 강화(`verifier.ts` SSOT), `correctionToken` `deviceIdHash` 바인딩 + D1 정식 품목 검증 + KMP `:data` 내부 은닉, `InstallDeviceId` CSPRNG·락 검증, WAF 429 vs 일일 쿼터 429 분리, 개인정보 고지(자동·수동 교정 90일, `X-Device-Id`) 최신화, Cloudflare WAF 단일 헤더 규칙 강화
 - `222b3ef` 미사용 `ic_launcher_background` 색상 리소스 제거
 - `5d3645b` 설정·체크 2D 아이콘 개선, 태그 리플 수정 및 홈 오늘 포커스·복용 문구 통일
 - `c88732d` Android 패키지명·iOS 번들 ID를 `zero.friends.pilllight`에서 `zero.pilllight`로 통일 및 Firebase(`pill-light-app`·`gostopcalculator`) 구 앱 정리·설정 파일 교체
 - `ffb062b` `.gitignore`에 Kotlin Gradle 캐시(`.kotlin/`) 제외 추가
-- `0c03cea` 스플래시 Lottie 리소스 갱신 및 진행 현황 문서 최신화
 
 ## 보류 · 운영 결정
 

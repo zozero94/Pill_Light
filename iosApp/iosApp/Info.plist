@@ -12,7 +12,5 @@
 	<string>종이 약봉투를 찍어 약 이름과 복용 횟수를 자동으로 읽기 위해 카메라 권한이 필요합니다.</string>
 	<key>UILaunchScreen</key>
 	<dict/>
-	<key>UIStatusBarStyle</key>
-	<string>UIStatusBarStyleDarkContent</string>
 </dict>
 </plist>

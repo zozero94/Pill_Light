@@ -5,7 +5,7 @@
 > 반복 발생할 수 있는 함정·설계 규칙만 기록한다. 15건을 넘으면 중복 항목을 합쳐 정리한다.
 
 1. **다크모드 경고 노랑·입력창 칩 대비:** 다크모드 `WarnYellowTint`(`#332B10`)에는 `OnYellowDark`(`#1F2937`) 대신 `YakColors.OnWarnYellowTint`(다크 `#FACC15`, 라이트 `#1F2937`)를 사용하고, `YakTheme`에서 `LocalContentColor`를 제공해 텍스트가 검정으로 폴백되지 않게 한다. `DarkYakColors`에서 `cardInnerRowBg`와 `softSurfaceChip`이 모두 `#202A37`로 같으므로 입력창 내부 배지·지우기 버튼에는 `SoftSurfaceChip` 대신 라이트/다크 모두 대비가 나오는 별도 토큰을 사용한다.
-2. **접히는 상단 바(Collapsing Top Bar):** 매 프레임 형제 `ScrollState` 뷰포트 높이를 줄이지 말고 `Box` 오버레이로 구현한다. `visibleHeight <= 0`일 때는 `placeable.place*()`를 생략해 숨겨진 0px 버튼이 TalkBack/Maestro에 포커스되지 않게 한다.
+2. **접히는 상단 바(Collapsing Top Bar) & 상단 E2E:** 매 프레임 형제 `ScrollState` 뷰포트 높이를 줄이지 말고 루트 `Box` 오버레이로 본문을 상태바 뒤(`y=0`)까지 그려 스크롤 시 잘림을 막는다. 높이는 measure 블록 state write 대신 `onSizeChanged`로 갱신하고, 숨김 전환은 `showTopBar` 파라미터로 제어한다. 펼침 상태의 빈 영역 고스트 클릭은 `detectTapGestures(onTap = {})`으로 막고, 상태바 배경 알파는 TopBar `fadeAlpha`와 동기화하며, `visibleHeight <= 0`일 때는 `placeable.place*()`를 생략해 숨겨진 버튼 포커스를 차단한다. 상단 여백은 `yakTopSystemBarInsets()`(`statusBars ∪ displayCutout` Top)를 사용한다.
 3. **Compottie 캐시·재재생 가드:**
    - `rememberLottieComposition(key) { ... }` 람다 오버로드는 재마운트마다 동기 캐시를 건너뛰어 리소스 I/O·폴백 깜빡임을 유발한다. 반복 노출 공용 Lottie는 고정 `key` 싱글톤 `LottieCompositionSpec`을 사용한다.
    - `DurRouletteLottie` 재검사 시 `rememberLottieComposition`은 밖에 두고 `animateLottieCompositionAsState`만 `key(generation)`으로 감싸며, `resultReachedEnd`에 `compositionResult.value != null` 가드를 걸어 이전 `progressState=1f`로 0프레임 종료되지 않게 한다.

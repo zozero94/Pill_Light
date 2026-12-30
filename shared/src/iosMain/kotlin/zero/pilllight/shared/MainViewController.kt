@@ -42,6 +42,7 @@ import platform.UserNotifications.UNAuthorizationStatusProvisional
 import platform.UserNotifications.UNUserNotificationCenter
 import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
+import zero.pilllight.core.model.AppThemeMode
 import zero.pilllight.core.model.BatteryOptimizationStatus
 import zero.pilllight.core.model.CameraPermissionStatus
 import zero.pilllight.core.model.DEFAULT_APP_VERSION_NAME
@@ -97,7 +98,11 @@ fun initializeIosAlarmBridge() {
 }
 
 @Suppress("unused")
-fun MainViewController(isDebugBuild: Boolean = false): UIViewController {
+fun MainViewController(
+    isDebugBuild: Boolean = false,
+    onThemeModeChanged: ((AppThemeMode) -> Unit)? = null,
+    onDarkSystemBarsChanged: ((Boolean) -> Unit)? = null,
+): UIViewController {
     if (CameraPreviewRegistry.current() === NoOpCameraPreviewProvider) {
         CameraPreviewRegistry.install(IosCameraPreviewProvider)
     }
@@ -261,6 +266,8 @@ fun MainViewController(isDebugBuild: Boolean = false): UIViewController {
                     completionHandler = null,
                 )
             },
+            onThemeModeChanged = onThemeModeChanged,
+            onDarkSystemBarsChanged = onDarkSystemBarsChanged,
         )
     }
 }
