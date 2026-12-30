@@ -2,8 +2,8 @@
 
 <!-- 덮어쓰기 방식으로 최대 80줄 이내를 유지한다. 오래된 완료 항목은 git log에 위임한다. -->
 
-- **기준일:** 2026-12-29
-- **최신 커밋:** `f36a3c1` (다음 커밋: 3D 반투명 캡슐 앱 아이콘·상단바 엠블럼·알람 펄스·스플래시 Lottie 교체)
+- **기준일:** 2026-12-30
+- **최신 커밋:** `2cbc23c` (다음 커밋: 스플래시 Lottie 사각 바탕 제거 및 알약 단독 신호등 연출)
 - **현재 단계:** 실제 OS 알람 + 개발자 디버그 화면(`:feature:debug`) + 3D 캡슐 브랜딩 교체 완료 → **실기기 확인 및 출시 전 점검 단계**
 
 ## 다음 할 일 (출시 전 점검)
@@ -17,14 +17,14 @@
 
 ## 최근 완료 (최대 8건)
 
-- (이번 커밋) 3D 반투명 캡슐 디자인으로 Android·iOS 앱 아이콘, 투명 배경 가로형 상단바 엠블럼, 알람 화면 펄스 아이콘, 스플래시 Lottie 및 Compottie 파싱 테스트 교체
+- (이번 커밋) 스플래시 Lottie에서 사각 바탕을 제거하고 알약 단독 신호등 연출로 개선 (라이트·다크 배경 대응 및 Compottie 파싱 검증)
+- `2cbc23c` 3D 반투명 캡슐 디자인으로 Android·iOS 앱 아이콘, 투명 배경 가로형 상단바 엠블럼, 알람 화면 펄스 아이콘, 스플래시 Lottie 및 Compottie 파싱 테스트 교체
 - `f36a3c1` 디버그 빌드 전용 개발자 디버그 화면(`:feature:debug`) 구현 — 설정 하단 진입(`BuildConfig.DEBUG` / `#if DEBUG`), 알람 즉시·5초 뒤 발화/모드 오버라이드/전면·잠금 숨김 프리뷰/사운드 4종/OS 예약 조회, 더미 데이터 3종 주입·초기화, DUR 5시나리오·스플래시·온보딩 프리뷰, 권한·AdMob ID·DB·Crashlytics 점검 및 단위 테스트 추가
 - `b9117f4` 홈 복용 체크를 `CompleteAlarmSlotUseCase`로 단일화, `AlarmScenarioInvariantTest`(실제 Room 4시드×45스텝) 및 `HomeViewModel` 사전 복용/Undo 테스트 추가 (`toggleAlarm(false)` 시 스누즈 잔존 버그 검출)
 - `7500a58` 복용 일정 수정 시 현재 시각 기준 `startDayOffset` 자동 보정·`오늘` 경과 비활성화 및 `ResyncUpcomingAlarmsUseCase` 스누즈 자동 정리 적용
 - `305c93d` Android·iOS 실제 OS 알람 구현(`minSdk 29`, Room v7, `:feature:alarm-alert`, 내장 사운드 4종), `/code-review` 20건 수정 및 촬영 약봉투 미리보기 반영
 - `8c949b9` Workers OCR 제형+용량 뒤 공백 성분명 분리·Gate 4 선두 토큰 폴백·Pass 2 탈락 재판독 및 subrequest 예산 방어 추가
 - `566254d` 진행 현황 문서에 2차 스캔 집중 프롬프트 완료 및 OS 알람 할 일 반영
-- `1fcf01d` Memory MCP 약신호등 교훈을 `docs/lessons`로 이관하고 `PROGRESS.md` 자동 로드 훅 추가
 
 ## 보류 · 운영 결정
 
