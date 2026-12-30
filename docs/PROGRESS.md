@@ -8,7 +8,7 @@
 
 ## 다음 할 일 (출시 전 점검)
 
-- [ ] GitHub push 후 GitHub Pages 활성화(`main / root`) 및 양 스토어에 `https://zozero94.github.io/Pill_Light/privacy` 등록 (`privacy.md`·`_config.yml`·앱 연결 완료, [STORE_LAUNCH_CHECKLIST.md](./STORE_LAUNCH_CHECKLIST.md))
+- [ ] 양 스토어(Google Play Console · App Store Connect)에 개인정보처리방침 URL(`https://zozero94.github.io/Pill_Light/privacy`) 및 지원 URL 등록 (GitHub Pages 게시 완료, [STORE_LAUNCH_CHECKLIST.md](./STORE_LAUNCH_CHECKLIST.md))
 - [ ] AdMob 실 광고 단위 ID 노출 및 카메라·DUR 결과·전면 알람 무광고 최종 확인
 - [ ] Google Play Console 데이터 보안(Data Safety) & App Store Connect 앱 개인정보 항목 제출
 - [ ] Android `allowBackup=false`, iOS `NSURLIsExcludedFromBackupKey`, 릴리즈 Crashlytics 활성화 최종 확인

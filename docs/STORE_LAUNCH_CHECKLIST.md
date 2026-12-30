@@ -9,10 +9,10 @@
 
 ## 1. 개인정보처리방침 (Privacy Policy) URL 작성 및 게시
 
-- **게시 예정 URL (GitHub Pages):**
+- **게시 URL (GitHub Pages 운영 중):**
   - 개인정보처리방침: `https://zozero94.github.io/Pill_Light/privacy` (원본: [privacy.md](../privacy.md), 설정: [_config.yml](../_config.yml))
   - 지원 URL (App Store Connect): `https://zozero94.github.io/Pill_Light/` (원본: [README.md](../README.md))
-- **반영 상태:** `privacy.md` · `_config.yml` 작성 및 앱 기본값(`DEFAULT_PRIVACY_POLICY_URL`) 연결 완료 → GitHub push 후 `Settings > Pages` 활성화(`main / root`) 및 스토어 콘솔 URL 등록만 남음
+- **반영 상태:** `privacy.md` · `_config.yml` 작성, 앱 기본값(`DEFAULT_PRIVACY_POLICY_URL`) 연결, GitHub Pages 활성화(`200 OK`), 운영자명 `zozero94` 반영 완료 → 스토어 콘솔 URL 등록만 남음
 - **게시 위치:** Google Play Console 스토어 등록정보, App Store Connect 앱 정보, 앱 내 설정 화면 링크
 - **필수 기재 항목:**
   1. **수집하는 비식별 정보**

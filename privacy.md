@@ -6,11 +6,11 @@ permalink: /privacy
 
 # 개인정보처리방침 (Privacy Policy)
 
-**ZeroFriends**("운영자")는 모바일 애플리케이션 **약신호등(PillLight)**(`zero.pilllight`, Android · iOS, 이하 "앱")의 이용자 개인정보 보호를 중시하며, 「개인정보 보호법」 및 Apple App Store · Google Play 정책에 따라 아래와 같이 개인정보 처리 현황을 공개합니다.
+**zozero94**("운영자")는 모바일 애플리케이션 **약신호등(PillLight)**(`zero.pilllight`, Android · iOS, 이하 "앱")의 이용자 개인정보 보호를 중시하며, 「개인정보 보호법」 및 Apple App Store · Google Play 정책에 따라 아래와 같이 개인정보 처리 현황을 공개합니다.
 
 - **시행일**: 2026년 12월 30일
 - **대상 앱**: 약신호등 (PillLight) — Android · iOS (`zero.pilllight`)
-- **문의처**: ZeroFriends ([zozero94@gmail.com](mailto:zozero94@gmail.com))
+- **문의처**: zozero94 ([zozero94@gmail.com](mailto:zozero94@gmail.com))
 - **공개 URL**: [https://zozero94.github.io/Pill_Light/privacy](https://zozero94.github.io/Pill_Light/privacy)
 
 ---
@@ -73,17 +73,17 @@ permalink: /privacy
 
 본 방침이 법령이나 SDK·처리 항목 변경에 따라 수정되는 경우 본 페이지([https://zozero94.github.io/Pill_Light/privacy](https://zozero94.github.io/Pill_Light/privacy))를 통해 공지합니다.
 
-- **운영자 / 개인정보 보호 문의**: ZeroFriends — [zozero94@gmail.com](mailto:zozero94@gmail.com)
+- **운영자 / 개인정보 보호 문의**: zozero94 — [zozero94@gmail.com](mailto:zozero94@gmail.com)
 
 ---
 
 # Privacy Policy (English)
 
-**ZeroFriends** ("Operator") explains how **PillLight (약신호등)** (`zero.pilllight`, Android & iOS, the "App") handles user data in accordance with the Korean Personal Information Protection Act and Apple App Store / Google Play policies.
+**zozero94** ("Operator") explains how **PillLight (약신호등)** (`zero.pilllight`, Android & iOS, the "App") handles user data in accordance with the Korean Personal Information Protection Act and Apple App Store / Google Play policies.
 
 - **Effective Date**: December 30, 2026
 - **App**: PillLight (약신호등) — Android & iOS (`zero.pilllight`)
-- **Contact**: ZeroFriends ([zozero94@gmail.com](mailto:zozero94@gmail.com))
+- **Contact**: zozero94 ([zozero94@gmail.com](mailto:zozero94@gmail.com))
 - **Public URL**: [https://zozero94.github.io/Pill_Light/privacy](https://zozero94.github.io/Pill_Light/privacy)
 
 ## 1. No Account & Local-Only Medication Data
@@ -124,4 +124,4 @@ All network traffic is encrypted via HTTPS (TLS). See [Google Privacy Policy](ht
 - **Delete medication data**: Use the full data reset option in App Settings or uninstall the App.
 - **Android Advertising ID**: Reset or delete it in `Settings > Google > Ads`.
 - **iOS Tracking**: Currently unused (`NSPrivacyTracking = false`).
-- **Contact**: ZeroFriends — [zozero94@gmail.com](mailto:zozero94@gmail.com)
+- **Contact**: zozero94 — [zozero94@gmail.com](mailto:zozero94@gmail.com)

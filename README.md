@@ -4,7 +4,7 @@
 
 ## 지원 · 정책
 - **개인정보처리방침 (Privacy Policy)**: [https://zozero94.github.io/Pill_Light/privacy](https://zozero94.github.io/Pill_Light/privacy)
-- **문의처 (Support)**: ZeroFriends ([zozero94@gmail.com](mailto:zozero94@gmail.com))
+- **문의처 (Support)**: zozero94 ([zozero94@gmail.com](mailto:zozero94@gmail.com))
 
 ## 주요 문서
 - [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md) — 1차 출시(MVP) 기능 명세
