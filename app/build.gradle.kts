@@ -23,9 +23,6 @@ android {
         targetSdk = libs.versions.targetSdk.get().toInt()
         versionCode = libs.versions.versionCode.get().toInt()
         versionName = libs.versions.versionName.get()
-        val admobAppId = "ca-app-pub-4169469417741632~8027991109"
-        buildConfigField("String", "ADMOB_APP_ID", "\"$admobAppId\"")
-        manifestPlaceholders["ADMOB_APP_ID"] = admobAppId
     }
 
     val keystorePropertiesFile = rootProject.file("keystore.properties")
@@ -70,16 +67,12 @@ android {
         debug {
             isDebuggable = true
             signingConfig = signingConfigs.getByName("debug")
-            // Google official Native Advanced test ad unit ID (safe for local device testing)
-            buildConfigField("String", "HOME_NATIVE_AD_UNIT_ID", "\"ca-app-pub-3940256099942544/2247696110\"")
         }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             isDebuggable = false
             signingConfig = signingConfigs.findByName("release")
-            // Issued Native Advanced ad unit ("홈 하단 네이티브") in AdMob Console
-            buildConfigField("String", "HOME_NATIVE_AD_UNIT_ID", "\"ca-app-pub-4169469417741632/3269276998\"")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -119,7 +112,6 @@ dependencies {
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.analytics)
     implementation(libs.firebase.crashlytics)
-    implementation(libs.ads.mobile.sdk)
     implementation(libs.play.services.mlkit.document.scanner)
     implementation(libs.androidx.camera.core)
     implementation(libs.androidx.camera.camera2)

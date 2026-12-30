@@ -93,13 +93,6 @@
 }
 
 # ==============================================================================
-# Google Mobile Ads (GMA Next-Gen SDK)
-# ==============================================================================
--keep public class com.google.android.libraries.ads.mobile.sdk.** {
-    public *;
-}
-
-# ==============================================================================
 # Google ML Kit Document Scanner (Play Services)
 # ==============================================================================
 -keep class com.google.mlkit.vision.documentscanner.** { *; }

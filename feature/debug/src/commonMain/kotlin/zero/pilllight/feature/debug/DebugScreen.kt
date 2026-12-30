@@ -654,9 +654,14 @@ private fun EnvironmentSnapshotCard(
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            val adBadge = if (info.isTestAdUnit) "TEST" else "PROD"
+            val adLabel = if (info.adUnitId.isBlank()) {
+                "• 광고: 비활성 (1.0.0 무광고)"
+            } else {
+                val adBadge = if (info.isTestAdUnit) "TEST" else "PROD"
+                "• 광고 단위 ID: ${info.adUnitId} [$adBadge]"
+            }
             Text(
-                text = "• 광고 단위 ID: ${info.adUnitId.ifBlank { "(미설정)" }} [$adBadge]",
+                text = adLabel,
                 fontSize = 12.sp,
                 color = YakColors.TextSecondary,
                 maxLines = 2,

@@ -125,14 +125,13 @@ class AndroidDebugToolsController(
 
     override fun getEnvironmentInfo(): DebugEnvironmentInfo {
         val allowBackup = (context.applicationInfo.flags and ApplicationInfo.FLAG_ALLOW_BACKUP) != 0
-        val adUnitId = BuildConfig.HOME_NATIVE_AD_UNIT_ID
         return DebugEnvironmentInfo(
             buildType = BuildConfig.BUILD_TYPE,
             platformName = "Android",
             osVersionLabel = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
             appVersionName = BuildConfig.VERSION_NAME,
-            adUnitId = adUnitId,
-            isTestAdUnit = adUnitId.contains(GOOGLE_TEST_AD_PREFIX),
+            adUnitId = "",
+            isTestAdUnit = false,
             databaseVersion = 7,
             allowBackupEnabled = allowBackup,
             isCrashlyticsEnabled = !BuildConfig.DEBUG,
@@ -158,9 +157,5 @@ class AndroidDebugToolsController(
         Handler(Looper.getMainLooper()).post {
             throw RuntimeException("PillLight Debug Test Crash")
         }
-    }
-
-    private companion object {
-        const val GOOGLE_TEST_AD_PREFIX = "3940256099942544"
     }
 }

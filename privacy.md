@@ -44,18 +44,17 @@ permalink: /privacy
 - **알림 · 정확한 알람 · 잠금화면 알림 권한**: 설정한 복약 시간에 맞춰 알람을 울리고 알림을 표시하기 위해 사용합니다.
 - **사진 라이브러리(선택 시)**: 이용자가 갤러리에서 약봉투 사진을 직접 선택할 때만 해당 이미지를 일시 읽어 처리합니다.
 
-## 5. 광고·분석·진단 목적의 제3자 SDK 처리 항목
+## 5. 분석·진단 목적의 제3자 SDK 처리 항목 (1.0.0 무광고)
 
-앱은 무료 서비스 운영과 오류 개선을 위해 아래와 같은 제3자(Google LLC) SDK를 사용합니다. **카메라 촬영 화면, DUR 판정 결과 화면, 전면 알람 화면에는 광고를 게재하지 않습니다.**
+앱은 안정적인 서비스 운영과 오류 개선을 위해 아래와 같은 제3자(Google LLC) SDK를 사용합니다. **현재 버전(1.0.0)은 앱 내 광고를 게재하지 않으며 광고 식별자(`AD_ID`/IDFA)를 수집하지 않습니다.** 추후 광고를 도입할 경우 본 방침을 갱신해 사전에 안내합니다.
 
 | SDK / 서비스 | 처리(수집) 정보 | 이용 목적 | 정책 링크 |
 |---|---|---|---|
-| **Google AdMob** | Android: 광고 식별자(`AD_ID`), 광고 노출·클릭 상호작용, 진단 정보, IP 기반 대략적 위치<br>iOS: 비추적 문맥 광고(`NSPrivacyTracking = false`, IDFA 추적 미사용) | 앱 내 하단 배너 광고 게재, 성과 측정, 부정 클릭 방지 | [Google 개인정보처리방침](https://policies.google.com/privacy) · [AdMob 데이터 공개](https://support.google.com/admob/answer/6128543) |
 | **Firebase Analytics** | 화면 조회(`screen_view`), 약봉투 분석 분류 건수·성공률 등 비식별 앱 상호작용 정보 | 화면 흐름 및 인식 품질 통계 분석 | [Firebase 개인정보 및 보안](https://firebase.google.com/support/privacy) |
 | **Firebase Crashlytics** | 비정상 종료 로그, 스택 트레이스, 진단 정보(`scan_stage`, `last_scan_error`), 기기 모델·OS·앱 버전 | 오류 원인 파악 및 앱 안정성 개선 | [Firebase 개인정보 및 보안](https://firebase.google.com/support/privacy) |
 
 - 모든 데이터 전송은 HTTPS(TLS)로 암호화됩니다.
-- iOS에서는 IDFA 맞춤형 광고 추적을 사용하지 않으므로 App Tracking Transparency(ATT) 팝업을 요청하지 않습니다. 추후 맞춤형 광고를 도입할 경우 사전 동의(ATT)와 함께 본 방침을 갱신합니다.
+- iOS에서는 광고 및 맞춤형 추적을 사용하지 않으므로 App Tracking Transparency(ATT) 팝업을 요청하지 않습니다.
 
 ## 6. 데이터 출처 및 의학 면책 고지
 
@@ -66,8 +65,7 @@ permalink: /privacy
 ## 7. 이용자 권리 및 제어 방법
 
 - **복약 데이터 삭제**: 앱 내 `설정`의 전체 데이터 초기화 기능을 실행하거나 앱을 삭제하면 기기 내부 DB의 모든 복약 기록이 즉시 삭제됩니다.
-- **광고 식별자 제어 (Android)**: `설정 > Google > 광고`에서 광고 ID를 재설정하거나 삭제할 수 있습니다.
-- **iOS 추적 설정**: 현재 버전은 맞춤형 광고 추적을 사용하지 않습니다(`NSPrivacyTracking = false`).
+- **광고 · 추적 미사용 (1.0.0)**: 현재 버전(1.0.0)은 Android·iOS 모두 광고와 맞춤형 추적을 사용하지 않습니다(`NSPrivacyTracking = false`, `AD_ID` 미사용).
 
 ## 8. 개인정보처리방침 변경 및 문의
 
@@ -107,13 +105,12 @@ permalink: /privacy
 - **Notifications, Exact Alarms & Lock-Screen Alerts**: Used solely to deliver scheduled medication reminders.
 - **Photo Library (optional)**: Used only when you explicitly pick an existing bag photo for recognition.
 
-## 5. Third-Party SDKs (Ads, Analytics & Crash Diagnostics)
-No ads are displayed on the camera capture screen, DUR result screen, or full-screen alarm screen.
-- **Google AdMob**: Android uses advertising ID (`AD_ID`), ad interaction, diagnostics, and coarse IP-based location for banner ads and fraud prevention. iOS serves non-tracking contextual ads (`NSPrivacyTracking = false`, no IDFA tracking).
+## 5. Third-Party SDKs (Analytics & Crash Diagnostics — Ad-Free 1.0.0)
+Version 1.0.0 does not display ads and does not collect advertising identifiers (`AD_ID` / IDFA). If ads are added in a future version, this policy will be updated in advance.
 - **Firebase Analytics**: Collects non-identifiable interaction events (such as `screen_view` and scan outcome counts) to improve usability and recognition quality.
 - **Firebase Crashlytics**: Collects crash logs, stack traces, diagnostic metadata (`scan_stage`, `last_scan_error`), and device/OS/app version info to fix stability issues.
 
-All network traffic is encrypted via HTTPS (TLS). See [Google Privacy Policy](https://policies.google.com/privacy), [AdMob Data Disclosure](https://support.google.com/admob/answer/6128543), and [Firebase Privacy and Security](https://firebase.google.com/support/privacy).
+All network traffic is encrypted via HTTPS (TLS). See [Google Privacy Policy](https://policies.google.com/privacy) and [Firebase Privacy and Security](https://firebase.google.com/support/privacy).
 
 ## 6. Data Source & Medical Disclaimer
 - This App is not a medical device for diagnosing, treating, or preventing disease.
@@ -122,6 +119,5 @@ All network traffic is encrypted via HTTPS (TLS). See [Google Privacy Policy](ht
 
 ## 7. User Controls & Contact
 - **Delete medication data**: Use the full data reset option in App Settings or uninstall the App.
-- **Android Advertising ID**: Reset or delete it in `Settings > Google > Ads`.
-- **iOS Tracking**: Currently unused (`NSPrivacyTracking = false`).
+- **No Ads or Tracking (1.0.0)**: Version 1.0.0 does not serve ads or perform cross-app tracking on Android or iOS (`NSPrivacyTracking = false`, no `AD_ID`).
 - **Contact**: zozero94 — [zozero94@gmail.com](mailto:zozero94@gmail.com)
