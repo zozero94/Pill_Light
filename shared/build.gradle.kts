@@ -13,7 +13,7 @@ val isIosOnly = providers.gradleProperty("iosOnly").map(String::toBoolean).getOr
 if (!isIosOnly) {
     apply(plugin = libs.plugins.android.library.get().pluginId)
     extensions.configure<LibraryExtension>("android") {
-        namespace = "zero.friends.pilllight.shared"
+        namespace = "zero.pilllight.shared"
         compileSdk = libs.versions.compileSdk.get().toInt()
         defaultConfig { minSdk = libs.versions.minSdk.get().toInt() }
         compileOptions {

@@ -3,7 +3,7 @@
 <!-- 덮어쓰기 방식으로 최대 80줄 이내를 유지한다. 오래된 완료 항목은 git log에 위임한다. -->
 
 - **기준일:** 2026-12-30
-- **최신 커밋:** `3c8c80a` (이어서 스플래시 Lottie 갱신·`PROGRESS.md` 커밋)
+- **최신 커밋:** `ffb062b` (이어서 패키지명·번들 ID `zero.pilllight` 전환 커밋)
 - **현재 단계:** 실제 OS 알람 + 디버그 화면 + 3D 캡슐 브랜딩 + 설정 1뎁스 분리 + 회차 통일 완료 → **실기기 확인 및 출시 전 점검 단계**
 
 ## 다음 할 일 (출시 전 점검)
@@ -17,14 +17,14 @@
 
 ## 최근 완료 (최대 8건)
 
-- (이번 커밋) 스플래시 Lottie 리소스 갱신 및 진행 현황 문서 최신화
+- (이번 커밋) Android 패키지명·iOS 번들 ID를 `zero.friends.pilllight`에서 `zero.pilllight`로 통일 및 Firebase(`pill-light-app`·`gostopcalculator`) 구 앱 정리·설정 파일 교체
+- `ffb062b` `.gitignore`에 Kotlin Gradle 캐시(`.kotlin/`) 제외 추가
+- `0c03cea` 스플래시 Lottie 리소스 갱신 및 진행 현황 문서 최신화
 - `3c8c80a` 홈 오늘 카드 회차 표기 통일(`N/M포`) 및 설정 화면 1뎁스 카테고리 분리(루트 4메뉴, `SettingsSection`, Maestro 플로우 갱신)
 - `e8d1c74` 일정 수정 시 기존 복용 횟수 차감 및 회차·분모 통일(`365→366` 방지)
 - `ef53964` 스플래시 Lottie에서 사각 바탕을 제거하고 알약 단독 신호등 연출로 개선
 - `2cbc23c` 3D 반투명 캡슐 디자인으로 Android·iOS 앱 아이콘, 투명 배경 가로형 상단바 엠블럼, 알람 화면 펄스 아이콘, 스플래시 Lottie 및 Compottie 파싱 테스트 교체
 - `f36a3c1` 디버그 빌드 전용 개발자 디버그 화면(`:feature:debug`) 구현 — 설정 하단 진입(`BuildConfig.DEBUG` / `#if DEBUG`), 알람 즉시·5초 뒤 발화/모드 오버라이드/전면·잠금 숨김 프리뷰/사운드 4종/OS 예약 조회, 더미 데이터 3종 주입·초기화, DUR 5시나리오·스플래시·온보딩 프리뷰, 권한·AdMob ID·DB·Crashlytics 점검 및 단위 테스트 추가
-- `b9117f4` 홈 복용 체크를 `CompleteAlarmSlotUseCase`로 단일화, `AlarmScenarioInvariantTest`(실제 Room 4시드×45스텝) 및 `HomeViewModel` 사전 복용/Undo 테스트 추가 (`toggleAlarm(false)` 시 스누즈 잔존 버그 검출)
-- `7500a58` 복용 일정 수정 시 현재 시각 기준 `startDayOffset` 자동 보정·`오늘` 경과 비활성화 및 `ResyncUpcomingAlarmsUseCase` 스누즈 자동 정리 적용
 
 ## 보류 · 운영 결정
 

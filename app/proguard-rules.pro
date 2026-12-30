@@ -21,10 +21,10 @@
 # Kotlinx Serialization
 # ==============================================================================
 -dontnote kotlinx.serialization.SerializationKt
--keep @kotlinx.serialization.Serializable class zero.friends.pilllight.** {
+-keep @kotlinx.serialization.Serializable class zero.pilllight.** {
     *;
 }
--keepclasseswithmembers class zero.friends.pilllight.** {
+-keepclasseswithmembers class zero.pilllight.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
 -keep class **$$serializer {
@@ -62,7 +62,7 @@
 -keep class * implements androidx.room.RoomDatabaseConstructor {
     *;
 }
--keep class zero.friends.pilllight.data.**_Impl {
+-keep class zero.pilllight.data.**_Impl {
     <init>(...);
     public <methods>;
 }
@@ -71,7 +71,7 @@
 # ==============================================================================
 # Compose Multiplatform Resources & Compottie (Lottie)
 # ==============================================================================
--keep class zero.friends.pilllight.core.designsystem.resources.** { *; }
+-keep class zero.pilllight.core.designsystem.resources.** { *; }
 -dontwarn io.github.alexzhirkevich.**
 -keep class io.github.alexzhirkevich.compottie.** { *; }
 
@@ -87,7 +87,7 @@
 # ==============================================================================
 # Domain / Model Enums
 # ==============================================================================
--keepclassmembers enum zero.friends.pilllight.core.model.** {
+-keepclassmembers enum zero.pilllight.core.model.** {
     public static **[] values();
     public static ** valueOf(java.lang.String);
 }

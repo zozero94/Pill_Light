@@ -17,14 +17,14 @@ if [[ "$TARGET_DEVICE" =~ ^emulator-[0-9]+$ ]]; then
     exit 2
   fi
   echo "Running Maestro on Android Emulator: $TARGET_DEVICE"
-  maestro --device "$TARGET_DEVICE" test -e APP_ID=zero.friends.pilllight "$FLOW_PATH"
+  maestro --device "$TARGET_DEVICE" test -e APP_ID=zero.pilllight "$FLOW_PATH"
   exit 0
 fi
 
 if [[ "$TARGET_DEVICE" =~ ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$ ]]; then
   if xcrun simctl list devices booted 2>/dev/null | grep -Fq "($TARGET_DEVICE) (Booted)"; then
     echo "Running Maestro on booted iOS Simulator: $TARGET_DEVICE"
-    maestro --device "$TARGET_DEVICE" test -e APP_ID=zero.friends.pilllight.iosApp "$FLOW_PATH"
+    maestro --device "$TARGET_DEVICE" test -e APP_ID=zero.pilllight "$FLOW_PATH"
     exit 0
   fi
 fi

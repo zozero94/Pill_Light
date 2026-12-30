@@ -12,7 +12,7 @@ val isIosOnly = providers.gradleProperty("iosOnly").map(String::toBoolean).getOr
 if (!isIosOnly) {
     apply(plugin = libs.plugins.android.library.get().pluginId)
     extensions.configure<LibraryExtension>("android") {
-        namespace = "zero.friends.pilllight.core.designsystem"
+        namespace = "zero.pilllight.core.designsystem"
         compileSdk = libs.versions.compileSdk.get().toInt()
         defaultConfig { minSdk = libs.versions.minSdk.get().toInt() }
         compileOptions {
@@ -27,7 +27,7 @@ if (!isIosOnly) {
 
 compose.resources {
     publicResClass = true
-    packageOfResClass = "zero.friends.pilllight.core.designsystem.resources"
+    packageOfResClass = "zero.pilllight.core.designsystem.resources"
 }
 
 kotlin {
