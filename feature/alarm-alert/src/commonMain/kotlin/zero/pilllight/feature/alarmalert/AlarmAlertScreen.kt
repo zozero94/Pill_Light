@@ -15,14 +15,17 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -53,6 +56,7 @@ import zero.pilllight.core.designsystem.YakBrandIcon
 import zero.pilllight.core.designsystem.YakCheckBadgeIcon
 import zero.pilllight.core.designsystem.YakColors
 import zero.pilllight.core.designsystem.YakTestTags
+import zero.pilllight.core.designsystem.yakTopSystemBarInsets
 import zero.pilllight.core.model.DrugSummary
 
 private val CardShape = RoundedCornerShape(24.dp)
@@ -70,8 +74,8 @@ fun AlarmAlertScreen(
         modifier = modifier
             .fillMaxSize()
             .background(YakColors.CanvasBg)
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-            .padding(horizontal = 24.dp, vertical = 20.dp)
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+            .padding(start = 24.dp, end = 24.dp, bottom = 20.dp)
             .testTag(YakTestTags.ALARM_ALERT_ROOT),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -82,7 +86,8 @@ fun AlarmAlertScreen(
                 .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.windowInsetsTopHeight(yakTopSystemBarInsets()))
+            Spacer(modifier = Modifier.height(36.dp))
 
             AlarmPulseHeader(isRinging = state.phase is AlarmAlertPhase.Ringing)
 

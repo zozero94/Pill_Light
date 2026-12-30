@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -64,6 +63,7 @@ import zero.pilllight.core.designsystem.LightYakColors
 import zero.pilllight.core.designsystem.YakCloseIconButton
 import zero.pilllight.core.designsystem.YakColors
 import zero.pilllight.core.designsystem.YakTestTags
+import zero.pilllight.core.designsystem.yakTopSystemBarInsets
 import zero.pilllight.core.mvi.MviViewModel
 import zero.pilllight.core.mvi.UiEffect
 import zero.pilllight.core.mvi.UiIntent
@@ -330,7 +330,7 @@ fun CameraScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                .statusBarsPadding()
+                .windowInsetsPadding(yakTopSystemBarInsets())
                 .navigationBarsPadding(),
             verticalArrangement = Arrangement.SpaceBetween,
             horizontalAlignment = Alignment.CenterHorizontally,

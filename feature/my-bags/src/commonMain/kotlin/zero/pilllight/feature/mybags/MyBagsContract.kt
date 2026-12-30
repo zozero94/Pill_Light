@@ -168,17 +168,38 @@ internal fun computeDragAutoScrollDeltaPx(
     maxStepPx: Float,
     canScrollBackward: Boolean,
     canScrollForward: Boolean,
+    topInsetPx: Float = 0f,
 ): Float {
-    if (viewportHeightPx <= 0f || edgeZonePx <= 0f || maxStepPx <= 0f) return 0f
-    val bottomThreshold = viewportHeightPx - edgeZonePx
+    if (
+        !cardTopInViewportPx.isFinite() ||
+        !cardBottomInViewportPx.isFinite() ||
+        !viewportHeightPx.isFinite() ||
+        !edgeZonePx.isFinite() ||
+        !maxStepPx.isFinite() ||
+        !topInsetPx.isFinite() ||
+        viewportHeightPx <= 0f ||
+        edgeZonePx <= 0f ||
+        maxStepPx <= 0f
+    ) {
+        return 0f
+    }
+    val safeTopInset = topInsetPx.coerceAtLeast(0f)
+    val usableHeight = (viewportHeightPx - safeTopInset).coerceAtLeast(0f)
+    if (usableHeight <= 0f) return 0f
+    val effectiveEdge = minOf(edgeZonePx, usableHeight * 0.5f)
+    val bottomThreshold = viewportHeightPx - effectiveEdge
+    val topThreshold = safeTopInset + effectiveEdge
+    val inBottomZone = cardBottomInViewportPx > bottomThreshold && canScrollForward
+    val inTopZone = cardTopInViewportPx < topThreshold && canScrollBackward
     return when {
-        cardBottomInViewportPx > bottomThreshold && canScrollForward -> {
-            val ratio = ((cardBottomInViewportPx - bottomThreshold) / edgeZonePx).coerceIn(0.15f, 1f)
+        inBottomZone && inTopZone -> 0f
+        inBottomZone -> {
+            val ratio = ((cardBottomInViewportPx - bottomThreshold) / effectiveEdge).coerceIn(0.15f, 1f)
             ratio * maxStepPx
         }
 
-        cardTopInViewportPx < edgeZonePx && canScrollBackward -> {
-            val ratio = ((edgeZonePx - cardTopInViewportPx) / edgeZonePx).coerceIn(0.15f, 1f)
+        inTopZone -> {
+            val ratio = ((topThreshold - cardTopInViewportPx) / effectiveEdge).coerceIn(0.15f, 1f)
             -ratio * maxStepPx
         }
 

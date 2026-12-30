@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -68,6 +67,7 @@ import zero.pilllight.core.designsystem.YakCustomScheduleScreen
 import zero.pilllight.core.designsystem.YakEditPencilIcon
 import zero.pilllight.core.designsystem.YakSingleLineInputRow
 import zero.pilllight.core.designsystem.YakTestTags
+import zero.pilllight.core.designsystem.yakTopSystemBarInsets
 import zero.pilllight.core.model.BagFolder
 import zero.pilllight.core.model.CustomScheduleSpec
 import zero.pilllight.core.model.DrugSummary
@@ -94,7 +94,7 @@ fun BagDetailScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                .statusBarsPadding()
+                .windowInsetsPadding(yakTopSystemBarInsets())
                 .navigationBarsPadding()
                 .then(
                     if (state.isSheetVisible) {

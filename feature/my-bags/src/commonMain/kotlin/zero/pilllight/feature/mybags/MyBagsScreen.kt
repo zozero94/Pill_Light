@@ -121,6 +121,7 @@ import zero.pilllight.core.designsystem.YakMainTopBar
 import zero.pilllight.core.designsystem.YakPlusIcon
 import zero.pilllight.core.designsystem.YakSingleLineInputRow
 import zero.pilllight.core.designsystem.YakTestTags
+import zero.pilllight.core.designsystem.yakTopSystemBarInsets
 import zero.pilllight.core.model.BagFolder
 import zero.pilllight.core.model.CardGroupId
 import zero.pilllight.core.model.FolderId
@@ -150,6 +151,7 @@ fun MyBagsScreen(
 
     val currentStartBounds by rememberUpdatedState(activeDragStartBounds)
     val currentVisibleCardsForScroll by rememberUpdatedState(visibleCards)
+    val currentTopInsets by rememberUpdatedState(yakTopSystemBarInsets())
     val isAnySheetOpen = state.isAnySheetOpen
     val draggingState = state.dragState as? CardDragState.Dragging
 
@@ -182,6 +184,7 @@ fun MyBagsScreen(
                 maxStepPx = maxStepPer60HzFramePx * dtScale,
                 canScrollBackward = scrollState.canScrollBackward,
                 canScrollForward = scrollState.canScrollForward,
+                topInsetPx = currentTopInsets.getTop(density).toFloat(),
             )
             if (scrollDelta != 0f) {
                 val consumed = scrollState.scrollBy(scrollDelta)

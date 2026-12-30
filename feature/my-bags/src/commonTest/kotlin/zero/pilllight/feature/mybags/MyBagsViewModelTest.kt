@@ -352,6 +352,53 @@ class MyBagsViewModelTest {
                 canScrollForward = false,
             ),
         )
+
+        // With topInsetPx (e.g. Dynamic Island / status bar), top auto-scroll triggers below inset + edgeZone
+        val insetUpDelta = computeDragAutoScrollDeltaPx(
+            cardTopInViewportPx = 190f,
+            cardBottomInViewportPx = 350f,
+            viewportHeightPx = 800f,
+            edgeZonePx = 80f,
+            maxStepPx = 12f,
+            canScrollBackward = true,
+            canScrollForward = true,
+            topInsetPx = 150f,
+        )
+        assertTrue(insetUpDelta < 0f && insetUpDelta >= -12f)
+
+        assertEquals(
+            0f,
+            computeDragAutoScrollDeltaPx(
+                cardTopInViewportPx = 240f,
+                cardBottomInViewportPx = 400f,
+                viewportHeightPx = 800f,
+                edgeZonePx = 80f,
+                maxStepPx = 12f,
+                canScrollBackward = true,
+                canScrollForward = true,
+                topInsetPx = 150f,
+            ),
+        )
+
+        // Tall card entering both zones simultaneously -> returns 0f to prevent ping-pong oscillation
+        assertEquals(
+            0f,
+            computeDragAutoScrollDeltaPx(
+                cardTopInViewportPx = 180f,
+                cardBottomInViewportPx = 760f,
+                viewportHeightPx = 800f,
+                edgeZonePx = 80f,
+                maxStepPx = 12f,
+                canScrollBackward = true,
+                canScrollForward = true,
+                topInsetPx = 150f,
+            ),
+        )
+
+        // Non-finite inputs return 0f safely
+        assertEquals(0f, computeDragAutoScrollDeltaPx(Float.NaN, 300f, 800f, 80f, 12f, true, true))
+        assertEquals(0f, computeDragAutoScrollDeltaPx(200f, 300f, 800f, 80f, 12f, true, true, Float.POSITIVE_INFINITY))
+        assertEquals(0f, computeDragAutoScrollDeltaPx(200f, 300f, 800f, Float.POSITIVE_INFINITY, 12f, true, true))
     }
 
     @Test

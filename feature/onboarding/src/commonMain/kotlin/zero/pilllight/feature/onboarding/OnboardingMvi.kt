@@ -22,8 +22,8 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -62,6 +62,7 @@ import zero.pilllight.core.designsystem.YakCheckBadgeIcon
 import zero.pilllight.core.designsystem.YakColors
 import zero.pilllight.core.designsystem.YakTestTags
 import zero.pilllight.core.designsystem.YakTrafficLightEmblem
+import zero.pilllight.core.designsystem.yakTopSystemBarInsets
 import zero.pilllight.core.mvi.MviViewModel
 import zero.pilllight.core.mvi.UiEffect
 import zero.pilllight.core.mvi.UiIntent
@@ -244,7 +245,6 @@ fun OnboardingScreen(
             .fillMaxSize()
             .background(YakColors.CanvasBg)
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-            .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
         // Scrollable upper content: stays spacious at normal font size, scrolls smoothly at 1.5x~2.0x font scale
@@ -256,6 +256,8 @@ fun OnboardingScreen(
                 .padding(horizontal = 20.dp)
                 .padding(top = 24.dp, bottom = 16.dp),
         ) {
+            Spacer(Modifier.windowInsetsTopHeight(yakTopSystemBarInsets()))
+
             // Decorative horizontal pill traffic-light emblem
             YakTrafficLightEmblem(decorativeOnly = true)
 

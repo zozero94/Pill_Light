@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
@@ -52,6 +51,7 @@ import androidx.compose.ui.unit.sp
 import zero.pilllight.core.designsystem.YakCheckBadgeIcon
 import zero.pilllight.core.designsystem.YakColors
 import zero.pilllight.core.designsystem.YakTestTags
+import zero.pilllight.core.designsystem.yakTopSystemBarInsets
 import zero.pilllight.core.model.CalendarDayStatus
 import zero.pilllight.core.model.CalendarDaySummary
 import zero.pilllight.core.model.EpochDay
@@ -78,7 +78,7 @@ fun MonthlyCalendarScreen(
             .fillMaxSize()
             .background(YakColors.CanvasBg)
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-            .statusBarsPadding()
+            .windowInsetsPadding(yakTopSystemBarInsets())
             .navigationBarsPadding(),
     ) {
         // 1. Top Navigation Bar

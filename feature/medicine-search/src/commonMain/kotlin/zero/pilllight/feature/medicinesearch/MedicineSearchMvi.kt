@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -71,6 +70,7 @@ import zero.pilllight.core.designsystem.YakInputClearButton
 import zero.pilllight.core.designsystem.YakLoadingDialog
 import zero.pilllight.core.designsystem.YakLoadingDialogState
 import zero.pilllight.core.designsystem.YakTestTags
+import zero.pilllight.core.designsystem.yakTopSystemBarInsets
 import zero.pilllight.core.model.ActiveMedication
 import zero.pilllight.core.model.AddDrugToBagOutcome
 import zero.pilllight.core.model.BagDrugRef
@@ -631,7 +631,7 @@ fun MedicineSearchScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .background(YakColors.CardWhite)
-                .statusBarsPadding()
+                .windowInsetsPadding(yakTopSystemBarInsets())
                 .navigationBarsPadding()
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 .imePadding()

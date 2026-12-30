@@ -999,30 +999,23 @@ fun DurResultScreen(
         Column(modifier = Modifier.fillMaxSize()) {
             YakCollapsingTopBarContainer(
                 scrollState = scrollState,
+                showTopBar = showTopHeader,
                 resetKey = state.isRouletteSpinning,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
                 topBar = {
-                    AnimatedVisibility(
-                        visible = showTopHeader,
-                        enter = fadeIn(tween(240)),
-                        exit = fadeOut(tween(120)),
-                    ) {
-                        DurResultTopHeader(
-                            onQuickAddClick = { onIntent(DurResultIntent.OpenQuickAdd) },
-                        )
-                    }
+                    DurResultTopHeader(
+                        onQuickAddClick = { onIntent(DurResultIntent.OpenQuickAdd) },
+                    )
                 },
             ) { topBarPadding ->
-                val effectiveTopPadding = if (showTopHeader) topBarPadding else 0.dp
-
                 // Scrollable main content (hero glides smoothly from center to top)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .verticalScroll(scrollState)
-                        .padding(start = 20.dp, end = 20.dp, top = effectiveTopPadding),
+                        .padding(start = 20.dp, end = 20.dp, top = topBarPadding),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                 Spacer(modifier = Modifier.height(heroTopSpacer))
