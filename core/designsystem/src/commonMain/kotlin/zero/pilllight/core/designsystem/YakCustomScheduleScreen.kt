@@ -1,10 +1,13 @@
 package zero.pilllight.core.designsystem
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -1214,20 +1217,30 @@ private fun MonthlyCalendarDialogHeader(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        val prevInteractionSource = remember { MutableInteractionSource() }
         Box(
             modifier = Modifier
                 .size(48.dp)
-                .clip(CircleShape)
-                .clickable(enabled = canPrev, role = Role.Button, onClick = onPrevClick)
-                .semantics { contentDescription = "이전 달" }
-                .testTag(YakTestTags.CUSTOM_SCHEDULE_CALENDAR_PREV_BTN),
+                .testTag(YakTestTags.CUSTOM_SCHEDULE_CALENDAR_PREV_BTN)
+                .clickable(
+                    interactionSource = prevInteractionSource,
+                    indication = null,
+                    enabled = canPrev,
+                    role = Role.Button,
+                    onClick = onPrevClick,
+                )
+                .semantics { contentDescription = "이전 달" },
             contentAlignment = Alignment.Center,
         ) {
             Box(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(CircleShape)
-                    .background(YakColors.CanvasBg),
+                    .background(YakColors.CanvasBg)
+                    .indication(
+                        interactionSource = prevInteractionSource,
+                        indication = LocalIndication.current,
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -1254,20 +1267,30 @@ private fun MonthlyCalendarDialogHeader(
             )
         }
 
+        val nextInteractionSource = remember { MutableInteractionSource() }
         Box(
             modifier = Modifier
                 .size(48.dp)
-                .clip(CircleShape)
-                .clickable(enabled = canNext, role = Role.Button, onClick = onNextClick)
-                .semantics { contentDescription = "다음 달" }
-                .testTag(YakTestTags.CUSTOM_SCHEDULE_CALENDAR_NEXT_BTN),
+                .testTag(YakTestTags.CUSTOM_SCHEDULE_CALENDAR_NEXT_BTN)
+                .clickable(
+                    interactionSource = nextInteractionSource,
+                    indication = null,
+                    enabled = canNext,
+                    role = Role.Button,
+                    onClick = onNextClick,
+                )
+                .semantics { contentDescription = "다음 달" },
             contentAlignment = Alignment.Center,
         ) {
             Box(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(CircleShape)
-                    .background(YakColors.CanvasBg),
+                    .background(YakColors.CanvasBg)
+                    .indication(
+                        interactionSource = nextInteractionSource,
+                        indication = LocalIndication.current,
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(

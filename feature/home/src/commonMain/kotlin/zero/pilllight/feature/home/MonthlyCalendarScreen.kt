@@ -1,9 +1,12 @@
 package zero.pilllight.feature.home
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -121,22 +124,28 @@ fun MonthlyCalendarScreen(
                 )
             }
 
+            val todayInteractionSource = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
                     .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(999.dp))
+                    .testTag(YakTestTags.CALENDAR_TODAY_BTN)
                     .clickable(
+                        interactionSource = todayInteractionSource,
+                        indication = null,
                         role = Role.Button,
                         onClickLabel = "오늘 날짜로 이동",
                     ) { onIntent(MonthlyCalendarIntent.JumpToToday) }
-                    .padding(horizontal = 4.dp)
-                    .testTag(YakTestTags.CALENDAR_TODAY_BTN),
+                    .padding(horizontal = 4.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
                         .background(YakColors.SafeGreenTint)
+                        .indication(
+                            interactionSource = todayInteractionSource,
+                            indication = LocalIndication.current,
+                        )
                         .padding(horizontal = 14.dp, vertical = 7.dp),
                 ) {
                     Text(

@@ -1,10 +1,13 @@
 package zero.pilllight.feature.home
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -1770,22 +1773,28 @@ private fun WeeklyCalendarCard(
                 fontWeight = FontWeight.ExtraBold,
                 color = YakColors.TextPrimary,
             )
+            val monthlyCalendarInteractionSource = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
                     .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(999.dp))
+                    .testTag(YakTestTags.HOME_OPEN_MONTHLY_CALENDAR_BTN)
                     .clickable(
+                        interactionSource = monthlyCalendarInteractionSource,
+                        indication = null,
                         role = Role.Button,
                         onClickLabel = "월간 캘린더 열기",
                         onClick = onOpenMonthlyCalendar,
-                    )
-                    .testTag(YakTestTags.HOME_OPEN_MONTHLY_CALENDAR_BTN),
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
                         .background(YakColors.SafeGreenTint)
+                        .indication(
+                            interactionSource = monthlyCalendarInteractionSource,
+                            indication = LocalIndication.current,
+                        )
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                 ) {
                     Text(
