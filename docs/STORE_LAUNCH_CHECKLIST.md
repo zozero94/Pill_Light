@@ -21,7 +21,7 @@
      - 사용자의 복약 목록·성분·알람 내역은 **기기 내부 로컬 DB(Room)에만 저장**되며, `AnalyticsSanitizer`에 의해 외부 분석·크래시 서버로 전송되지 않는다.
   3. **외부 처리 위탁 / 제3자 SDK**
      - `Google LLC` (Gemini API — 약봉투 텍스트 일시 추출 및 국외 이전, Firebase Analytics, Firebase Crashlytics, Google AdMob)
-     - `Cloudflare, Inc.` (Cloudflare Workers, D1 — 식약처 공공데이터 캐시 및 기기 해시 기반 일일 무료 스캔 횟수 제한)
+     - `Cloudflare, Inc.` (Cloudflare Workers, D1 — 식약처 공공데이터 캐시, `/v1/*` 부정 호출 방지·일일 무료 스캔 횟수 제한용 `X-Device-Id` 및 IP 해시 처리, 개인정보 필터링을 거친 미매칭·자동·수동 교정 약 이름 문자열 최대 90일 보관)
 
 ---
 
@@ -31,7 +31,7 @@
 |---|---|---|---|
 | **앱 정보 및 성능** | 비정상 종료 로그, 진단 | 수집함 · 전송 중 암호화 · 계정 미연결 | `Firebase Crashlytics` (`scan_stage`, `last_scan_error`, `recordNonFatal`) |
 | **앱 활동** | 앱 상호작용 | 수집함 · 전송 중 암호화 · 계정 미연결 | `Firebase Analytics` (`screen_view`, `bag_scan_classified`, `dur_wrong_drug_removed` 등) |
-| **기기 또는 기타 ID** | 기기 또는 기타 ID | 수집함 · **공유함(AdMob 광고 목적)** · 전송 중 암호화 | `Google AdMob (AD_ID)`, `Firebase Installation ID` |
+| **기기 또는 기타 ID** | 기기 또는 기타 ID | 수집함 · **공유함(AdMob 광고 목적)** · 전송 중 암호화 | `Google AdMob (AD_ID)`, `Firebase Installation ID`, `X-Device-Id` (앱 기능 / 사기 방지 및 보안) |
 | **건강 및 피트니스** | 건강 정보 | **수집 안 함** | 약 이름·성분·처방 내역을 로그에 절대 넣지 않는 원칙(`AnalyticsSanitizer`) 유지 필수 |
 | **사진 및 동영상** | 사진 | **수집 안 함** | 약봉투 사진은 `store: false`로 서버 미보관·즉시 폐기 유지 필수 |
 

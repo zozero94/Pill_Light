@@ -99,7 +99,8 @@ private val ALARM_RING_BEHAVIOR_OPTIONS = AlarmRingBehavior.entries.map { it to 
 private val PRIVACY_POLICY_SUMMARY_ITEMS = listOf(
     "복약 기록·약봉투·알람 내역은 기기 내부 DB에만 저장됩니다.",
     "촬영한 약봉투 사진은 약 이름 추출을 위해 Google Gemini API(국외 서버 포함)로 일시 전송된 뒤 저장되지 않고 즉시 폐기됩니다.",
-    "일일 무료 스캔 한도 확인을 위해 Cloudflare Workers(D1)에서 기기·네트워크 해시값을 처리합니다.",
+    "부정 호출 방지와 일일 무료 스캔 한도 확인을 위해 모든 API 요청 시 Cloudflare Workers(D1)에서 비식별 설치 식별자(X-Device-Id)와 네트워크 해시값을 처리합니다.",
+    "인식률 개선을 위해 개인정보를 제외한 미매칭·자동·수동 교정 약 이름 문자열이 Cloudflare D1에 최대 90일간 보관될 수 있습니다.",
     "오류 진단·이용 통계(Firebase)와 배너 광고 식별자(Google AdMob)만 비식별 처리하며, 약 이름·성분·처방 사진은 통계에 포함되지 않습니다.",
 )
 
