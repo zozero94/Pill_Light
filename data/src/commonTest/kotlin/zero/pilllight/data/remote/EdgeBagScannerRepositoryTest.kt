@@ -17,7 +17,7 @@ class EdgeBagScannerRepositoryTest {
 
     private class FakeTransport(
         private val postHandler: (String, String, Map<String, String>) -> EdgeHttpResponse,
-        private val getHandler: (String, Map<String, String>) -> EdgeHttpResponse = { _, _ ->
+        private val getHandler: (String, Map<String, String>, Map<String, String>) -> EdgeHttpResponse = { _, _, _ ->
             EdgeHttpResponse(200, """{"items":[]}""")
         },
     ) : EdgeTransport {
@@ -31,8 +31,12 @@ class EdgeBagScannerRepositoryTest {
             return postHandler(path, body, headers)
         }
 
-        override suspend fun get(path: String, queryParams: Map<String, String>): EdgeHttpResponse =
-            getHandler(path, queryParams)
+        override suspend fun get(
+            path: String,
+            queryParams: Map<String, String>,
+            headers: Map<String, String>,
+        ): EdgeHttpResponse =
+            getHandler(path, queryParams, headers)
     }
 
     @Test
@@ -81,7 +85,8 @@ class EdgeBagScannerRepositoryTest {
                             "nonPillFormCount": 0,
                             "mfdsTimeoutCount": 0,
                             "latencyMs": 1200
-                          }
+                          },
+                          "correctionToken": "payload123.sig456"
                         }
                     """.trimIndent(),
                 )
@@ -271,7 +276,11 @@ class EdgeBagScannerRepositoryTest {
                 return null
             }
 
-            override suspend fun get(path: String, queryParams: Map<String, String>): EdgeHttpResponse =
+            override suspend fun get(
+                path: String,
+                queryParams: Map<String, String>,
+                headers: Map<String, String>,
+            ): EdgeHttpResponse =
                 EdgeHttpResponse(200, """{"items":[]}""")
         }
         val api = PillLightEdgeApi(transport = streamTransport, deviceIdProvider = { "test-device-stream" })
@@ -308,7 +317,11 @@ class EdgeBagScannerRepositoryTest {
                     return null
                 }
 
-                override suspend fun get(path: String, queryParams: Map<String, String>): EdgeHttpResponse =
+                override suspend fun get(
+                    path: String,
+                    queryParams: Map<String, String>,
+                    headers: Map<String, String>,
+                ): EdgeHttpResponse =
                     EdgeHttpResponse(200, """{"items":[]}""")
             }
             return PillLightEdgeApi(transport = transport)
@@ -341,16 +354,56 @@ class EdgeBagScannerRepositoryTest {
     }
 
     @Test
-    fun `reportManualCorrection posts verified mapping, skips ocr and identical names, and swallows errors`() = runTest {
+    fun `searchDrugs and enrichDrug attach X-Device-Id header`() = runTest {
+        var searchHeaders: Map<String, String> = emptyMap()
+        var enrichHeaders: Map<String, String> = emptyMap()
+        val transport = FakeTransport(
+            postHandler = { _, _, headers ->
+                enrichHeaders = headers
+                EdgeHttpResponse(200, """{"drug":{"itemSeq":"202100001","name":"타이레놀정"},"contraindicationPairs":[]}""")
+            },
+            getHandler = { _, _, headers ->
+                searchHeaders = headers
+                EdgeHttpResponse(200, """{"items":[]}""")
+            },
+        )
+        val api = PillLightEdgeApi(transport = transport, deviceIdProvider = { "dev-header-test-1" })
+        api.searchDrugs("타이레놀")
+        api.enrichDrug(ItemSeq("202100001"), "타이레놀정")
+        assertEquals("dev-header-test-1", searchHeaders["X-Device-Id"])
+        assertEquals("dev-header-test-1", enrichHeaders["X-Device-Id"])
+    }
+
+    @Test
+    fun `reportManualCorrection resolves cached correctionToken internally, skips unknown names and ocr targets, and swallows errors`() = runTest {
         var capturedPath: String? = null
         var capturedBody: String? = null
+        var capturedDeviceId: String? = null
         var shouldThrow = false
         val transport = FakeTransport(
-            postHandler = { path, body, _ ->
-                if (shouldThrow) throw IllegalStateException("network down")
-                capturedPath = path
-                capturedBody = body
-                EdgeHttpResponse(200, """{"ok":true}""")
+            postHandler = { path, body, headers ->
+                when (path) {
+                    "/v1/bag/parse" -> EdgeHttpResponse(
+                        statusCode = 200,
+                        body = """
+                            {
+                              "drugs": [
+                                { "itemSeq": "ocr_1", "name": "렐만서방전", "ingredientCode": "OCR_1" }
+                              ],
+                              "dailyCount": 3,
+                              "totalDays": 3,
+                              "correctionToken": "tok_payload.tok_sig"
+                            }
+                        """.trimIndent(),
+                    )
+                    else -> {
+                        if (shouldThrow) throw IllegalStateException("network down")
+                        capturedPath = path
+                        capturedBody = body
+                        capturedDeviceId = headers["X-Device-Id"]
+                        EdgeHttpResponse(200, """{"ok":true}""")
+                    }
+                }
             },
         )
         val api = PillLightEdgeApi(transport = transport, deviceIdProvider = { "test-device-corr" })
@@ -369,11 +422,26 @@ class EdgeBagScannerRepositoryTest {
             name = "엘탄서방정30밀리그램",
             ingredientCode = IngredientCode("M123456"),
         )
+
+        // Before any scan with correctionToken, report must be skipped without network call
         repo.reportManualCorrection("렐만서방전", verified)
+        assertEquals(0, transport.postCalls)
+
+        // Scan caches correctionToken internally inside EdgeBagScannerRepository
+        repo.stageCapturedBag(byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8))
+        repo.scanLatestCapturedBag()
         assertEquals(1, transport.postCalls)
+
+        // Unknown rawName without cached token must be skipped
+        repo.reportManualCorrection("다른약이름", verified)
+        assertEquals(1, transport.postCalls)
+
+        repo.reportManualCorrection("렐만서방전", verified)
+        assertEquals(2, transport.postCalls)
         assertEquals("/v1/ocr/corrections", capturedPath)
+        assertEquals("test-device-corr", capturedDeviceId)
         assertEquals(
-            """{"rawName":"렐만서방전","matchedItemSeq":"202301694","matchedName":"엘탄서방정30밀리그램"}""",
+            """{"rawName":"렐만서방전","matchedItemSeq":"202301694","matchedName":"엘탄서방정30밀리그램","correctionToken":"tok_payload.tok_sig"}""",
             capturedBody,
         )
 
@@ -383,16 +451,54 @@ class EdgeBagScannerRepositoryTest {
             name = "미확인약",
         )
         repo.reportManualCorrection("렐만서방전", unverified)
-        assertEquals(1, transport.postCalls)
+        assertEquals(2, transport.postCalls)
 
         // identical name must be ignored
         repo.reportManualCorrection("엘탄서방정30밀리그램", verified)
-        assertEquals(1, transport.postCalls)
+        assertEquals(2, transport.postCalls)
 
         // network error must not propagate
         shouldThrow = true
         repo.reportManualCorrection("렐만서방전", verified)
-        assertEquals(2, transport.postCalls)
+        assertEquals(3, transport.postCalls)
+    }
+
+    @Test
+    fun `WAF 429 HTML is reported as system failure retry message while daily_quota_exceeded 429 is user quota`() = runTest {
+        val wafTransport = FakeTransport(
+            postHandler = { _, _, _ -> EdgeHttpResponse(429, "<html>Rate limited</html>") },
+        )
+        val wafApi = PillLightEdgeApi(transport = wafTransport, deviceIdProvider = { "dev_waf_test_1" })
+        val wafEx = assertFailsWith<BagScanException> { wafApi.parseBagImage(byteArrayOf(1, 2, 3, 4)) }
+        assertEquals("http_429", wafEx.errorCode)
+        assertEquals(true, wafEx.isSystemFailure)
+        assertTrue(wafEx.userMessage.contains("잠시 몰렸어요"))
+
+        val quotaTransport = FakeTransport(
+            postHandler = { _, _, _ ->
+                EdgeHttpResponse(429, """{"error":"daily_quota_exceeded","message":"오늘 한도 초과"}""")
+            },
+        )
+        val quotaApi = PillLightEdgeApi(transport = quotaTransport, deviceIdProvider = { "dev_quota_test_1" })
+        val quotaEx = assertFailsWith<BagScanException> { quotaApi.parseBagImage(byteArrayOf(1, 2, 3, 4)) }
+        assertEquals("daily_quota_exceeded", quotaEx.errorCode)
+        assertEquals(false, quotaEx.isSystemFailure)
+        assertEquals("오늘 한도 초과", quotaEx.userMessage)
+
+        val untrustedJsonTransport = FakeTransport(
+            postHandler = { _, _, _ ->
+                EdgeHttpResponse(429, """{"message":"English rate limit error"}""")
+            },
+        )
+        val untrustedApi = PillLightEdgeApi(transport = untrustedJsonTransport, deviceIdProvider = { "dev_untrusted_1" })
+        val untrustedEx = assertFailsWith<BagScanException> { untrustedApi.parseBagImage(byteArrayOf(1, 2, 3, 4)) }
+        assertEquals(true, untrustedEx.isSystemFailure)
+        assertTrue(untrustedEx.userMessage.contains("잠시 몰렸어요"))
+
+        assertEquals("https://pilllight-api.zozero94.com", PillLightEdgeConfig.DEFAULT_BASE_URL)
+        assertTrue(isValidInstallDeviceId("0123456789abcdef0123456789abcdef"))
+        assertEquals(false, isValidInstallDeviceId("short"))
+        assertEquals(false, isValidInstallDeviceId("bad id!@#"))
     }
 
     @Test

@@ -252,7 +252,7 @@ fun MainViewController(isDebugBuild: Boolean = false): UIViewController {
                 if (!isSafeExternalWebUrl(trimmed)) return@PillLightApp
                 val url = NSURL.URLWithString(trimmed) ?: return@PillLightApp
                 val scheme = url.scheme?.lowercase()
-                if (scheme !in setOf("https", "http") || url.host.isNullOrBlank()) {
+                if (scheme != "https" || url.host.isNullOrBlank()) {
                     return@PillLightApp
                 }
                 UIApplication.sharedApplication.openURL(

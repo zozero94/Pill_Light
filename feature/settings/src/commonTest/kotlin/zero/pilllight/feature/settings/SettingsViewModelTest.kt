@@ -340,7 +340,7 @@ class SettingsViewModelTest {
     @Test
     fun privacyPolicyAllowsOnlySafeWebUrlsAndFallsBackToSummarySheet() = runTest(dispatcher) {
         assertTrue(isSafeExternalWebUrl("https://pilllight.example/privacy"))
-        assertTrue(isSafeExternalWebUrl("http://pilllight.example:8080/privacy"))
+        assertFalse(isSafeExternalWebUrl("http://pilllight.example:8080/privacy"))
         assertFalse(isSafeExternalWebUrl("javascript:alert(1)"))
         assertFalse(isSafeExternalWebUrl("file:///etc/passwd"))
         assertFalse(isSafeExternalWebUrl("intent://scan/#Intent;scheme=zxing;end"))

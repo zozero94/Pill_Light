@@ -30,7 +30,7 @@ import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlin.time.Duration.Companion.seconds
 
 object PillLightEdgeConfig {
-    const val DEFAULT_BASE_URL: String = "https://pill-light-edge.zozero94.workers.dev"
+    const val DEFAULT_BASE_URL: String = "https://pilllight-api.zozero94.com"
 }
 
 class BagScanException(
@@ -62,6 +62,7 @@ interface EdgeTransport {
     suspend fun get(
         path: String,
         queryParams: Map<String, String> = emptyMap(),
+        headers: Map<String, String> = emptyMap(),
     ): EdgeHttpResponse
 }
 
@@ -126,8 +127,10 @@ class KtorEdgeTransport(
     override suspend fun get(
         path: String,
         queryParams: Map<String, String>,
+        headers: Map<String, String>,
     ): EdgeHttpResponse {
         val response = httpClient.get("$normalizedBase$path") {
+            headers.forEach { (k, v) -> header(k, v) }
             queryParams.forEach { (k, v) -> parameter(k, v) }
         }
         return EdgeHttpResponse(
@@ -182,6 +185,7 @@ data class EdgeBagParseResponse(
     val drugDosages: List<EdgeScannedDrugDosageDto> = emptyList(),
     val contraindicationPairs: List<EdgeContraindicationDto> = emptyList(),
     val diagnostics: EdgeParseDiagnosticsDto? = null,
+    val correctionToken: String? = null,
 )
 
 @Serializable
@@ -200,6 +204,7 @@ private data class EdgeOcrCorrectionRequest(
     val rawName: String,
     val matchedItemSeq: ItemSeq,
     val matchedName: String,
+    val correctionToken: String,
 )
 
 @Serializable
@@ -210,7 +215,7 @@ data class EdgeDrugEnrichResponse(
 
 @Serializable
 private data class EdgeErrorResponse(
-    val error: String = "unknown_error",
+    val error: String? = null,
     val message: String? = null,
 )
 
@@ -234,20 +239,36 @@ class PillLightEdgeApi(
         coerceInputValues = true
     }
 
+    private fun authHeaders(extra: Map<String, String> = emptyMap()): Map<String, String> =
+        buildMap(extra.size + 1) {
+            put("X-Device-Id", deviceIdProvider())
+            putAll(extra)
+        }
+
     private fun buildHttpErrorException(
         statusCode: Int,
         errorCode: String?,
         errorMessage: String?,
     ): BagScanException {
-        val fallbackMessage = when (statusCode) {
-            422 -> "약봉투에서 약 이름을 찾지 못했어요. 약 이름이 잘 보이게 다시 찍어주세요."
-            429 -> "오늘 무료 약봉투 스캔 한도를 모두 사용했어요. 내일 다시 이용해 주세요."
+        val isDailyQuota = statusCode == 429 && errorCode == "daily_quota_exceeded"
+        val fallbackMessage = when {
+            statusCode == 422 -> "약봉투에서 약 이름을 찾지 못했어요. 약 이름이 잘 보이게 다시 찍어주세요."
+            isDailyQuota -> "오늘 무료 약봉투 스캔 한도를 모두 사용했어요. 내일 다시 이용해 주세요."
+            statusCode == 429 -> "요청이 잠시 몰렸어요. 몇 초 뒤 다시 촬영해 주세요."
             else -> "약봉투를 분석하지 못했어요. 잠시 후 다시 촬영해 주세요."
         }
-        val isSystemFailure = statusCode !in setOf(400, 422, 429)
+        val isSystemFailure = when {
+            statusCode == 400 || statusCode == 422 || isDailyQuota -> false
+            else -> true
+        }
+        val resolvedMessage = if (!errorCode.isNullOrBlank() && !errorMessage.isNullOrBlank()) {
+            errorMessage
+        } else {
+            fallbackMessage
+        }
         return BagScanException(
             errorCode = errorCode?.takeIf { it.isNotBlank() } ?: "http_$statusCode",
-            userMessage = errorMessage?.takeIf { it.isNotBlank() } ?: fallbackMessage,
+            userMessage = resolvedMessage,
             isSystemFailure = isSystemFailure,
         )
     }
@@ -271,10 +292,7 @@ class PillLightEdgeApi(
             transport.postJsonStream(
                 path = "/v1/bag/parse",
                 body = requestBody,
-                headers = mapOf(
-                    "X-Device-Id" to deviceIdProvider(),
-                    "Accept" to "application/x-ndjson",
-                ),
+                headers = authHeaders(mapOf("Accept" to "application/x-ndjson")),
                 onLine = { line ->
                     val event = runCatching { json.decodeFromString<BagParseStreamEvent>(line) }.getOrNull()
                         ?: return@postJsonStream
@@ -354,6 +372,7 @@ class PillLightEdgeApi(
             transport.get(
                 path = "/v1/drugs/search",
                 queryParams = mapOf("q" to trimmed),
+                headers = authHeaders(),
             )
         } catch (ce: CancellationException) {
             throw ce
@@ -376,6 +395,7 @@ class PillLightEdgeApi(
             transport.postJson(
                 path = "/v1/drugs/enrich",
                 body = body,
+                headers = authHeaders(),
             )
         } catch (ce: CancellationException) {
             throw ce
@@ -392,16 +412,19 @@ class PillLightEdgeApi(
         rawName: String,
         matchedItemSeq: ItemSeq,
         matchedName: String,
+        correctionToken: String? = null,
     ): Boolean {
         val cleanRaw = rawName.trim()
         val cleanSeq = matchedItemSeq.value.trim()
         val cleanMatched = matchedName.trim()
+        val cleanToken = correctionToken?.trim().orEmpty()
         if (
             cleanRaw.length < 2 ||
             cleanSeq.length < 2 ||
             cleanSeq.startsWith("ocr_") ||
             cleanMatched.length < 2 ||
-            cleanRaw == cleanMatched
+            cleanRaw == cleanMatched ||
+            cleanToken.isEmpty()
         ) {
             return false
         }
@@ -410,13 +433,14 @@ class PillLightEdgeApi(
                 rawName = cleanRaw,
                 matchedItemSeq = ItemSeq(cleanSeq),
                 matchedName = cleanMatched,
+                correctionToken = cleanToken,
             ),
         )
         val response = try {
             transport.postJson(
                 path = "/v1/ocr/corrections",
                 body = body,
-                headers = mapOf("X-Device-Id" to deviceIdProvider()),
+                headers = authHeaders(),
             )
         } catch (ce: CancellationException) {
             throw ce

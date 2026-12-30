@@ -11,6 +11,8 @@ import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import zero.pilllight.core.model.ActiveMedication
 import zero.pilllight.core.model.AddDrugToBagOutcome
@@ -1047,6 +1049,9 @@ class EdgeBagScannerRepository(
     @Volatile
     private var stagedCapture: StagedCapture? = null
 
+    private val correctionTokenMutex = Mutex()
+    private val correctionTokensByDrugName = LinkedHashMap<String, String>()
+
     override fun stageCapturedBag(imageBytes: ByteArray, mimeType: String) {
         stagedCapture = StagedCapture(bytes = imageBytes, mimeType = mimeType)
     }
@@ -1102,6 +1107,22 @@ class EdgeBagScannerRepository(
             .take(parsed.drugs.size)
             .toList()
 
+        val token = parsed.correctionToken?.trim()?.takeIf { it.isNotEmpty() }
+        correctionTokenMutex.withLock {
+            correctionTokensByDrugName.clear()
+            if (token != null) {
+                for (drug in parsed.drugs) {
+                    val key = drug.name.trim()
+                    if (key.isEmpty()) continue
+                    correctionTokensByDrugName[key] = token
+                    while (correctionTokensByDrugName.size > MAX_CACHED_CORRECTION_TOKENS) {
+                        val oldestKey = correctionTokensByDrugName.entries.firstOrNull()?.key ?: break
+                        correctionTokensByDrugName.remove(oldestKey)
+                    }
+                }
+            }
+        }
+
         return ScannedPrescription(
             drugs = parsed.drugs,
             dailyCount = parsed.dailyCount.coerceIn(1, CustomScheduleSpec.MAX_DAILY_COUNT),
@@ -1118,11 +1139,16 @@ class EdgeBagScannerRepository(
         correctedDrug: DrugSummary,
     ) {
         if (!correctedDrug.isCatalogVerified) return
+        val token = correctionTokenMutex.withLock {
+            correctionTokensByDrugName[rawName.trim()]
+        }
+        if (token.isNullOrBlank()) return
         withTimeoutOrNull(CORRECTION_REPORT_TIMEOUT) {
             remoteDataSource.reportOcrCorrection(
                 rawName = rawName,
                 matchedItemSeq = correctedDrug.itemSeq,
                 matchedName = correctedDrug.name,
+                correctionToken = token,
             )
         }
     }
@@ -1147,3 +1173,4 @@ object NoOpAlarmSoundPreviewPlayer : AlarmSoundPreviewPlayer {
 
 private val ENRICH_TIMEOUT: Duration = 4.seconds
 private val CORRECTION_REPORT_TIMEOUT: Duration = 3.seconds
+private const val MAX_CACHED_CORRECTION_TOKENS = 32

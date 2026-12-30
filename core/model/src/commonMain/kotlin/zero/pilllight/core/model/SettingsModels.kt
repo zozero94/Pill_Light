@@ -67,7 +67,6 @@ fun isSafeExternalWebUrl(rawUrl: String): Boolean {
     val lower = trimmed.lowercase()
     val withoutScheme = when {
         lower.startsWith("https://") -> trimmed.substring(8)
-        lower.startsWith("http://") -> trimmed.substring(7)
         else -> return false
     }
     val authorityEnd = withoutScheme.indexOfAny(charArrayOf('/', '?', '#', '\\')).let {

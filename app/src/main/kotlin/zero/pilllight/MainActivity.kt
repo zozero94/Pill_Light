@@ -205,7 +205,7 @@ class MainActivity : ComponentActivity() {
                         if (!isSafeExternalWebUrl(trimmed)) return@PillLightApp
                         val uri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return@PillLightApp
                         val scheme = uri.scheme?.lowercase()
-                        if (scheme !in setOf("https", "http") || uri.host.isNullOrBlank()) {
+                        if (scheme != "https" || uri.host.isNullOrBlank()) {
                             return@PillLightApp
                         }
                         val intent = Intent(Intent.ACTION_VIEW, uri).apply {

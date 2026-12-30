@@ -757,7 +757,12 @@ class RealSqliteMedicationDaoTest {
                 diagnostics = null,
             )
 
-            override suspend fun reportOcrCorrection(rawName: String, matchedItemSeq: ItemSeq, matchedName: String) = Unit
+            override suspend fun reportOcrCorrection(
+                rawName: String,
+                matchedItemSeq: ItemSeq,
+                matchedName: String,
+                correctionToken: String?,
+            ) = Unit
         }
         val scanner = EdgeBagScannerRepository(
             remoteDataSource = scannerRemote,

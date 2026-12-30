@@ -1,12 +1,8 @@
 package zero.pilllight.data.remote
 
-import kotlin.random.Random
-
 expect fun getOrCreateInstallDeviceId(): String
 
-internal fun generateRandomDeviceId(): String {
-    val hex = "0123456789abcdef"
-    return buildString(24) {
-        repeat(24) { append(hex[Random.nextInt(hex.length)]) }
-    }
-}
+internal val INSTALL_DEVICE_ID_REGEX = Regex("^[a-zA-Z0-9_-]{8,64}$")
+
+internal fun isValidInstallDeviceId(value: String?): Boolean =
+    value != null && INSTALL_DEVICE_ID_REGEX.matches(value)

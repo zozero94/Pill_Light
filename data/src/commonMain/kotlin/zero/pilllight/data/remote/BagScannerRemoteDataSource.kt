@@ -14,6 +14,7 @@ data class RemoteBagParseResult(
     val drugDosages: List<ScannedDrugDosage>,
     val contraindicationRules: List<RemoteContraindicationRule>,
     val diagnostics: ScanClassificationDiagnostics?,
+    val correctionToken: String? = null,
 )
 
 interface BagScannerRemoteDataSource {
@@ -27,6 +28,7 @@ interface BagScannerRemoteDataSource {
         rawName: String,
         matchedItemSeq: ItemSeq,
         matchedName: String,
+        correctionToken: String? = null,
     )
 }
 
@@ -78,6 +80,7 @@ class EdgeBagScannerRemoteDataSource(
                     latencyMs = d.latencyMs,
                 )
             },
+            correctionToken = parsed.correctionToken,
         )
     }
 
@@ -85,11 +88,13 @@ class EdgeBagScannerRemoteDataSource(
         rawName: String,
         matchedItemSeq: ItemSeq,
         matchedName: String,
+        correctionToken: String?,
     ) {
         edgeApi.reportOcrCorrection(
             rawName = rawName,
             matchedItemSeq = matchedItemSeq,
             matchedName = matchedName,
+            correctionToken = correctionToken,
         )
     }
 }
