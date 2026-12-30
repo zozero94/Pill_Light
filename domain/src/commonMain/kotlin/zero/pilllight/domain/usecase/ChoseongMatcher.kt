@@ -23,10 +23,13 @@ object ChoseongMatcher {
         return trimmed.isNotEmpty() && trimmed.all { it in CHOSEONG_SET || it.isWhitespace() }
     }
 
+    fun containsIncompleteHangulJamo(raw: String): Boolean =
+        raw.any { it in COMPAT_JAMO_RANGE }
+
     fun isValidManualDrugName(raw: String): Boolean {
         val normalized = normalizeManualDrugName(raw)
         if (normalized.length < 2) return false
-        if (normalized.any { it in COMPAT_JAMO_RANGE }) return false
+        if (containsIncompleteHangulJamo(normalized)) return false
         return normalized.any { it.isLetterOrDigit() }
     }
 

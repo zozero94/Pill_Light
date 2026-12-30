@@ -21,13 +21,16 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -46,8 +49,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -65,9 +71,10 @@ private val BottomSheetTopShape = RoundedCornerShape(topStart = 24.dp, topEnd = 
  *
  * Layout properties ([sheetModifierFor], [scrollableFor], [contentSpacingFor], [verticalPaddingFor])
  * are derived from the retained sheet payload so exit animations never switch scroll containers
- * or jump heights. While exiting, pointer events are consumed at the Initial pass and semantics
- * are hidden from accessibility to prevent ghost clicks, and retained references are cleared once
- * the exit transition finishes.
+ * or jump heights. Focus and the IME are cleared centrally on visibility transitions. While exiting,
+ * focus traversal is blocked via `focusProperties { canFocus = visible }`, pointer events are
+ * consumed at the Initial pass, and semantics are hidden from accessibility to prevent ghost clicks;
+ * retained references are cleared once the exit transition finishes.
  */
 @Composable
 fun <T : Any> YakAnimatedBottomSheet(
@@ -85,11 +92,22 @@ fun <T : Any> YakAnimatedBottomSheet(
 ) {
     val visible = sheetData != null
     val currentOnDismiss by rememberUpdatedState(onDismiss)
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     var retainedData by remember { mutableStateOf<T?>(null) }
     val renderData = sheetData ?: retainedData
 
     val transitionState = remember { MutableTransitionState(false) }
     transitionState.targetState = visible
+
+    var previousVisible by remember { mutableStateOf(visible) }
+    LaunchedEffect(visible) {
+        if (previousVisible != visible) {
+            previousVisible = visible
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+        }
+    }
 
     SideEffect {
         if (sheetData != null) {
@@ -157,6 +175,7 @@ fun <T : Any> YakAnimatedBottomSheet(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .focusProperties { canFocus = visible }
                     .then(
                         if (!visible) {
                             Modifier
@@ -176,6 +195,10 @@ fun <T : Any> YakAnimatedBottomSheet(
             ) {
                 key(activeData::class) {
                     val sheetScrollState = rememberScrollState()
+                    val sheetContentInsets = WindowInsets.navigationBars
+                        .union(WindowInsets.displayCutout)
+                        .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
+                        .let { insets -> if (imeAware) insets.exclude(WindowInsets.ime) else insets }
                     Column(
                         modifier = resolvedSheetModifier
                             .fillMaxWidth()
@@ -184,8 +207,7 @@ fun <T : Any> YakAnimatedBottomSheet(
                             .border(1.dp, YakColors.BorderSubtle, BottomSheetTopShape)
                             .pointerInput(Unit) { detectTapGestures {} }
                             .then(if (isScrollable) Modifier.verticalScroll(sheetScrollState) else Modifier)
-                            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
-                            .navigationBarsPadding()
+                            .windowInsetsPadding(sheetContentInsets)
                             .padding(horizontal = 20.dp, vertical = verticalPadding),
                         verticalArrangement = Arrangement.spacedBy(contentSpacing),
                     ) {

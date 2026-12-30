@@ -326,6 +326,11 @@ object YakTestTags {
     const val SEARCH_DUPLICATE_NOTICE = "search_duplicate_notice"
     const val SEARCH_RESULT_ADD_PREFIX = "search_result_add_"
     const val SEARCH_MANUAL_ADD_BTN = "search_manual_add_btn"
+    const val SEARCH_EMPTY_MANUAL_ADD_BTN = "search_empty_manual_add_btn"
+    const val SEARCH_MANUAL_SHEET_INPUT = "search_manual_sheet_input"
+    const val SEARCH_MANUAL_SHEET_CLEAR_BTN = "search_manual_sheet_clear_btn"
+    const val SEARCH_MANUAL_SHEET_SUBMIT_BTN = "search_manual_sheet_submit_btn"
+    const val SEARCH_MANUAL_SHEET_CLOSE_BTN = "search_manual_sheet_close_btn"
     const val SEARCH_CLOSE_BTN = "search_close_btn"
     const val BOTTOM_SHEET_SCRIM = "bottom_sheet_scrim"
 

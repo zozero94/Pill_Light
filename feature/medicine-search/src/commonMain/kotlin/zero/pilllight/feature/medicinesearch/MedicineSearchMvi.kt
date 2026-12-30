@@ -13,26 +13,24 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.displayCutout
-import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.Button
+import androidx.compose.material.ButtonDefaults
 import androidx.compose.material.OutlinedTextField
 import androidx.compose.material.Text
 import androidx.compose.material.TextFieldDefaults
@@ -54,6 +52,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.liveRegion
@@ -77,12 +76,15 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import zero.pilllight.core.designsystem.PillThumbnail
+import zero.pilllight.core.designsystem.YakAnimatedBottomSheet
 import zero.pilllight.core.designsystem.YakCloseIconButton
 import zero.pilllight.core.designsystem.YakColors
 import zero.pilllight.core.designsystem.YakInputClearButton
 import zero.pilllight.core.designsystem.YakLoadingDialog
 import zero.pilllight.core.designsystem.YakLoadingDialogState
+import zero.pilllight.core.designsystem.YakSingleLineInputRow
 import zero.pilllight.core.designsystem.YakTestTags
+import zero.pilllight.core.designsystem.yakBottomSystemBarInsets
 import zero.pilllight.core.designsystem.yakTopSystemBarInsets
 import zero.pilllight.core.model.ActiveMedication
 import zero.pilllight.core.model.AddDrugToBagOutcome
@@ -110,6 +112,7 @@ import zero.pilllight.domain.usecase.isDuplicateDrugFields
 import zero.pilllight.domain.usecase.isDuplicateDrugInBag
 
 private const val MAX_DISPLAY_RESULTS = 20
+private const val MAX_QUERY_LENGTH = 40
 
 private val NoticeCardShape = RoundedCornerShape(12.dp)
 private val ResultCardShape = RoundedCornerShape(14.dp)
@@ -187,6 +190,52 @@ sealed interface MedicineSearchNotice {
     data object SaveFailed : MedicineSearchNotice
 }
 
+sealed interface ManualNameValidationHint {
+    val isWarning: Boolean
+        get() = false
+
+    data object Empty : ManualNameValidationHint
+    data object TooShort : ManualNameValidationHint
+    data object IncompleteJamo : ManualNameValidationHint {
+        override val isWarning: Boolean = true
+    }
+    data object SymbolOnly : ManualNameValidationHint {
+        override val isWarning: Boolean = true
+    }
+    data class Valid(val normalizedName: String) : ManualNameValidationHint
+}
+
+internal fun resolveManualNameValidationHint(raw: String): ManualNameValidationHint {
+    val normalized = ChoseongMatcher.normalizeManualDrugName(raw)
+    return when {
+        normalized.isEmpty() -> ManualNameValidationHint.Empty
+        normalized.length < 2 -> ManualNameValidationHint.TooShort
+        !ChoseongMatcher.isValidManualDrugName(normalized) -> {
+            if (ChoseongMatcher.containsIncompleteHangulJamo(normalized)) {
+                ManualNameValidationHint.IncompleteJamo
+            } else {
+                ManualNameValidationHint.SymbolOnly
+            }
+        }
+        else -> ManualNameValidationHint.Valid(normalized)
+    }
+}
+
+sealed interface ManualAddSheetState {
+    data object Hidden : ManualAddSheetState
+    data class Visible(
+        val input: String = "",
+        val notice: MedicineSearchNotice = MedicineSearchNotice.None,
+    ) : ManualAddSheetState {
+        val normalizedName: String
+            get() = ChoseongMatcher.normalizeManualDrugName(input)
+        val validationHint: ManualNameValidationHint
+            get() = resolveManualNameValidationHint(input)
+        val canSubmit: Boolean
+            get() = validationHint is ManualNameValidationHint.Valid
+    }
+}
+
 data class MedicineSearchUiState(
     val sessionId: Int = 0,
     val purpose: SearchPurpose = SearchPurpose.AddMedication(),
@@ -194,7 +243,16 @@ data class MedicineSearchUiState(
     val contentState: MedicineSearchContentState = MedicineSearchContentState.EmptyQuery,
     val selectionState: DrugSelectionState = DrugSelectionState.Idle,
     val notice: MedicineSearchNotice = MedicineSearchNotice.None,
+    val manualAddSheet: ManualAddSheetState = ManualAddSheetState.Hidden,
 ) : UiState {
+    fun withNotice(nextNotice: MedicineSearchNotice): MedicineSearchUiState =
+        when (val sheet = manualAddSheet) {
+            is ManualAddSheetState.Visible -> copy(
+                manualAddSheet = sheet.copy(notice = nextNotice),
+                notice = MedicineSearchNotice.None,
+            )
+            ManualAddSheetState.Hidden -> copy(notice = nextNotice)
+        }
     val isReplaceMode: Boolean
         get() = purpose is SearchPurpose.ReplaceScannedDrug
 
@@ -205,6 +263,9 @@ data class MedicineSearchUiState(
         get() = ChoseongMatcher.isValidManualDrugName(manualAddName) &&
             (contentState is MedicineSearchContentState.NoResults ||
                 contentState is MedicineSearchContentState.Results)
+
+    val isManualAddSheetOpen: Boolean
+        get() = manualAddSheet is ManualAddSheetState.Visible
 
     val isInteractionLocked: Boolean
         get() = selectionState !is DrugSelectionState.Idle
@@ -232,6 +293,11 @@ sealed interface MedicineSearchIntent : UiIntent {
     data class QueryChanged(val query: String) : MedicineSearchIntent
     data class AddDrug(val drug: DrugSummary) : MedicineSearchIntent
     data object AddCustomNamedDrug : MedicineSearchIntent
+    data object OpenManualAddSheet : MedicineSearchIntent
+    data class UpdateManualAddInput(val text: String) : MedicineSearchIntent
+    data object ClearManualAddInput : MedicineSearchIntent
+    data object SubmitManualAddSheet : MedicineSearchIntent
+    data object DismissManualAddSheet : MedicineSearchIntent
     data object Close : MedicineSearchIntent
 }
 
@@ -360,10 +426,68 @@ class MedicineSearchViewModel(
                 submitDrug(customDrug)
             }
 
+            MedicineSearchIntent.OpenManualAddSheet -> {
+                if (currentState.isInteractionLocked) return
+                updateState {
+                    copy(
+                        manualAddSheet = ManualAddSheetState.Visible(),
+                        notice = MedicineSearchNotice.None,
+                    )
+                }
+            }
+
+            is MedicineSearchIntent.UpdateManualAddInput -> {
+                if (currentState.isInteractionLocked) return
+                val sanitized = intent.text
+                    .replace('\n', ' ')
+                    .replace('\r', ' ')
+                    .take(MAX_QUERY_LENGTH)
+                updateState {
+                    val sheet = manualAddSheet as? ManualAddSheetState.Visible ?: return@updateState this
+                    copy(
+                        manualAddSheet = sheet.copy(input = sanitized, notice = MedicineSearchNotice.None),
+                        notice = MedicineSearchNotice.None,
+                    )
+                }
+            }
+
+            MedicineSearchIntent.ClearManualAddInput -> {
+                if (currentState.isInteractionLocked) return
+                updateState {
+                    val sheet = manualAddSheet as? ManualAddSheetState.Visible ?: return@updateState this
+                    copy(
+                        manualAddSheet = sheet.copy(input = "", notice = MedicineSearchNotice.None),
+                        notice = MedicineSearchNotice.None,
+                    )
+                }
+            }
+
+            MedicineSearchIntent.DismissManualAddSheet -> {
+                if (currentState.isInteractionLocked) return
+                updateState {
+                    copy(manualAddSheet = ManualAddSheetState.Hidden)
+                }
+            }
+
+            MedicineSearchIntent.SubmitManualAddSheet -> {
+                if (currentState.isInteractionLocked) return
+                val sheet = currentState.manualAddSheet as? ManualAddSheetState.Visible ?: return
+                if (!sheet.canSubmit) return
+                val token = Random.nextLong(0L, Long.MAX_VALUE).toString(36)
+                val customDrug = DrugSummary.manualCustom(name = sheet.normalizedName, token = token)
+                submitDrug(customDrug)
+            }
+
             MedicineSearchIntent.Close -> {
                 val isInProgress = currentState.selectionState is DrugSelectionState.CheckingLocal ||
                     currentState.selectionState is DrugSelectionState.Submitting
                 if (isInProgress) return
+                if (currentState.isManualAddSheetOpen) {
+                    updateState {
+                        copy(manualAddSheet = ManualAddSheetState.Hidden)
+                    }
+                    return
+                }
                 val capturedSessionId = currentState.sessionId
                 searchJob?.cancel()
                 searchJob = null
@@ -403,8 +527,7 @@ class MedicineSearchViewModel(
             copy(
                 contentState = settledContent,
                 selectionState = initialSelectionState,
-                notice = MedicineSearchNotice.None,
-            )
+            ).withNotice(MedicineSearchNotice.None)
         }
         addJob = viewModelScope.launch {
             try {
@@ -413,12 +536,12 @@ class MedicineSearchViewModel(
                         .filter { !it.isCompleted && it.effectiveCardGroupId == purpose.cardGroupId }
                     if (currentState.sessionId != capturedSessionId) return@launch
                     if (groupMeds.isEmpty()) {
-                        updateState { copy(notice = MedicineSearchNotice.BagNotFound) }
+                        updateState { withNotice(MedicineSearchNotice.BagNotFound) }
                         return@launch
                     }
                     if (isDuplicateDrugInBag(groupMeds.map(ActiveMedication::drug), originalDrug)) {
                         updateState {
-                            copy(notice = MedicineSearchNotice.AlreadyInBag(originalDrug.name))
+                            withNotice(MedicineSearchNotice.AlreadyInBag(originalDrug.name))
                         }
                         return@launch
                     }
@@ -455,6 +578,7 @@ class MedicineSearchViewModel(
                         val result = DrugSelectionResult.SelectedForScannedBag(drug = resolvedDrug)
                         updateState {
                             copy(
+                                manualAddSheet = ManualAddSheetState.Hidden,
                                 selectionState = DrugSelectionState.Completed(
                                     itemSeq = originalDrug.itemSeq,
                                     result = result,
@@ -482,6 +606,7 @@ class MedicineSearchViewModel(
                         )
                         updateState {
                             copy(
+                                manualAddSheet = ManualAddSheetState.Hidden,
                                 selectionState = DrugSelectionState.Completed(
                                     itemSeq = originalDrug.itemSeq,
                                     result = result,
@@ -509,6 +634,7 @@ class MedicineSearchViewModel(
                                 if (currentState.sessionId == capturedSessionId) {
                                     updateState {
                                         copy(
+                                            manualAddSheet = ManualAddSheetState.Hidden,
                                             selectionState = DrugSelectionState.Completed(
                                                 itemSeq = originalDrug.itemSeq,
                                                 result = DrugSelectionResult.Added(resolvedDrug.name),
@@ -524,7 +650,7 @@ class MedicineSearchViewModel(
                             AddDrugToBagOutcome.AlreadyExists -> {
                                 if (currentState.sessionId == capturedSessionId) {
                                     updateState {
-                                        copy(notice = MedicineSearchNotice.AlreadyInBag(resolvedDrug.name))
+                                        withNotice(MedicineSearchNotice.AlreadyInBag(resolvedDrug.name))
                                     }
                                 }
                             }
@@ -532,7 +658,7 @@ class MedicineSearchViewModel(
                             AddDrugToBagOutcome.BagNotFound -> {
                                 if (currentState.sessionId == capturedSessionId) {
                                     updateState {
-                                        copy(notice = MedicineSearchNotice.BagNotFound)
+                                        withNotice(MedicineSearchNotice.BagNotFound)
                                     }
                                 }
                             }
@@ -597,6 +723,7 @@ class MedicineSearchViewModel(
                         if (currentState.sessionId == capturedSessionId) {
                             updateState {
                                 copy(
+                                    manualAddSheet = ManualAddSheetState.Hidden,
                                     selectionState = DrugSelectionState.Completed(
                                         itemSeq = originalDrug.itemSeq,
                                         result = DrugSelectionResult.Added(resolvedDrug.name),
@@ -611,7 +738,7 @@ class MedicineSearchViewModel(
                 throw ce
             } catch (_: Throwable) {
                 if (currentState.sessionId == capturedSessionId) {
-                    updateState { copy(notice = MedicineSearchNotice.SaveFailed) }
+                    updateState { withNotice(MedicineSearchNotice.SaveFailed) }
                 }
             } finally {
                 val isInProgress = currentState.selectionState is DrugSelectionState.CheckingLocal ||
@@ -628,13 +755,12 @@ class MedicineSearchViewModel(
         drug: DrugSummary,
     ): Boolean {
         if (!isDuplicateDrugFields(existingDrugs, drug.itemSeq, drug.name)) return false
-        updateState { copy(notice = MedicineSearchNotice.AlreadyInBag(drug.name)) }
+        updateState { withNotice(MedicineSearchNotice.AlreadyInBag(drug.name)) }
         return true
     }
 
     private companion object {
         val SEARCH_DEBOUNCE: Duration = 400.milliseconds
-        const val MAX_QUERY_LENGTH = 40
 
         @Volatile
         var processAddSeq: Long = 0L
@@ -680,6 +806,8 @@ fun MedicineSearchScreen(
         }
     }
 
+    val mainControlsEnabled = !state.isInteractionLocked && !state.isManualAddSheetOpen
+
     Box(modifier = modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
@@ -690,7 +818,7 @@ fun MedicineSearchScreen(
                 .imePadding()
                 .padding(start = 20.dp, end = 20.dp, top = 20.dp)
                 .then(
-                    if (state.shouldShowLoadingDialog) {
+                    if (state.shouldShowLoadingDialog || state.isManualAddSheetOpen) {
                         Modifier.clearAndSetSemantics { hideFromAccessibility() }
                     } else {
                         Modifier
@@ -720,7 +848,7 @@ fun MedicineSearchScreen(
                 )
                 YakCloseIconButton(
                     onClick = { onIntent(MedicineSearchIntent.Close) },
-                    enabled = !state.isInteractionLocked,
+                    enabled = mainControlsEnabled,
                     tint = YakColors.TextPrimary,
                     modifier = Modifier.testTag(YakTestTags.SEARCH_CLOSE_BTN),
                 )
@@ -729,14 +857,14 @@ fun MedicineSearchScreen(
             OutlinedTextField(
                 value = currentFieldValue,
                 onValueChange = { next ->
-                    if (!state.isInteractionLocked) {
+                    if (mainControlsEnabled) {
                         queryFieldValue = next
                         if (next.text != state.query) {
                             onIntent(MedicineSearchIntent.QueryChanged(next.text))
                         }
                     }
                 },
-                enabled = !state.isInteractionLocked,
+                enabled = mainControlsEnabled,
                 placeholder = {
                     Text(
                         text = "제품명·성분명·초성 검색 (예: 타이레놀, ㅌㅇㄹㄴ)",
@@ -756,7 +884,7 @@ fun MedicineSearchScreen(
                                 )
                                 onIntent(MedicineSearchIntent.QueryChanged(""))
                             },
-                            enabled = !state.isInteractionLocked,
+                            enabled = mainControlsEnabled,
                             contentDescription = "검색어 지우기",
                             modifier = Modifier.testTag(YakTestTags.SEARCH_CLEAR_BTN),
                         )
@@ -777,41 +905,8 @@ fun MedicineSearchScreen(
                     .testTag(YakTestTags.SEARCH_INPUT),
             )
 
-            val noticeBanner = when (val notice = state.notice) {
-                MedicineSearchNotice.None -> null
-                is MedicineSearchNotice.AlreadyInBag -> Triple(
-                    "'${notice.drugName}'은(는) 이미 이 약봉투에 들어 있어요",
-                    YakColors.WarnYellowTint,
-                    YakColors.OnWarnYellowTint,
-                )
-                MedicineSearchNotice.BagNotFound -> Triple(
-                    "약봉투를 찾을 수 없어요",
-                    YakColors.DangerRedTint,
-                    YakColors.OnDangerRedTint,
-                )
-                MedicineSearchNotice.SaveFailed -> Triple(
-                    "저장 중 문제가 생겼어요. 잠시 후 다시 시도해 주세요",
-                    YakColors.DangerRedTint,
-                    YakColors.OnDangerRedTint,
-                )
-            }
-            noticeBanner?.let { (message, bgColor, textColor) ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(NoticeCardShape)
-                        .background(bgColor)
-                        .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }
-                        .testTag(YakTestTags.SEARCH_DUPLICATE_NOTICE)
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                ) {
-                    Text(
-                        text = message,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = textColor,
-                    )
-                }
+            if (!state.isManualAddSheetOpen) {
+                SearchNoticeBanner(notice = state.notice)
             }
 
             if (state.contentState is MedicineSearchContentState.Searching) {
@@ -889,11 +984,17 @@ fun MedicineSearchScreen(
                                 textAlign = TextAlign.Center,
                             )
                         }
-                        if (isNoResults && state.canManualAdd) {
+                        if (state.contentState is MedicineSearchContentState.EmptyQuery) {
+                            EmptyManualAddEntryButton(
+                                isReplaceMode = state.isReplaceMode,
+                                enabled = mainControlsEnabled,
+                                onClick = { onIntent(MedicineSearchIntent.OpenManualAddSheet) },
+                            )
+                        } else if (isNoResults && state.canManualAdd) {
                             ManualAddDrugCard(
                                 drugName = state.manualAddName,
                                 isReplaceMode = state.isReplaceMode,
-                                enabled = !state.isInteractionLocked,
+                                enabled = mainControlsEnabled,
                                 onActionClick = { onIntent(MedicineSearchIntent.AddCustomNamedDrug) },
                             )
                         }
@@ -914,7 +1015,7 @@ fun MedicineSearchScreen(
                         MedicineSearchResultRow(
                             drug = drug,
                             isReplaceMode = state.isReplaceMode,
-                            enabled = !state.isInteractionLocked,
+                            enabled = mainControlsEnabled,
                             onActionClick = { onIntent(MedicineSearchIntent.AddDrug(drug)) },
                         )
                     }
@@ -923,7 +1024,7 @@ fun MedicineSearchScreen(
                             ManualAddDrugCard(
                                 drugName = state.manualAddName,
                                 isReplaceMode = state.isReplaceMode,
-                                enabled = !state.isInteractionLocked,
+                                enabled = mainControlsEnabled,
                                 onActionClick = { onIntent(MedicineSearchIntent.AddCustomNamedDrug) },
                             )
                         }
@@ -935,9 +1036,290 @@ fun MedicineSearchScreen(
             }
         }
 
+        val activeManualSheet = state.manualAddSheet as? ManualAddSheetState.Visible
+        YakAnimatedBottomSheet(
+            sheetData = activeManualSheet,
+            onDismiss = {
+                if (!state.isInteractionLocked) {
+                    onIntent(MedicineSearchIntent.DismissManualAddSheet)
+                }
+            },
+        ) { sheet ->
+            ManualAddBottomSheetContent(
+                sheet = sheet,
+                isReplaceMode = state.isReplaceMode,
+                enabled = !state.isInteractionLocked,
+                onInputChange = { onIntent(MedicineSearchIntent.UpdateManualAddInput(it)) },
+                onClear = { onIntent(MedicineSearchIntent.ClearManualAddInput) },
+                onSubmit = {
+                    focusManager.clearFocus()
+                    keyboardController?.hide()
+                    onIntent(MedicineSearchIntent.SubmitManualAddSheet)
+                },
+                onDismiss = { onIntent(MedicineSearchIntent.DismissManualAddSheet) },
+            )
+        }
+
         YakLoadingDialog(
             state = state.toLoadingDialogState(),
             testTag = YakTestTags.SEARCH_LOADING_DIALOG,
+        )
+    }
+}
+
+@Composable
+private fun SearchNoticeBanner(notice: MedicineSearchNotice) {
+    val noticeSpec = when (notice) {
+        MedicineSearchNotice.None -> null
+        is MedicineSearchNotice.AlreadyInBag -> Triple(
+            "'${notice.drugName}'은(는) 이미 이 약봉투에 들어 있어요",
+            YakColors.WarnYellowTint,
+            YakColors.OnWarnYellowTint,
+        )
+        MedicineSearchNotice.BagNotFound -> Triple(
+            "약봉투를 찾을 수 없어요",
+            YakColors.DangerRedTint,
+            YakColors.OnDangerRedTint,
+        )
+        MedicineSearchNotice.SaveFailed -> Triple(
+            "저장 중 문제가 생겼어요. 잠시 후 다시 시도해 주세요",
+            YakColors.DangerRedTint,
+            YakColors.OnDangerRedTint,
+        )
+    }
+    noticeSpec?.let { (message, bgColor, textColor) ->
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(NoticeCardShape)
+                .background(bgColor)
+                .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }
+                .testTag(YakTestTags.SEARCH_DUPLICATE_NOTICE)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+        ) {
+            Text(
+                text = message,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = textColor,
+            )
+        }
+    }
+}
+
+@Composable
+private fun EmptyManualAddEntryButton(
+    isReplaceMode: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val label = if (isReplaceMode) {
+        "찾는 약이 없나요? 이름으로 바로 바꾸기 ›"
+    } else {
+        "+ 찾는 약이 없나요? 이름으로 바로 추가 ›"
+    }
+    val shape = RoundedCornerShape(12.dp)
+
+    Box(
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .alpha(if (enabled) 1f else 0.45f)
+            .testTag(YakTestTags.SEARCH_EMPTY_MANUAL_ADD_BTN)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClickLabel = "직접 입력 열기",
+                onClick = onClick,
+            )
+            .padding(vertical = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .clip(shape)
+                .background(YakColors.SafeGreenTint)
+                .border(1.dp, YakColors.SafeGreen.copy(alpha = 0.4f), shape)
+                .indication(
+                    interactionSource = interactionSource,
+                    indication = LocalIndication.current,
+                )
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = label,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = YakColors.OnSafeGreenTint,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ManualAddBottomSheetContent(
+    sheet: ManualAddSheetState.Visible,
+    isReplaceMode: Boolean,
+    enabled: Boolean,
+    onInputChange: (String) -> Unit,
+    onClear: () -> Unit,
+    onSubmit: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val title = if (isReplaceMode) "약 이름 직접 바꾸기" else "약 이름 직접 추가"
+    val ctaLabel = if (isReplaceMode) "이 이름으로 바꾸기" else "이 이름으로 추가하기"
+    val hint = sheet.validationHint
+    val isWarningHint = hint.isWarning
+    val hintMessage = when (hint) {
+        ManualNameValidationHint.Empty -> "2글자 이상 완성된 이름으로 입력해 주세요"
+        ManualNameValidationHint.TooShort -> "한 글자만 더 입력해 주세요"
+        ManualNameValidationHint.IncompleteJamo -> "초성·모음만 있는 글자는 등록할 수 없어요"
+        ManualNameValidationHint.SymbolOnly -> "기호만으로는 등록할 수 없어요"
+        is ManualNameValidationHint.Valid -> "'${hint.normalizedName}' 이름으로 등록돼요"
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.ExtraBold,
+            color = YakColors.TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .weight(1f)
+                .semantics { heading() },
+        )
+        YakCloseIconButton(
+            onClick = onDismiss,
+            enabled = enabled,
+            tint = YakColors.TextPrimary,
+            modifier = Modifier.testTag(YakTestTags.SEARCH_MANUAL_SHEET_CLOSE_BTN),
+        )
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        YakSingleLineInputRow(
+            value = sheet.input,
+            onValueChange = onInputChange,
+            onClear = onClear,
+            enabled = enabled,
+            placeholder = "예: 해외직구 비타민D",
+            inputTestTag = YakTestTags.SEARCH_MANUAL_SHEET_INPUT,
+            clearTestTag = YakTestTags.SEARCH_MANUAL_SHEET_CLEAR_BTN,
+            clearContentDescription = "약 이름 지우기",
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (isWarningHint) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(YakColors.WarnYellowTint)
+                        .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = hintMessage,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = YakColors.OnWarnYellowTint,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            } else {
+                Text(
+                    text = hintMessage,
+                    fontSize = 12.sp,
+                    fontWeight = if (hint is ManualNameValidationHint.Valid) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (hint is ManualNameValidationHint.Valid) YakColors.OnSafeGreenTint else YakColors.TextMuted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Text(
+                text = "${sheet.input.length}/$MAX_QUERY_LENGTH",
+                fontSize = 12.sp,
+                color = YakColors.TextMuted,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier
+                    .padding(start = 8.dp)
+                    .semantics {
+                        contentDescription = "${MAX_QUERY_LENGTH}자 중 ${sheet.input.length}자 입력"
+                    },
+            )
+        }
+    }
+
+    SearchNoticeBanner(notice = sheet.notice)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(NoticeCardShape)
+            .background(YakColors.SoftSurfaceChip)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "ℹ️",
+            fontSize = 12.5.sp,
+            modifier = Modifier.clearAndSetSemantics {},
+        )
+        Text(
+            text = "성분 정보가 없어 성분 충돌 확인은 건너뛰어요",
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = YakColors.TextSecondary,
+        )
+    }
+
+    Button(
+        onClick = onSubmit,
+        enabled = enabled && sheet.canSubmit,
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .testTag(YakTestTags.SEARCH_MANUAL_SHEET_SUBMIT_BTN),
+        shape = RoundedCornerShape(14.dp),
+        elevation = ButtonDefaults.elevation(
+            defaultElevation = 0.dp,
+            pressedElevation = 0.dp,
+        ),
+        colors = ButtonDefaults.buttonColors(
+            backgroundColor = YakColors.SafeGreen,
+            contentColor = Color.White,
+            disabledBackgroundColor = YakColors.BorderSubtle,
+            disabledContentColor = YakColors.TextMuted,
+        ),
+    ) {
+        Text(
+            text = ctaLabel,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -1031,13 +1413,9 @@ private fun MedicineSearchResultRow(
 
 @Composable
 private fun BottomSafeInsetSpacer(extraBottomPaddingDp: Int = 20) {
-    val bottomInset = WindowInsets.navigationBars
-        .union(WindowInsets.displayCutout)
-        .only(WindowInsetsSides.Bottom)
-        .exclude(WindowInsets.ime)
     Spacer(
         modifier = Modifier
-            .windowInsetsPadding(bottomInset)
+            .windowInsetsPadding(yakBottomSystemBarInsets(excludeIme = true))
             .height(extraBottomPaddingDp.dp),
     )
 }

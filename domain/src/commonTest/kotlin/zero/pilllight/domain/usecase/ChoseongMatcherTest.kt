@@ -51,6 +51,10 @@ class ChoseongMatcherTest {
         assertFalse(ChoseongMatcher.isChoseongOnly("ㅏㅏ"))
 
         assertEquals("커스텀 감기약", ChoseongMatcher.normalizeManualDrugName("  커스텀   감기약  "))
+        assertTrue(ChoseongMatcher.containsIncompleteHangulJamo("ㅌㅇ레놀"))
+        assertTrue(ChoseongMatcher.containsIncompleteHangulJamo("ㅏㅏ"))
+        assertFalse(ChoseongMatcher.containsIncompleteHangulJamo("비타민D"))
+        assertFalse(ChoseongMatcher.containsIncompleteHangulJamo("--"))
         assertTrue(ChoseongMatcher.isValidManualDrugName("비타민D"))
         assertTrue(ChoseongMatcher.isValidManualDrugName("타이레놀 500mg"))
         assertFalse(ChoseongMatcher.isValidManualDrugName("가"))

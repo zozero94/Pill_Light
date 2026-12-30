@@ -998,4 +998,216 @@ class MedicineSearchViewModelTest {
         assertEquals(1, addCalls)
         assertEquals(1, baseRepo.getActiveMedications().size)
     }
+
+    @Test
+    fun manualAddSheetValidatesInputSubmitsAndHandlesCloseBackOrder() = runTest(dispatcher) {
+        val medRepo = FakeMedicationRepository()
+        val vm = MedicineSearchViewModel(
+            searchDrugsUseCase = SearchDrugsByChoseongUseCase(FakeDrugCatalogRepository()),
+            medicationRepository = medRepo,
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(12 * 60L), hour = 12, minute = 0),
+            alarmScheduler = FakeAlarmScheduler(),
+            purpose = SearchPurpose.AddMedication(targetFolderId = FolderId("f-sheet"), useDailyMorningAlarm = false),
+            initialSessionId = 21,
+        )
+        advanceUntilIdle()
+
+        // Open sheet from empty screen
+        assertEquals(MedicineSearchContentState.EmptyQuery, vm.state.value.contentState)
+        vm.onIntent(MedicineSearchIntent.OpenManualAddSheet)
+        val openSheet = vm.state.value.manualAddSheet as ManualAddSheetState.Visible
+        assertEquals(ManualNameValidationHint.Empty, openSheet.validationHint)
+        assertFalse(openSheet.canSubmit)
+
+        // Validation hint transitions
+        vm.onIntent(MedicineSearchIntent.UpdateManualAddInput("가"))
+        assertEquals(ManualNameValidationHint.TooShort, (vm.state.value.manualAddSheet as ManualAddSheetState.Visible).validationHint)
+
+        vm.onIntent(MedicineSearchIntent.UpdateManualAddInput("ㅌㅇ레놀"))
+        assertEquals(ManualNameValidationHint.IncompleteJamo, (vm.state.value.manualAddSheet as ManualAddSheetState.Visible).validationHint)
+
+        vm.onIntent(MedicineSearchIntent.UpdateManualAddInput("--"))
+        assertEquals(ManualNameValidationHint.SymbolOnly, (vm.state.value.manualAddSheet as ManualAddSheetState.Visible).validationHint)
+
+        // Newline sanitization + length cap
+        vm.onIntent(MedicineSearchIntent.UpdateManualAddInput("가\n나" + "다".repeat(50)))
+        val clipped = (vm.state.value.manualAddSheet as ManualAddSheetState.Visible).input
+        assertEquals(40, clipped.length)
+        assertFalse(clipped.contains('\n'))
+
+        // Clear button resets input
+        vm.onIntent(MedicineSearchIntent.ClearManualAddInput)
+        assertEquals("", (vm.state.value.manualAddSheet as ManualAddSheetState.Visible).input)
+
+        // First Close dismisses only the sheet (no Dismiss effect emitted)
+        val collectedEffects = mutableListOf<MedicineSearchEffect>()
+        vm.onIntent(MedicineSearchIntent.Close)
+        assertEquals(ManualAddSheetState.Hidden, vm.state.value.manualAddSheet)
+
+        // Re-open and submit valid name
+        vm.onIntent(MedicineSearchIntent.OpenManualAddSheet)
+        vm.onIntent(MedicineSearchIntent.UpdateManualAddInput("  해외직구   비타민D  "))
+        val validSheet = vm.state.value.manualAddSheet as ManualAddSheetState.Visible
+        assertEquals(ManualNameValidationHint.Valid("해외직구 비타민D"), validSheet.validationHint)
+        assertTrue(validSheet.canSubmit)
+
+        vm.onIntent(MedicineSearchIntent.SubmitManualAddSheet)
+        advanceUntilIdle()
+
+        assertEquals(ManualAddSheetState.Hidden, vm.state.value.manualAddSheet)
+        val saved = medRepo.getActiveMedications().single()
+        assertEquals("해외직구 비타민D", saved.drug.name)
+        assertEquals(DrugOrigin.ManualCustom, saved.drug.origin)
+        assertEquals(FolderId("f-sheet"), saved.folderId)
+        collectedEffects += vm.effect.first()
+        assertEquals(
+            MedicineSearchEffect.DrugAdded(sessionId = 21, drugName = "해외직구 비타민D"),
+            collectedEffects.single(),
+        )
+    }
+
+    @Test
+    fun manualAddSheetKeepsOpenOnDuplicateNoticeAndLocksDuringSubmission() = runTest(dispatcher) {
+        val dupVm = MedicineSearchViewModel(
+            searchDrugsUseCase = SearchDrugsByChoseongUseCase(FakeDrugCatalogRepository()),
+            medicationRepository = FakeMedicationRepository(),
+            clockProvider = FakeClockProvider(),
+            purpose = SearchPurpose.AddToScannedBag(
+                existingDrugs = listOf(BagDrugRef(ItemSeq("1"), "타이레놀")),
+            ),
+            initialSessionId = 22,
+        )
+        dupVm.onIntent(MedicineSearchIntent.OpenManualAddSheet)
+        dupVm.onIntent(MedicineSearchIntent.UpdateManualAddInput("타이레놀"))
+        dupVm.onIntent(MedicineSearchIntent.SubmitManualAddSheet)
+        advanceUntilIdle()
+
+        assertTrue(dupVm.state.value.isManualAddSheetOpen)
+        assertEquals(
+            MedicineSearchNotice.AlreadyInBag("타이레놀"),
+            (dupVm.state.value.manualAddSheet as ManualAddSheetState.Visible).notice,
+        )
+        assertEquals(MedicineSearchNotice.None, dupVm.state.value.notice)
+
+        // Editing clears the notice inside sheet
+        dupVm.onIntent(MedicineSearchIntent.UpdateManualAddInput("타이레놀2"))
+        assertEquals(
+            MedicineSearchNotice.None,
+            (dupVm.state.value.manualAddSheet as ManualAddSheetState.Visible).notice,
+        )
+
+        // Duplicate again, then ClearManualAddInput clears both input and sheet.notice
+        dupVm.onIntent(MedicineSearchIntent.UpdateManualAddInput("타이레놀"))
+        dupVm.onIntent(MedicineSearchIntent.SubmitManualAddSheet)
+        advanceUntilIdle()
+        assertEquals(
+            MedicineSearchNotice.AlreadyInBag("타이레놀"),
+            (dupVm.state.value.manualAddSheet as ManualAddSheetState.Visible).notice,
+        )
+        dupVm.onIntent(MedicineSearchIntent.ClearManualAddInput)
+        val clearedSheet = dupVm.state.value.manualAddSheet as ManualAddSheetState.Visible
+        assertEquals("", clearedSheet.input)
+        assertEquals(MedicineSearchNotice.None, clearedSheet.notice)
+
+        // Dismiss preserves sheet.notice during exit animation and leaves outer notice clean
+        dupVm.onIntent(MedicineSearchIntent.UpdateManualAddInput("타이레놀"))
+        dupVm.onIntent(MedicineSearchIntent.SubmitManualAddSheet)
+        advanceUntilIdle()
+        dupVm.onIntent(MedicineSearchIntent.DismissManualAddSheet)
+        assertEquals(ManualAddSheetState.Hidden, dupVm.state.value.manualAddSheet)
+        assertEquals(MedicineSearchNotice.None, dupVm.state.value.notice)
+
+        // Interaction lock ignores dismiss/close/clear/input/submit during CheckingLocal
+        val checkGate = CompletableDeferred<Unit>()
+        val baseCheckRepo = FakeMedicationRepository()
+        val gatedCheckRepo = object : MedicationRepository by baseCheckRepo {
+            override suspend fun getActiveMedications(): List<ActiveMedication> {
+                checkGate.await()
+                return baseCheckRepo.getActiveMedications()
+            }
+        }
+        val checkVm = MedicineSearchViewModel(
+            searchDrugsUseCase = SearchDrugsByChoseongUseCase(FakeDrugCatalogRepository()),
+            medicationRepository = gatedCheckRepo,
+            clockProvider = FakeClockProvider(),
+            purpose = SearchPurpose.AddToBag(cardGroupId = CardGroupId("grp-check")),
+            initialSessionId = 24,
+        )
+        checkVm.onIntent(MedicineSearchIntent.OpenManualAddSheet)
+        checkVm.onIntent(MedicineSearchIntent.UpdateManualAddInput("로컬체크약"))
+        checkVm.onIntent(MedicineSearchIntent.SubmitManualAddSheet)
+        runCurrent()
+
+        assertTrue(checkVm.state.value.selectionState is DrugSelectionState.CheckingLocal)
+        checkVm.onIntent(MedicineSearchIntent.Close)
+        checkVm.onIntent(MedicineSearchIntent.ClearManualAddInput)
+        checkVm.onIntent(MedicineSearchIntent.DismissManualAddSheet)
+        assertTrue(checkVm.state.value.isManualAddSheetOpen)
+        assertEquals("로컬체크약", (checkVm.state.value.manualAddSheet as ManualAddSheetState.Visible).input)
+
+        checkGate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(
+            MedicineSearchNotice.BagNotFound,
+            (checkVm.state.value.manualAddSheet as ManualAddSheetState.Visible).notice,
+        )
+        assertEquals(MedicineSearchNotice.None, checkVm.state.value.notice)
+
+        // Interaction lock ignores dismiss/close/clear/input/submit during in-flight save (Submitting)
+        val gate = CompletableDeferred<Unit>()
+        val baseRepo = FakeMedicationRepository()
+        val gatedRepo = object : MedicationRepository by baseRepo {
+            override suspend fun registerPrnMedication(medication: ActiveMedication) {
+                gate.await()
+                baseRepo.registerPrnMedication(medication)
+            }
+        }
+        val lockVm = MedicineSearchViewModel(
+            searchDrugsUseCase = SearchDrugsByChoseongUseCase(FakeDrugCatalogRepository()),
+            medicationRepository = gatedRepo,
+            clockProvider = FakeClockProvider(),
+            purpose = SearchPurpose.AddMedication(useDailyMorningAlarm = false),
+            initialSessionId = 23,
+        )
+        lockVm.onIntent(MedicineSearchIntent.OpenManualAddSheet)
+        lockVm.onIntent(MedicineSearchIntent.UpdateManualAddInput("잠금테스트약"))
+        lockVm.onIntent(MedicineSearchIntent.SubmitManualAddSheet)
+        runCurrent()
+
+        assertTrue(lockVm.state.value.isInteractionLocked)
+        lockVm.onIntent(MedicineSearchIntent.Close)
+        lockVm.onIntent(MedicineSearchIntent.ClearManualAddInput)
+        lockVm.onIntent(MedicineSearchIntent.DismissManualAddSheet)
+        lockVm.onIntent(MedicineSearchIntent.UpdateManualAddInput("변경시도"))
+        lockVm.onIntent(MedicineSearchIntent.SubmitManualAddSheet)
+        assertTrue(lockVm.state.value.isManualAddSheetOpen)
+        assertEquals("잠금테스트약", (lockVm.state.value.manualAddSheet as ManualAddSheetState.Visible).input)
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(ManualAddSheetState.Hidden, lockVm.state.value.manualAddSheet)
+        assertEquals(1, baseRepo.getActiveMedications().size)
+    }
+
+    @Test
+    fun resetSessionPreservesManualAddSheetOnSameIdAndHidesOnNewId() = runTest(dispatcher) {
+        val vm = MedicineSearchViewModel(
+            searchDrugsUseCase = SearchDrugsByChoseongUseCase(FakeDrugCatalogRepository()),
+            medicationRepository = FakeMedicationRepository(),
+            clockProvider = FakeClockProvider(),
+            initialSessionId = 30,
+        )
+        vm.onIntent(MedicineSearchIntent.OpenManualAddSheet)
+        vm.onIntent(MedicineSearchIntent.UpdateManualAddInput("세션유지약"))
+
+        // Same sessionId preserves open sheet and input
+        vm.onIntent(MedicineSearchIntent.ResetSession(sessionId = 30, purpose = SearchPurpose.AddMedication()))
+        val preserved = vm.state.value.manualAddSheet as ManualAddSheetState.Visible
+        assertEquals("세션유지약", preserved.input)
+
+        // New sessionId resets sheet to Hidden
+        vm.onIntent(MedicineSearchIntent.ResetSession(sessionId = 31, purpose = SearchPurpose.AddMedication()))
+        assertEquals(ManualAddSheetState.Hidden, vm.state.value.manualAddSheet)
+        assertEquals(31, vm.state.value.sessionId)
+    }
 }

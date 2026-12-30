@@ -17,8 +17,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -74,6 +77,19 @@ import kotlin.math.roundToInt
 @Composable
 fun yakTopSystemBarInsets(): WindowInsets =
     WindowInsets.statusBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top)
+
+/**
+ * Bottom system bar insets shared across Android (gesture/3-button bar, bottom cutout) and
+ * iOS (home indicator). When [excludeIme] is true, IME height is subtracted so screens using
+ * `imePadding()` do not double-pad the bottom area while the keyboard is visible.
+ */
+@Composable
+fun yakBottomSystemBarInsets(excludeIme: Boolean = true): WindowInsets {
+    val base = WindowInsets.navigationBars
+        .union(WindowInsets.displayCutout)
+        .only(WindowInsetsSides.Bottom)
+    return if (excludeIme) base.exclude(WindowInsets.ime) else base
+}
 
 internal fun computeTopBarFadeAlpha(
     currentOffsetPx: Float,
