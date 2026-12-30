@@ -10,10 +10,13 @@ import kotlin.random.Random
 import kotlinx.coroutines.flow.Flow
 import zero.pilllight.core.model.AddDrugToBagOutcome
 import zero.pilllight.core.model.AlarmPreferences
+import zero.pilllight.core.model.BagDetailTarget
+import zero.pilllight.core.model.CardGroupId
 import zero.pilllight.core.model.DoseScheduleStatus
 import zero.pilllight.core.model.DrugSummary
 import zero.pilllight.core.model.EpochMinute
 import zero.pilllight.core.model.PrescriptionId
+import zero.pilllight.core.model.RemoveDrugFromBagOutcome
 import zero.pilllight.core.model.TakeDoseOutcome
 import zero.pilllight.core.model.UntakeDoseOutcome
 import zero.pilllight.data.source.entity.ActiveMedicationEntity
@@ -452,6 +455,38 @@ interface MedicationDao {
     }
 
     @Transaction
+    suspend fun deleteCardGroupPermanentlyByIdAtomic(cardGroupId: CardGroupId) {
+        val allMeds = getAll()
+        val activeTarget = BagDetailTarget.ActiveGroup(cardGroupId)
+        val hasActive = allMeds.any { activeTarget.matches(it.toDomain()) }
+        val target = if (hasActive) activeTarget else BagDetailTarget.CompletedBag(PrescriptionId(cardGroupId.value))
+        val groupMeds = allMeds
+            .map { it to it.toDomain() }
+            .filter { target.matches(it.second) }
+            .map { it.first }
+        if (groupMeds.isEmpty()) return
+        deleteCardGroupPermanentlyAtomic(
+            prescriptionIds = groupMeds.map { it.prescriptionId.ifBlank { it.id } }.distinct(),
+            medicationIds = groupMeds.map { it.id },
+        )
+    }
+
+    @Transaction
+    suspend fun deleteBagTargetPermanentlyAtomic(target: BagDetailTarget) {
+        val groupMeds = getAll()
+            .map { it to it.toDomain() }
+            .filter { target.matches(it.second) }
+            .map { it.first }
+        if (groupMeds.isEmpty()) return
+        val rxIds = groupMeds.map { it.prescriptionId.ifBlank { it.id } }.distinct()
+        val medIds = groupMeds.map { it.id }
+        deleteCardGroupPermanentlyAtomic(
+            prescriptionIds = rxIds,
+            medicationIds = medIds,
+        )
+    }
+
+    @Transaction
     suspend fun deleteCardGroupPermanentlyAtomic(
         prescriptionIds: List<String>,
         medicationIds: List<String>,
@@ -654,6 +689,48 @@ interface MedicationDao {
         )
         upsertAll(listOf(newEntity))
         return AddDrugToBagOutcome.Added
+    }
+
+    @Transaction
+    suspend fun removeDrugFromCardGroupAtomic(
+        cardGroupId: String,
+        medicationId: String,
+    ): RemoveDrugFromBagOutcome {
+        if (cardGroupId.isBlank() || medicationId.isBlank()) return RemoveDrugFromBagOutcome.NotFound
+        val groupMeds = getActiveMedicationsInCardGroup(cardGroupId)
+        if (groupMeds.isEmpty()) return RemoveDrugFromBagOutcome.NotFound
+        val target = groupMeds.firstOrNull { it.id == medicationId } ?: return RemoveDrugFromBagOutcome.NotFound
+        val targetRxId = target.prescriptionId.ifBlank { target.id }
+        val distinctRxBefore = groupMeds.map { it.prescriptionId.ifBlank { it.id } }.distinct()
+        val remainingInGroup = groupMeds.filterNot { it.id == medicationId }
+        deleteMedicationsByIds(listOf(target.id))
+        val prescriptionEmptied = getMedicationsForPrescriptions(listOf(targetRxId)).isEmpty()
+        if (prescriptionEmptied) {
+            deleteAllSchedulesForPrescriptions(listOf(targetRxId))
+        }
+        if (remainingInGroup.isEmpty()) {
+            if (!prescriptionEmptied) {
+                deletePendingSchedulesForPrescriptions(listOf(targetRxId))
+            }
+            return RemoveDrugFromBagOutcome.BagDeleted
+        }
+        val remainingDistinctRx = remainingInGroup.map { it.prescriptionId.ifBlank { it.id } }.distinct()
+        val unmergedRemainingBag = distinctRxBefore.size >= 2 && remainingDistinctRx.size == 1
+        if (unmergedRemainingBag) {
+            val validFolderIds = getFolders().map { it.id }.toSet()
+            val graduated = remainingInGroup.map { med ->
+                med.copy(
+                    cardGroupId = "",
+                    folderId = med.originalFolderId?.takeIf { it in validFolderIds },
+                    originalFolderId = null,
+                )
+            }
+            updateMedications(graduated)
+        }
+        return RemoveDrugFromBagOutcome.Removed(
+            prescriptionEmptied = prescriptionEmptied,
+            unmergedRemainingBag = unmergedRemainingBag,
+        )
     }
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)

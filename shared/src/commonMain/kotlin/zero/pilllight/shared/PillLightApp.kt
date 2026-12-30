@@ -1,14 +1,36 @@
 package zero.pilllight.shared
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.Text
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -35,7 +57,9 @@ import coil3.request.crossfade
 import kotlin.time.TimeSource
 import zero.pilllight.core.designsystem.YakColors
 import zero.pilllight.core.designsystem.YakSplashScreen
+import zero.pilllight.core.designsystem.YakTestTags
 import zero.pilllight.core.designsystem.YakTheme
+import zero.pilllight.core.designsystem.yakBottomSystemBarInsets
 import zero.pilllight.core.model.AlarmAlertLaunch
 import zero.pilllight.core.model.AppThemeMode
 import zero.pilllight.core.model.BagDetailTarget
@@ -109,6 +133,11 @@ import zero.pilllight.shared.bridge.BannerAdSlotRegistry
 import zero.pilllight.shared.bridge.NativeAdPlacement
 import zero.pilllight.shared.bridge.CameraPreviewRegistry
 import zero.pilllight.shared.di.AppComponent
+
+private data class AppToastMessage(
+    val id: Long,
+    val message: String,
+)
 
 private enum class AppRootRoute(val analyticsName: String) {
     SPLASH("splash"),
@@ -459,6 +488,24 @@ fun PillLightApp(
         .firstOrNull { it.name == cameraPermissionFlowName }
         ?: InAppCameraPermissionFlow.IDLE
     val isQuickSearchOpen = quickSearchModal !is QuickSearchModalState.Hidden
+    var activeToast by remember { mutableStateOf<AppToastMessage?>(null) }
+    var toastSeq by remember { mutableStateOf(0L) }
+    var retainedToastMessage by remember { mutableStateOf("") }
+    val showAppToast: (String) -> Unit = { message ->
+        val trimmed = message.trim()
+        if (trimmed.isNotEmpty()) {
+            toastSeq += 1L
+            retainedToastMessage = trimmed
+            activeToast = AppToastMessage(id = toastSeq, message = trimmed)
+        }
+    }
+    LaunchedEffect(activeToast?.id) {
+        val currentId = activeToast?.id ?: return@LaunchedEffect
+        delay(2600L)
+        if (activeToast?.id == currentId) {
+            activeToast = null
+        }
+    }
 
     val openInAppFallbackCamera: (String?) -> Unit = { initialError ->
         quickSearchModal = QuickSearchModalState.Hidden
@@ -854,7 +901,6 @@ fun PillLightApp(
                     backHandler(route == currentRoute && !isQuickSearchOpen) {
                         when (myBagsState.sheetState) {
                             is MyBagsSheetState.CreateFolder -> myBagsVm.onIntent(MyBagsIntent.CloseCreateFolderSheet)
-                            is MyBagsSheetState.CardQuickAction -> myBagsVm.onIntent(MyBagsIntent.CloseCardActionSheet)
                             is MyBagsSheetState.FolderManage -> myBagsVm.onIntent(MyBagsIntent.CloseFolderManageSheet)
                             MyBagsSheetState.Hidden -> mainSubRouteName = MainSubRoute.HOME.name
                         }
@@ -893,7 +939,7 @@ fun PillLightApp(
                                     mainSubRouteName = MainSubRoute.BAG_DETAIL.name
                                 }
 
-                                is MyBagsEffect.ShowToast -> Unit
+                                is MyBagsEffect.ShowToast -> showAppToast(eff.message)
                             }
                         }
                     }
@@ -949,6 +995,7 @@ fun PillLightApp(
                             }
 
                             backHandler(route == currentRoute && !isQuickSearchOpen) {
+                                if (detailState.isMutating) return@backHandler
                                 if (detailState.isSheetVisible) {
                                     detailVm.onIntent(BagDetailIntent.DismissSheet)
                                 } else {
@@ -972,7 +1019,7 @@ fun PillLightApp(
                                                 cardGroupId = eff.cardGroupId,
                                             )
                                         }
-                                        is BagDetailEffect.ShowToast -> Unit
+                                        is BagDetailEffect.ShowToast -> showAppToast(eff.message)
                                     }
                                 }
                             }
@@ -1678,6 +1725,39 @@ fun PillLightApp(
                         )
                     }
                 }
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.BottomCenter,
+        ) {
+            AnimatedVisibility(
+                visible = activeToast != null,
+                enter = fadeIn(animationSpec = tween(180)) + slideInVertically(animationSpec = tween(220)) { it / 2 },
+                exit = fadeOut(animationSpec = tween(180)),
+                modifier = Modifier
+                    .windowInsetsPadding(yakBottomSystemBarInsets(excludeIme = false))
+                    .padding(start = 20.dp, end = 20.dp, bottom = 92.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(YakColors.TrafficHousing)
+                        .border(1.dp, YakColors.TrafficHousingBorder, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }
+                        .testTag(YakTestTags.APP_TOAST_BANNER),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = activeToast?.message ?: retainedToastMessage,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        textAlign = TextAlign.Center,
+                    )
                 }
             }
         }

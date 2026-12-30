@@ -1,5 +1,6 @@
 package zero.pilllight.feature.mybags
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
@@ -8,6 +9,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import zero.pilllight.core.model.ActiveMedication
@@ -22,10 +24,13 @@ import zero.pilllight.core.model.IngredientCode
 import zero.pilllight.core.model.ItemSeq
 import zero.pilllight.core.model.MedicationId
 import zero.pilllight.core.model.PrescriptionId
+import zero.pilllight.core.model.RemoveDrugFromBagOutcome
+import zero.pilllight.core.model.UtcOffsetMinutes
 import zero.pilllight.core.testing.FakeAlarmScheduler
 import zero.pilllight.core.testing.FakeClockProvider
 import zero.pilllight.core.testing.FakeDrugCatalogRepository
 import zero.pilllight.core.testing.FakeMedicationRepository
+import zero.pilllight.domain.repository.MedicationRepository
 import zero.pilllight.domain.usecase.EvaluateDurSignalUseCase
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
@@ -684,5 +689,501 @@ class BagDetailViewModelTest {
         assertTrue(vm.state.value.alarmEnabled)
         assertEquals(0, vm.state.value.startDayOffset)
         assertEquals(todayNoon, medRepo.getPendingAlarmMinutesForPrescriptions(listOf(PrescriptionId("rx-stale"))).minOrNull())
+    }
+
+    @Test
+    fun removeConflictingDrugResolvesDurWithoutUnnecessaryAlarmResync() = runTest(dispatcher) {
+        val ibuprofen = DrugSummary(ItemSeq("1"), "이부프로펜정", IngredientCode("INGR_IBUP"), "이부프로펜", "소염진통", "진통")
+        val aspirin = DrugSummary(ItemSeq("2"), "아스피린정", IngredientCode("INGR_ASPI"), "아스피린", "항혈전", "혈전예방")
+        val catalog = FakeDrugCatalogRepository(
+            drugs = listOf(ibuprofen, aspirin),
+            contraindications = setOf(IngredientCode("INGR_IBUP") to IngredientCode("INGR_ASPI")),
+        )
+        val alarmScheduler = FakeAlarmScheduler()
+        val slot = EpochMinute(20_000L)
+        val medRepo = FakeMedicationRepository()
+        medRepo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("m-ibu"),
+                    prescriptionId = PrescriptionId("rx-dur"),
+                    cardGroupId = CardGroupId("g-dur"),
+                    drug = ibuprofen,
+                    schedule = DosageSchedule.Scheduled(1, 2, 2, slot),
+                ),
+                ActiveMedication(
+                    id = MedicationId("m-asp"),
+                    prescriptionId = PrescriptionId("rx-dur"),
+                    cardGroupId = CardGroupId("g-dur"),
+                    drug = aspirin,
+                    schedule = DosageSchedule.Scheduled(1, 2, 2, slot),
+                ),
+            ),
+            alarmEpochMinutes = listOf(slot, slot + 1440L),
+        )
+        val vm = BagDetailViewModel(
+            cardGroupId = CardGroupId("g-dur"),
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(catalog),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(19_000L)),
+            alarmScheduler = alarmScheduler,
+            durDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+        assertTrue(vm.state.value.durAlerts.isNotEmpty())
+
+        vm.onIntent(BagDetailIntent.OpenRemoveDrugConfirm(MedicationId("m-asp")))
+        val sheet = vm.state.value.sheetState as BagDetailSheetState.ConfirmRemoveDrug
+        assertFalse(sheet.isLastDrugInBag)
+        assertFalse(sheet.emptiesSubPrescription)
+
+        vm.onIntent(BagDetailIntent.ConfirmRemoveDrug)
+        advanceUntilIdle()
+
+        assertEquals(BagDetailSheetState.Hidden, vm.state.value.sheetState)
+        assertEquals("'아스피린정'을(를) 약봉투에서 삭제했어요", vm.state.value.feedbackBanner)
+        assertEquals(listOf(MedicationId("m-ibu")), vm.state.value.medications.map { it.id })
+        assertTrue(vm.state.value.durAlerts.isEmpty())
+        assertTrue(alarmScheduler.syncedUnifiedSlots.isEmpty())
+        assertEquals(listOf(slot, slot + 1440L), medRepo.getPendingAlarmMinutesForPrescriptions(listOf(PrescriptionId("rx-dur"))))
+    }
+
+    @Test
+    fun removeSoleDrugOfSubPrescriptionAutoGraduatesAndResyncsAlarms() = runTest(dispatcher) {
+        val slotA = EpochMinute(30_000L)
+        val slotB = EpochMinute(30_360L)
+        val alarmScheduler = FakeAlarmScheduler()
+        val medRepo = FakeMedicationRepository()
+        val folderA = medRepo.createFolder("폴더A", emptyList(), EpochMinute(28_000L))
+        val folderB = medRepo.createFolder("폴더B", emptyList(), EpochMinute(28_001L))
+        medRepo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("m-a"),
+                    prescriptionId = PrescriptionId("rx-a"),
+                    folderId = folderA.id,
+                    bagTitle = "봉투A",
+                    drug = DrugSummary(ItemSeq("1"), "약A"),
+                    schedule = DosageSchedule.Scheduled(1, 1, 1, slotA),
+                ),
+            ),
+            alarmEpochMinutes = listOf(slotA),
+        )
+        medRepo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("m-b"),
+                    prescriptionId = PrescriptionId("rx-b"),
+                    folderId = folderB.id,
+                    bagTitle = "봉투B",
+                    drug = DrugSummary(ItemSeq("2"), "약B"),
+                    schedule = DosageSchedule.Scheduled(1, 1, 1, slotB),
+                ),
+            ),
+            alarmEpochMinutes = listOf(slotB),
+        )
+        medRepo.mergeCardGroups(CardGroupId("rx-b"), CardGroupId("rx-a"), UtcOffsetMinutes(540L))
+
+        val vm = BagDetailViewModel(
+            cardGroupId = CardGroupId("grp-rx-a"),
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(29_000L)),
+            alarmScheduler = alarmScheduler,
+            durDispatcher = dispatcher,
+        )
+        val effects = mutableListOf<BagDetailEffect>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.effect.collect { effects += it }
+        }
+        advanceUntilIdle()
+        assertTrue(vm.state.value.isMerged)
+
+        vm.onIntent(BagDetailIntent.OpenRemoveDrugConfirm(MedicationId("m-a")))
+        val sheet = vm.state.value.sheetState as BagDetailSheetState.ConfirmRemoveDrug
+        assertFalse(sheet.isLastDrugInBag)
+        assertTrue(sheet.emptiesSubPrescription)
+        assertTrue(sheet.willUnmergeRemainingBag)
+        assertTrue(sheet.hasAlarm)
+
+        vm.onIntent(BagDetailIntent.ConfirmRemoveDrug)
+        advanceUntilIdle()
+
+        val graduated = medRepo.getActiveMedications().single()
+        assertEquals(MedicationId("m-b"), graduated.id)
+        assertEquals(CardGroupId(""), graduated.cardGroupId)
+        assertEquals(folderB.id, graduated.folderId)
+        assertEquals(null, graduated.originalFolderId)
+        assertEquals(listOf(listOf(slotB)), alarmScheduler.syncedUnifiedSlots)
+        assertTrue(effects.any { it is BagDetailEffect.ShowToast })
+        assertTrue(BagDetailEffect.NavigateBack in effects)
+    }
+
+    @Test
+    fun removeLastDrugDeletesBagClearsAlarmsAndNavigatesBack() = runTest(dispatcher) {
+        val slot = EpochMinute(40_000L)
+        val alarmScheduler = FakeAlarmScheduler()
+        val medRepo = FakeMedicationRepository()
+        medRepo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("only-1"),
+                    prescriptionId = PrescriptionId("rx-only"),
+                    cardGroupId = CardGroupId("g-only"),
+                    drug = DrugSummary(ItemSeq("1"), "마지막약"),
+                    schedule = DosageSchedule.Scheduled(1, 1, 1, slot),
+                ),
+            ),
+            alarmEpochMinutes = listOf(slot),
+        )
+        val vm = BagDetailViewModel(
+            cardGroupId = CardGroupId("g-only"),
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(39_000L)),
+            alarmScheduler = alarmScheduler,
+            durDispatcher = dispatcher,
+        )
+        val effects = mutableListOf<BagDetailEffect>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.effect.collect { effects += it }
+        }
+        advanceUntilIdle()
+
+        vm.onIntent(BagDetailIntent.OpenRemoveDrugConfirm(MedicationId("only-1")))
+        val sheet = vm.state.value.sheetState as BagDetailSheetState.ConfirmRemoveDrug
+        assertTrue(sheet.isLastDrugInBag)
+        assertFalse(sheet.emptiesSubPrescription)
+
+        vm.onIntent(BagDetailIntent.ConfirmRemoveDrug)
+        advanceUntilIdle()
+
+        assertTrue(medRepo.getActiveMedications().isEmpty())
+        assertEquals(listOf(emptyList()), alarmScheduler.syncedUnifiedSlots)
+        assertTrue(effects.any { it is BagDetailEffect.ShowToast })
+        assertTrue(BagDetailEffect.NavigateBack in effects)
+    }
+
+    @Test
+    fun activeBagPermanentDeleteAndCompleteResyncAlarmsAndIsolateOtherBags() = runTest(dispatcher) {
+        val slotDel = EpochMinute(50_000L)
+        val slotKeep = EpochMinute(51_000L)
+        val alarmScheduler = FakeAlarmScheduler()
+        val medRepo = FakeMedicationRepository()
+        medRepo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("del-1"),
+                    prescriptionId = PrescriptionId("rx-del"),
+                    cardGroupId = CardGroupId("g-del"),
+                    drug = DrugSummary(ItemSeq("1"), "삭제대상"),
+                    schedule = DosageSchedule.Scheduled(1, 1, 1, slotDel),
+                ),
+            ),
+            alarmEpochMinutes = listOf(slotDel),
+        )
+        medRepo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("keep-1"),
+                    prescriptionId = PrescriptionId("rx-keep"),
+                    cardGroupId = CardGroupId("g-keep"),
+                    drug = DrugSummary(ItemSeq("2"), "유지대상"),
+                    schedule = DosageSchedule.Scheduled(1, 1, 1, slotKeep),
+                ),
+            ),
+            alarmEpochMinutes = listOf(slotKeep),
+        )
+
+        val vm = BagDetailViewModel(
+            cardGroupId = CardGroupId("g-del"),
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(49_000L)),
+            alarmScheduler = alarmScheduler,
+            durDispatcher = dispatcher,
+        )
+        val effects = mutableListOf<BagDetailEffect>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.effect.collect { effects += it }
+        }
+        advanceUntilIdle()
+
+        vm.onIntent(BagDetailIntent.OpenDeleteConfirm)
+        assertEquals(BagDetailSheetState.ConfirmDelete(isCompleted = false), vm.state.value.sheetState)
+        vm.onIntent(BagDetailIntent.ConfirmDeletePermanently)
+        advanceUntilIdle()
+
+        assertEquals(listOf(MedicationId("keep-1")), medRepo.getActiveMedications().map { it.id })
+        assertEquals(listOf(listOf(slotKeep)), alarmScheduler.syncedUnifiedSlots)
+        assertTrue(BagDetailEffect.NavigateBack in effects)
+
+        // CompleteGroup on remaining active bag clears upcoming alarms
+        val completeVm = BagDetailViewModel(
+            cardGroupId = CardGroupId("g-keep"),
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(49_000L)),
+            alarmScheduler = alarmScheduler,
+            durDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+        completeVm.onIntent(BagDetailIntent.CompleteGroup)
+        advanceUntilIdle()
+        assertTrue(medRepo.getActiveMedications().single().isCompleted)
+        assertEquals(emptyList<EpochMinute>(), alarmScheduler.syncedUnifiedSlots.last())
+    }
+
+    @Test
+    fun removeDrugGuardsCompletedMutationLockAndNotFound() = runTest(dispatcher) {
+        // Completed bag ignores OpenRemoveDrugConfirm
+        val doneRepo = FakeMedicationRepository(
+            initial = listOf(
+                ActiveMedication(
+                    id = MedicationId("done-1"),
+                    prescriptionId = PrescriptionId("rx-done"),
+                    cardGroupId = CardGroupId("g-done"),
+                    drug = DrugSummary(ItemSeq("1"), "완료약"),
+                    schedule = DosageSchedule.AsNeeded,
+                    completedAt = EpochMinute(1_000L),
+                ),
+            ),
+        )
+        val doneVm = BagDetailViewModel(
+            target = BagDetailTarget.CompletedBag(PrescriptionId("rx-done")),
+            medicationRepository = doneRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            clockProvider = FakeClockProvider(),
+            durDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+        doneVm.onIntent(BagDetailIntent.OpenRemoveDrugConfirm(MedicationId("done-1")))
+        assertEquals(BagDetailSheetState.Hidden, doneVm.state.value.sheetState)
+
+        // In-flight mutation blocks double tap and dismiss
+        val gate = CompletableDeferred<Unit>()
+        var removeCalls = 0
+        val baseRepo = FakeMedicationRepository(
+            initial = listOf(
+                ActiveMedication(
+                    id = MedicationId("m1"),
+                    prescriptionId = PrescriptionId("rx-1"),
+                    cardGroupId = CardGroupId("g-1"),
+                    drug = DrugSummary(ItemSeq("1"), "약1"),
+                    schedule = DosageSchedule.AsNeeded,
+                ),
+                ActiveMedication(
+                    id = MedicationId("m2"),
+                    prescriptionId = PrescriptionId("rx-1"),
+                    cardGroupId = CardGroupId("g-1"),
+                    drug = DrugSummary(ItemSeq("2"), "약2"),
+                    schedule = DosageSchedule.AsNeeded,
+                ),
+            ),
+        )
+        val gatedRepo = object : MedicationRepository by baseRepo {
+            override suspend fun removeDrugFromCardGroup(
+                cardGroupId: CardGroupId,
+                medicationId: MedicationId,
+            ): RemoveDrugFromBagOutcome {
+                removeCalls += 1
+                gate.await()
+                return baseRepo.removeDrugFromCardGroup(cardGroupId, medicationId)
+            }
+        }
+        val lockVm = BagDetailViewModel(
+            cardGroupId = CardGroupId("g-1"),
+            medicationRepository = gatedRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            clockProvider = FakeClockProvider(),
+            durDispatcher = dispatcher,
+        )
+        val lockEffects = mutableListOf<BagDetailEffect>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            lockVm.effect.collect { lockEffects += it }
+        }
+        advanceUntilIdle()
+
+        lockVm.onIntent(BagDetailIntent.OpenRemoveDrugConfirm(MedicationId("m1")))
+        lockVm.onIntent(BagDetailIntent.ConfirmRemoveDrug)
+        runCurrent()
+        assertTrue(lockVm.state.value.isMutating)
+
+        lockVm.onIntent(BagDetailIntent.ConfirmRemoveDrug)
+        lockVm.onIntent(BagDetailIntent.DismissSheet)
+        lockVm.onIntent(BagDetailIntent.NavigateBack)
+        lockVm.onIntent(BagDetailIntent.OpenRemoveDrugConfirm(MedicationId("m2")))
+        assertEquals(
+            MedicationId("m1"),
+            (lockVm.state.value.sheetState as BagDetailSheetState.ConfirmRemoveDrug).medicationId,
+        )
+        assertTrue(lockEffects.isEmpty())
+        assertEquals(1, removeCalls)
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(BagDetailSheetState.Hidden, lockVm.state.value.sheetState)
+        assertEquals(1, removeCalls)
+
+        // NotFound outcome closes sheet cleanly without NavigateBack
+        val notFoundRepo = object : MedicationRepository by baseRepo {
+            override suspend fun removeDrugFromCardGroup(
+                cardGroupId: CardGroupId,
+                medicationId: MedicationId,
+            ): RemoveDrugFromBagOutcome = RemoveDrugFromBagOutcome.NotFound
+        }
+        val nfVm = BagDetailViewModel(
+            cardGroupId = CardGroupId("g-1"),
+            medicationRepository = notFoundRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            clockProvider = FakeClockProvider(),
+            durDispatcher = dispatcher,
+        )
+        val nfEffects = mutableListOf<BagDetailEffect>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            nfVm.effect.collect { nfEffects += it }
+        }
+        advanceUntilIdle()
+
+        nfVm.onIntent(BagDetailIntent.OpenRemoveDrugConfirm(MedicationId("m2")))
+        nfVm.onIntent(BagDetailIntent.ConfirmRemoveDrug)
+        advanceUntilIdle()
+        assertEquals(BagDetailSheetState.Hidden, nfVm.state.value.sheetState)
+        assertEquals("이미 삭제되었거나 변경된 약이에요", nfVm.state.value.feedbackBanner)
+        assertTrue(nfEffects.isEmpty())
+    }
+
+    @Test
+    fun confirmRemoveDrugSheetSyncsReactivelyAndClosesWhenTargetRemovedOrCompleted() = runTest(dispatcher) {
+        val medRepo = FakeMedicationRepository(
+            initial = listOf(
+                ActiveMedication(
+                    id = MedicationId("m1"),
+                    prescriptionId = PrescriptionId("rx-1"),
+                    cardGroupId = CardGroupId("g-sync"),
+                    drug = DrugSummary(ItemSeq("1"), "약1"),
+                    schedule = DosageSchedule.AsNeeded,
+                ),
+                ActiveMedication(
+                    id = MedicationId("m2"),
+                    prescriptionId = PrescriptionId("rx-1"),
+                    cardGroupId = CardGroupId("g-sync"),
+                    drug = DrugSummary(ItemSeq("2"), "약2"),
+                    schedule = DosageSchedule.AsNeeded,
+                ),
+            ),
+        )
+        val vm = BagDetailViewModel(
+            cardGroupId = CardGroupId("g-sync"),
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            clockProvider = FakeClockProvider(),
+            durDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+
+        vm.onIntent(BagDetailIntent.OpenRemoveDrugConfirm(MedicationId("m1")))
+        assertFalse((vm.state.value.sheetState as BagDetailSheetState.ConfirmRemoveDrug).isLastDrugInBag)
+
+        // External removal of sibling drug updates open sheet to isLastDrugInBag = true
+        medRepo.removeDrugFromCardGroup(CardGroupId("g-sync"), MedicationId("m2"))
+        advanceUntilIdle()
+        assertTrue((vm.state.value.sheetState as BagDetailSheetState.ConfirmRemoveDrug).isLastDrugInBag)
+
+        // External removal of target drug closes sheet cleanly
+        medRepo.removeDrugFromCardGroup(CardGroupId("g-sync"), MedicationId("m1"))
+        advanceUntilIdle()
+        assertEquals(BagDetailSheetState.Hidden, vm.state.value.sheetState)
+    }
+
+    @Test
+    fun folderAssignUnmergeAndConfirmDeleteLockWorkFromBagDetail() = runTest(dispatcher) {
+        val medRepo = FakeMedicationRepository()
+        val folderA = medRepo.createFolder("폴더A", emptyList(), EpochMinute(100L))
+        val folderB = medRepo.createFolder("폴더B", emptyList(), EpochMinute(101L))
+        medRepo.registerPrnMedication(
+            ActiveMedication(
+                id = MedicationId("m-a"),
+                prescriptionId = PrescriptionId("rx-a"),
+                folderId = folderA.id,
+                drug = DrugSummary(ItemSeq("1"), "약A"),
+                schedule = DosageSchedule.AsNeeded,
+            ),
+        )
+        medRepo.registerPrnMedication(
+            ActiveMedication(
+                id = MedicationId("m-b"),
+                prescriptionId = PrescriptionId("rx-b"),
+                folderId = folderB.id,
+                drug = DrugSummary(ItemSeq("2"), "약B"),
+                schedule = DosageSchedule.AsNeeded,
+            ),
+        )
+
+        // Folder assign on standalone bag
+        val folderVm = BagDetailViewModel(
+            cardGroupId = CardGroupId("rx-a"),
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            clockProvider = FakeClockProvider(),
+            durDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+        folderVm.onIntent(BagDetailIntent.OpenFolderSheet)
+        assertEquals(BagDetailSheetState.SelectFolder, folderVm.state.value.sheetState)
+        folderVm.onIntent(BagDetailIntent.AssignFolder(folderB.id))
+        advanceUntilIdle()
+        assertEquals(folderB.id, medRepo.getActiveMedications().first { it.id == MedicationId("m-a") }.folderId)
+
+        // Merge then UnmergeGroup via BagDetailViewModel
+        medRepo.mergeCardGroups(CardGroupId("rx-b"), CardGroupId("rx-a"), UtcOffsetMinutes(540L))
+        val unmergeVm = BagDetailViewModel(
+            cardGroupId = CardGroupId("grp-rx-a"),
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            clockProvider = FakeClockProvider(),
+            durDispatcher = dispatcher,
+        )
+        val effects = mutableListOf<BagDetailEffect>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            unmergeVm.effect.collect { effects += it }
+        }
+        advanceUntilIdle()
+        assertTrue(unmergeVm.state.value.isMerged)
+        unmergeVm.onIntent(BagDetailIntent.UnmergeGroup)
+        advanceUntilIdle()
+        assertTrue(medRepo.getActiveMedications().all { it.cardGroupId == CardGroupId("") })
+        assertTrue(BagDetailEffect.NavigateBack in effects)
+
+        // ConfirmDeletePermanently lock prevents duplicate delete calls and avoids 0-drug flash during sync
+        val gate = CompletableDeferred<Unit>()
+        var deleteCalls = 0
+        val gatedRepo = object : MedicationRepository by medRepo {
+            override suspend fun deleteBagTargetPermanently(target: BagDetailTarget) {
+                deleteCalls += 1
+                medRepo.deleteBagTargetPermanently(target)
+                gate.await()
+            }
+        }
+        val deleteVm = BagDetailViewModel(
+            cardGroupId = CardGroupId("rx-a"),
+            medicationRepository = gatedRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            clockProvider = FakeClockProvider(),
+            durDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+        deleteVm.onIntent(BagDetailIntent.OpenDeleteConfirm)
+        deleteVm.onIntent(BagDetailIntent.ConfirmDeletePermanently)
+        runCurrent()
+        assertTrue(deleteVm.state.value.isMutating)
+        assertEquals(listOf(MedicationId("m-a")), deleteVm.state.value.medications.map { it.id })
+        deleteVm.onIntent(BagDetailIntent.ConfirmDeletePermanently)
+        deleteVm.onIntent(BagDetailIntent.DismissSheet)
+        assertEquals(1, deleteCalls)
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(BagDetailSheetState.Hidden, deleteVm.state.value.sheetState)
+        assertEquals(1, deleteCalls)
     }
 }

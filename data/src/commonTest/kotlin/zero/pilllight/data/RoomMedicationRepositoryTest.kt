@@ -24,6 +24,7 @@ import zero.pilllight.core.model.IngredientCode
 import zero.pilllight.core.model.ItemSeq
 import zero.pilllight.core.model.MedicationId
 import zero.pilllight.core.model.PrescriptionId
+import zero.pilllight.core.model.RemoveDrugFromBagOutcome
 import zero.pilllight.core.model.RestoreBagSchedule
 import zero.pilllight.core.model.UtcOffsetMinutes
 import zero.pilllight.data.source.dao.MedicationDao
@@ -1280,5 +1281,185 @@ class RoomMedicationRepositoryTest {
         val allAfterUndo = dao.getPendingSchedulesForPrescription(rxId.value)
         assertEquals((1..10).toList(), allAfterUndo.map { it.doseNumber })
         assertTrue(allAfterUndo.all { it.totalDoses == 10 })
+    }
+
+    @Test
+    fun removeDrugFromCardGroupKeepsSharedSchedulesAndDeletesBagOnLastDrug() = runTest {
+        val dao = FakeMedicationDao()
+        val repo = RoomMedicationRepository(dao)
+        val slot1 = EpochMinute(10_000L)
+        val slot2 = EpochMinute(10_480L)
+        repo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("med-1"),
+                    prescriptionId = PrescriptionId("rx-shared"),
+                    cardGroupId = CardGroupId("grp-shared"),
+                    drug = DrugSummary(ItemSeq("1"), "감기약A", IngredientCode("C1"), "성분A"),
+                    schedule = DosageSchedule.Scheduled(2, 2, 2, slot1),
+                ),
+                ActiveMedication(
+                    id = MedicationId("med-2"),
+                    prescriptionId = PrescriptionId("rx-shared"),
+                    cardGroupId = CardGroupId("grp-shared"),
+                    drug = DrugSummary(ItemSeq("2"), "위장약B", IngredientCode("C2"), "성분B"),
+                    schedule = DosageSchedule.Scheduled(2, 2, 2, slot1),
+                ),
+            ),
+            alarmEpochMinutes = listOf(slot1, slot2),
+        )
+        repo.takeTimelineSlot(slot1, slot1)
+
+        // Removing 1 drug from 2-drug bag keeps shared pending + taken schedules intact
+        val firstOutcome = repo.removeDrugFromCardGroup(CardGroupId("grp-shared"), MedicationId("med-1"))
+        assertEquals(RemoveDrugFromBagOutcome.Removed(prescriptionEmptied = false), firstOutcome)
+        assertEquals(listOf(MedicationId("med-2")), repo.getActiveMedications().map { it.id })
+        assertEquals(1, dao.getTakenSchedulesForPrescriptions(listOf("rx-shared")).size)
+        assertEquals(1, dao.getPendingSchedulesForPrescription("rx-shared").size)
+
+        // Timeline reflects only remaining drug
+        val window = repo.loadInitialTimelineWindow()
+        assertEquals(2, window.slots.size)
+        assertTrue(window.slots.all { slot -> slot.drugs.map { it.name } == listOf("위장약B") })
+
+        // Removing last drug deletes medication + all schedules and returns BagDeleted
+        val lastOutcome = repo.removeDrugFromCardGroup(CardGroupId("grp-shared"), MedicationId("med-2"))
+        assertEquals(RemoveDrugFromBagOutcome.BagDeleted, lastOutcome)
+        assertTrue(repo.getActiveMedications().isEmpty())
+        assertTrue(dao.getTakenSchedulesForPrescriptions(listOf("rx-shared")).isEmpty())
+        assertTrue(dao.getPendingSchedulesForPrescription("rx-shared").isEmpty())
+    }
+
+    @Test
+    fun removeDrugInMergedBagCleansEmptiedPrescriptionAndRejectsInvalidTargets() = runTest {
+        val dao = FakeMedicationDao()
+        val repo = RoomMedicationRepository(dao)
+        val slotA = EpochMinute(20_000L)
+        val slotB = EpochMinute(20_300L)
+        val folderA = repo.createFolder("폴더A", emptyList(), EpochMinute(19_000L))
+        val folderB = repo.createFolder("폴더B", emptyList(), EpochMinute(19_001L))
+        repo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("m-a"),
+                    prescriptionId = PrescriptionId("rx-a"),
+                    folderId = folderA.id,
+                    drug = DrugSummary(ItemSeq("1"), "약A"),
+                    schedule = DosageSchedule.Scheduled(1, 1, 1, slotA),
+                ),
+            ),
+            alarmEpochMinutes = listOf(slotA),
+        )
+        repo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("m-b"),
+                    prescriptionId = PrescriptionId("rx-b"),
+                    folderId = folderB.id,
+                    drug = DrugSummary(ItemSeq("2"), "약B"),
+                    schedule = DosageSchedule.Scheduled(1, 1, 1, slotB),
+                ),
+            ),
+            alarmEpochMinutes = listOf(slotB),
+        )
+        repo.mergeCardGroups(CardGroupId("rx-b"), CardGroupId("rx-a"), UtcOffsetMinutes(540L))
+        repo.registerPrnMedication(
+            ActiveMedication(
+                id = MedicationId("m-done"),
+                prescriptionId = PrescriptionId("rx-done"),
+                cardGroupId = CardGroupId("grp-done"),
+                drug = DrugSummary(ItemSeq("3"), "완료약"),
+                schedule = DosageSchedule.AsNeeded,
+            ),
+        )
+        repo.completeCardGroup(CardGroupId("grp-done"), EpochMinute(19_000L))
+
+        val mergedGroupId = CardGroupId("grp-rx-a")
+        // Invalid targets: completed bag, wrong group, blank id, missing id
+        assertEquals(
+            RemoveDrugFromBagOutcome.NotFound,
+            repo.removeDrugFromCardGroup(CardGroupId("grp-done"), MedicationId("m-done")),
+        )
+        assertEquals(
+            RemoveDrugFromBagOutcome.NotFound,
+            repo.removeDrugFromCardGroup(CardGroupId("grp-other"), MedicationId("m-a")),
+        )
+        assertEquals(
+            RemoveDrugFromBagOutcome.NotFound,
+            repo.removeDrugFromCardGroup(CardGroupId(""), MedicationId("m-a")),
+        )
+        assertEquals(
+            RemoveDrugFromBagOutcome.NotFound,
+            repo.removeDrugFromCardGroup(mergedGroupId, MedicationId("missing")),
+        )
+
+        // Removing sole drug of rx-a inside merged bag cleans rx-a schedules and auto-graduates rx-b back to folderB
+        val outcome = repo.removeDrugFromCardGroup(mergedGroupId, MedicationId("m-a"))
+        assertEquals(
+            RemoveDrugFromBagOutcome.Removed(prescriptionEmptied = true, unmergedRemainingBag = true),
+            outcome,
+        )
+        val remaining = repo.getActiveMedications().single { !it.isCompleted }
+        assertEquals(MedicationId("m-b"), remaining.id)
+        assertEquals(CardGroupId(""), remaining.cardGroupId)
+        assertEquals(folderB.id, remaining.folderId)
+        assertEquals(null, remaining.originalFolderId)
+        assertTrue(dao.getPendingSchedulesForPrescription("rx-a").isEmpty())
+        assertEquals(listOf(slotB.value), dao.getPendingSchedulesForPrescription("rx-b").map { it.scheduledEpochMinute })
+    }
+
+    @Test
+    fun deleteActiveBagPermanentlyIsolatesOtherActiveBagsAndAlarms() = runTest {
+        val dao = FakeMedicationDao()
+        val repo = RoomMedicationRepository(dao)
+        val slotTaken = EpochMinute(29_000L)
+        val slotTarget = EpochMinute(30_000L)
+        val slotKeep = EpochMinute(31_000L)
+
+        repo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("del-1"),
+                    prescriptionId = PrescriptionId("rx-del-1"),
+                    cardGroupId = CardGroupId("grp-del"),
+                    drug = DrugSummary(ItemSeq("1"), "삭제약1"),
+                    schedule = DosageSchedule.Scheduled(1, 2, 2, slotTaken),
+                ),
+            ),
+            alarmEpochMinutes = listOf(slotTaken, slotTarget),
+        )
+        repo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("del-2"),
+                    prescriptionId = PrescriptionId("rx-del-2"),
+                    cardGroupId = CardGroupId("grp-del"),
+                    drug = DrugSummary(ItemSeq("2"), "삭제약2"),
+                    schedule = DosageSchedule.Scheduled(1, 2, 2, slotTaken),
+                ),
+            ),
+            alarmEpochMinutes = listOf(slotTaken, slotTarget),
+        )
+        repo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("keep-1"),
+                    prescriptionId = PrescriptionId("rx-keep"),
+                    cardGroupId = CardGroupId("grp-keep"),
+                    drug = DrugSummary(ItemSeq("3"), "유지약"),
+                    schedule = DosageSchedule.Scheduled(1, 1, 1, slotKeep),
+                ),
+            ),
+            alarmEpochMinutes = listOf(slotKeep),
+        )
+        repo.takeTimelineSlot(slotTaken, slotTaken)
+
+        repo.deleteBagTargetPermanently(BagDetailTarget.ActiveGroup(CardGroupId("grp-del")))
+
+        assertEquals(listOf(MedicationId("keep-1")), repo.getActiveMedications().map { it.id })
+        assertTrue(dao.getTakenSchedulesForPrescriptions(listOf("rx-del-1", "rx-del-2")).isEmpty())
+        assertTrue(dao.getPendingSchedulesForPrescription("rx-del-1").isEmpty())
+        assertTrue(dao.getPendingSchedulesForPrescription("rx-del-2").isEmpty())
+        assertEquals(listOf(slotKeep.value), dao.getPendingSchedulesForPrescription("rx-keep").map { it.scheduledEpochMinute })
     }
 }

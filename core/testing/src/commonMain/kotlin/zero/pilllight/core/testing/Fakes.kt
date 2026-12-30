@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import zero.pilllight.core.model.ActiveMedication
 import zero.pilllight.core.model.AddDrugToBagOutcome
+import zero.pilllight.core.model.RemoveDrugFromBagOutcome
 import zero.pilllight.core.model.AlarmMode
 import zero.pilllight.core.model.AlarmPreferences
 import zero.pilllight.core.model.AlarmSound
@@ -1117,6 +1118,56 @@ class FakeMedicationRepository(
         )
         flow.update { list -> (list + newMed).sortedWith(alarmOrder) }
         return AddDrugToBagOutcome.Added
+    }
+
+    override suspend fun removeDrugFromCardGroup(
+        cardGroupId: CardGroupId,
+        medicationId: MedicationId,
+    ): RemoveDrugFromBagOutcome {
+        if (cardGroupId.value.isBlank() || medicationId.value.isBlank()) return RemoveDrugFromBagOutcome.NotFound
+        val activeTarget = BagDetailTarget.ActiveGroup(cardGroupId)
+        val groupMeds = flow.value.filter { !it.isCompleted && activeTarget.matches(it) }
+        if (groupMeds.isEmpty()) return RemoveDrugFromBagOutcome.NotFound
+        val target = groupMeds.firstOrNull { it.id == medicationId } ?: return RemoveDrugFromBagOutcome.NotFound
+        val targetRxId = target.effectivePrescriptionId
+        val distinctRxBefore = groupMeds.map { it.effectivePrescriptionId }.distinct()
+        val remainingInGroup = groupMeds.filterNot { it.id == medicationId }
+        val afterDelete = flow.value.filterNot { it.id == target.id }
+        val prescriptionEmptied = afterDelete.none { it.effectivePrescriptionId == targetRxId }
+        val remainingDistinctRx = remainingInGroup.map { it.effectivePrescriptionId }.distinct()
+        val unmergedRemainingBag = remainingInGroup.isNotEmpty() &&
+            distinctRxBefore.size >= 2 &&
+            remainingDistinctRx.size == 1
+        val nextList = if (unmergedRemainingBag) {
+            val validFolderIds = foldersFlow.value.map { it.id }.toSet()
+            val remainingIds = remainingInGroup.map { it.id }.toSet()
+            afterDelete.map { med ->
+                if (med.id in remainingIds) {
+                    med.copy(
+                        cardGroupId = CardGroupId(""),
+                        folderId = med.originalFolderId?.takeIf { it in validFolderIds },
+                        originalFolderId = null,
+                    )
+                } else {
+                    med
+                }
+            }
+        } else {
+            afterDelete
+        }
+        flow.value = nextList
+        if (prescriptionEmptied) {
+            schedulesFlow.update { list -> list.filterNot { it.prescriptionId == targetRxId } }
+            timelineVersionFlow.update { it + 1 }
+        }
+        return if (remainingInGroup.isEmpty()) {
+            RemoveDrugFromBagOutcome.BagDeleted
+        } else {
+            RemoveDrugFromBagOutcome.Removed(
+                prescriptionEmptied = prescriptionEmptied,
+                unmergedRemainingBag = unmergedRemainingBag,
+            )
+        }
     }
 
     override suspend fun getStreakDays(): Int = streakFlow.value

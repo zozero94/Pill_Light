@@ -7,6 +7,7 @@ import zero.pilllight.core.model.CardGroupId
 import zero.pilllight.core.model.CustomScheduleSpec
 import zero.pilllight.core.model.DurAlert
 import zero.pilllight.core.model.FolderId
+import zero.pilllight.core.model.MedicationId
 import zero.pilllight.core.model.PrescriptionId
 import zero.pilllight.core.mvi.UiEffect
 import zero.pilllight.core.mvi.UiIntent
@@ -18,7 +19,15 @@ sealed interface BagDetailSheetState {
     data class RenameTitle(val input: String) : ModalSheet
     data object SelectFolder : ModalSheet
     data object EditSchedule : BagDetailSheetState
-    data object ConfirmDelete : ModalSheet
+    data class ConfirmDelete(val isCompleted: Boolean) : ModalSheet
+    data class ConfirmRemoveDrug(
+        val medicationId: MedicationId,
+        val drugName: String,
+        val isLastDrugInBag: Boolean,
+        val emptiesSubPrescription: Boolean,
+        val willUnmergeRemainingBag: Boolean,
+        val hasAlarm: Boolean,
+    ) : ModalSheet
 }
 
 data class BagDetailUiState(
@@ -85,6 +94,8 @@ sealed interface BagDetailIntent : UiIntent {
     data object RestoreCompletedBag : BagDetailIntent
     data object OpenDeleteConfirm : BagDetailIntent
     data object ConfirmDeletePermanently : BagDetailIntent
+    data class OpenRemoveDrugConfirm(val medicationId: MedicationId) : BagDetailIntent
+    data object ConfirmRemoveDrug : BagDetailIntent
     data object DismissSheet : BagDetailIntent
 }
 

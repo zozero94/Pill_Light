@@ -228,6 +228,15 @@ sealed interface AddDrugToBagOutcome {
     data object BagNotFound : AddDrugToBagOutcome
 }
 
+sealed interface RemoveDrugFromBagOutcome {
+    data class Removed(
+        val prescriptionEmptied: Boolean,
+        val unmergedRemainingBag: Boolean = false,
+    ) : RemoveDrugFromBagOutcome
+    data object BagDeleted : RemoveDrugFromBagOutcome
+    data object NotFound : RemoveDrugFromBagOutcome
+}
+
 @Serializable
 data class DurCheckResult(
     val overallSignal: DurSignal,

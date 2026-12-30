@@ -209,62 +209,13 @@ class MyBagsViewModel(
             MyBagsIntent.EndDragAndCommit -> commitDragDrop()
             MyBagsIntent.CancelDrag -> updateState { copy(dragState = CardDragState.Idle) }
 
-            is MyBagsIntent.OpenCardActionSheet -> {
+            is MyBagsIntent.OpenBagDetail -> {
                 val primaryPool = if (currentState.isCompletedTab) currentState.completedCards else currentState.activeCards
                 val fallbackPool = if (currentState.isCompletedTab) currentState.activeCards else currentState.completedCards
                 val card = primaryPool.firstOrNull { it.cardGroupId == intent.cardGroupId }
                     ?: fallbackPool.firstOrNull { it.cardGroupId == intent.cardGroupId }
                     ?: return
                 sendEffect(MyBagsEffect.OpenBagDetail(card.bagDetailTarget))
-            }
-
-            MyBagsIntent.CloseCardActionSheet -> {
-                if (currentState.sheetState is MyBagsSheetState.CardQuickAction) {
-                    updateState { copy(sheetState = MyBagsSheetState.Hidden) }
-                }
-            }
-
-            is MyBagsIntent.UnmergeCardGroup -> {
-                launchMutation {
-                    medicationRepository.unmergeCardGroup(intent.cardGroupId)
-                    updateState {
-                        copy(
-                            sheetState = MyBagsSheetState.Hidden,
-                            feedbackBanner = "개별 카드로 분리하고 원래 폴더로 되돌렸어요",
-                        )
-                    }
-                }
-            }
-
-            is MyBagsIntent.AssignCardToFolder -> {
-                launchMutation {
-                    medicationRepository.assignCardGroupFolder(intent.cardGroupId, intent.folderId)
-                    val targetName = currentState.folders.firstOrNull { it.id == intent.folderId }?.name
-                    val msg = if (targetName != null) "'$targetName' 폴더로 옮겼어요" else "폴더에서 빼서 '전체'로 옮겼어요"
-                    updateState {
-                        copy(
-                            sheetState = MyBagsSheetState.Hidden,
-                            feedbackBanner = msg,
-                        )
-                    }
-                }
-            }
-
-            is MyBagsIntent.CompleteCardGroup -> {
-                launchMutation {
-                    val nowMin = clockProvider.nowEpochMinutes()
-                    medicationRepository.completeCardGroup(
-                        cardGroupId = intent.cardGroupId,
-                        completedAt = nowMin,
-                    )
-                    syncUpcomingAlarms(nowMin)
-                    updateState {
-                        copy(
-                            sheetState = MyBagsSheetState.Hidden,
-                            feedbackBanner = "복용 완료 보관함으로 옮겼어요",
-                        )
-                    }
-                }
             }
 
             MyBagsIntent.NavigateHome -> sendEffect(MyBagsEffect.NavigateToHome)
@@ -528,7 +479,6 @@ class MyBagsViewModel(
         if (pendingCreatedFolderId != null && folders.any { it.id == pendingCreatedFolderId }) {
             pendingCreatedFolderId = null
         }
-        val allCards = activeCards + completedCards
         updateState {
             val validFilter = when (val f = selectedFilter) {
                 is BagFilterTab.Folder -> {
@@ -542,19 +492,11 @@ class MyBagsViewModel(
 
                 else -> f
             }
-            val nextSheetState = when (val s = sheetState) {
-                is MyBagsSheetState.CardQuickAction -> {
-                    val refreshed = allCards.firstOrNull { it.bagDetailTarget == s.card.bagDetailTarget }
-                    if (refreshed != null) MyBagsSheetState.CardQuickAction(refreshed) else MyBagsSheetState.Hidden
-                }
-                else -> s
-            }
             copy(
                 selectedFilter = validFilter,
                 folders = folders,
                 activeCards = activeCards,
                 completedCards = completedCards,
-                sheetState = nextSheetState,
             )
         }
     }

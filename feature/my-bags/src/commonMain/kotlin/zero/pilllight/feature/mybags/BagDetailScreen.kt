@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -44,12 +45,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -116,8 +119,11 @@ fun BagDetailScreen(
                 Box(
                     modifier = Modifier
                         .size(48.dp)
+                        .alpha(if (state.isMutating) 0.45f else 1f)
                         .clip(CircleShape)
-                        .clickable(role = Role.Button) { onIntent(BagDetailIntent.NavigateBack) }
+                        .clickable(enabled = !state.isMutating, role = Role.Button) {
+                            onIntent(BagDetailIntent.NavigateBack)
+                        }
                         .semantics { contentDescription = "뒤로가기" }
                         .testTag(YakTestTags.BAG_DETAIL_BACK_BTN),
                     contentAlignment = Alignment.Center,
@@ -134,6 +140,7 @@ fun BagDetailScreen(
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
+                        .alpha(if (state.isMutating) 0.45f else 1f)
                         .clip(RoundedCornerShape(10.dp))
                         .clickable(
                             enabled = !state.isMutating,
@@ -176,6 +183,7 @@ fun BagDetailScreen(
                     Box(
                         modifier = Modifier
                             .heightIn(min = 48.dp)
+                            .alpha(if (state.isMutating) 0.45f else 1f)
                             .clickable(
                                 enabled = !state.isMutating,
                                 interactionSource = folderInteractionSource,
@@ -441,7 +449,16 @@ fun BagDetailScreen(
                     }
 
                     state.medications.forEach { med ->
-                        DetailDrugCard(drug = med.drug)
+                        DetailDrugCard(
+                            drug = med.drug,
+                            onRemoveClick = if (!state.isCompleted) {
+                                { onIntent(BagDetailIntent.OpenRemoveDrugConfirm(med.id)) }
+                            } else {
+                                null
+                            },
+                            removeEnabled = !state.isMutating,
+                            removeTestTag = "${YakTestTags.BAG_DETAIL_REMOVE_DRUG_BTN_PREFIX}${med.id.value}",
+                        )
                     }
 
                     if (!state.isCompleted) {
@@ -463,37 +480,38 @@ fun BagDetailScreen(
                     .background(YakColors.CanvasBg)
                     .padding(horizontal = 20.dp, vertical = 14.dp),
             ) {
-                if (state.isCompleted) {
-                    Row(
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min)
+                        .alpha(if (state.isMutating) 0.45f else 1f),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .height(IntrinsicSize.Min),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .heightIn(min = 52.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(YakColors.DangerRedTint)
+                            .clickable(enabled = !state.isMutating, role = Role.Button) {
+                                onIntent(BagDetailIntent.OpenDeleteConfirm)
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag(YakTestTags.BAG_DETAIL_DELETE_BTN),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                                .heightIn(min = 52.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(YakColors.DangerRedTint)
-                                .clickable(enabled = !state.isMutating, role = Role.Button) {
-                                    onIntent(BagDetailIntent.OpenDeleteConfirm)
-                                }
-                                .padding(horizontal = 12.dp, vertical = 10.dp)
-                                .testTag(YakTestTags.BAG_DETAIL_DELETE_BTN),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = "영구 삭제",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = YakColors.OnDangerRedTint,
-                                textAlign = TextAlign.Center,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                        Text(
+                            text = "영구 삭제",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = YakColors.OnDangerRedTint,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (state.isCompleted) {
                         Box(
                             modifier = Modifier
                                 .weight(1.35f)
@@ -518,36 +536,42 @@ fun BagDetailScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                    }
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 52.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(YakColors.DangerRedTint)
-                            .clickable(enabled = !state.isMutating, role = Role.Button) {
-                                onIntent(BagDetailIntent.CompleteGroup)
-                            }
-                            .testTag(YakTestTags.BAG_DETAIL_COMPLETE_BTN),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "복용 완료로 이동",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = YakColors.OnDangerRedTint,
-                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .weight(1.35f)
+                                .fillMaxHeight()
+                                .heightIn(min = 52.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(YakColors.CardWhite)
+                                .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(14.dp))
+                                .clickable(enabled = !state.isMutating, role = Role.Button) {
+                                    onIntent(BagDetailIntent.CompleteGroup)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                .testTag(YakTestTags.BAG_DETAIL_COMPLETE_BTN),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "복용 완료로 이동",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = YakColors.TextPrimary,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // Animated Modal Bottom Sheets (Rename / SelectFolder / ConfirmDelete)
+        // Animated Modal Bottom Sheets (Rename / SelectFolder / ConfirmDelete / ConfirmRemoveDrug)
         val activeBottomSheet = state.sheetState as? BagDetailSheetState.ModalSheet
         YakAnimatedBottomSheet(
             sheetData = activeBottomSheet,
-            onDismiss = { onIntent(BagDetailIntent.DismissSheet) },
+            onDismiss = { if (!state.isMutating) onIntent(BagDetailIntent.DismissSheet) },
         ) { sheet ->
             when (sheet) {
                 is BagDetailSheetState.RenameTitle -> {
@@ -568,9 +592,20 @@ fun BagDetailScreen(
                     )
                 }
 
-                BagDetailSheetState.ConfirmDelete -> {
+                is BagDetailSheetState.ConfirmDelete -> {
                     ConfirmDeleteSheetContent(
+                        isCompleted = sheet.isCompleted,
+                        enabled = !state.isMutating,
                         onConfirm = { onIntent(BagDetailIntent.ConfirmDeletePermanently) },
+                        onDismiss = { onIntent(BagDetailIntent.DismissSheet) },
+                    )
+                }
+
+                is BagDetailSheetState.ConfirmRemoveDrug -> {
+                    ConfirmRemoveDrugSheetContent(
+                        sheet = sheet,
+                        enabled = !state.isMutating,
+                        onConfirm = { onIntent(BagDetailIntent.ConfirmRemoveDrug) },
                         onDismiss = { onIntent(BagDetailIntent.DismissSheet) },
                     )
                 }
@@ -599,7 +634,12 @@ fun BagDetailScreen(
 }
 
 @Composable
-private fun DetailDrugCard(drug: DrugSummary) {
+private fun DetailDrugCard(
+    drug: DrugSummary,
+    onRemoveClick: (() -> Unit)? = null,
+    removeEnabled: Boolean = true,
+    removeTestTag: String? = null,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -639,6 +679,7 @@ private fun DetailDrugCard(drug: DrugSummary) {
                         fontWeight = FontWeight.SemiBold,
                         color = YakColors.TextSecondary,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -673,6 +714,48 @@ private fun DetailDrugCard(drug: DrugSummary) {
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = YakColors.OnWarnYellowTint,
+                    )
+                }
+            }
+        }
+        if (onRemoveClick != null) {
+            val interactionSource = remember { MutableInteractionSource() }
+            val chipShape = RoundedCornerShape(10.dp)
+            Box(
+                modifier = Modifier
+                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                    .alpha(if (removeEnabled) 1f else 0.45f)
+                    .then(if (removeTestTag != null) Modifier.testTag(removeTestTag) else Modifier)
+                    .clickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        enabled = removeEnabled,
+                        role = Role.Button,
+                        onClick = onRemoveClick,
+                    )
+                    .semantics { contentDescription = "${drug.name} 삭제" },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(chipShape)
+                        .background(YakColors.CardInnerRowBg)
+                        .border(1.dp, YakColors.BorderSubtle, chipShape)
+                        .indication(
+                            interactionSource = interactionSource,
+                            indication = LocalIndication.current,
+                        )
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "삭제",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = YakColors.TextSecondary,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.clearAndSetSemantics {},
                     )
                 }
             }
@@ -811,43 +894,144 @@ private fun FilterChipSimple(
 }
 
 @Composable
-private fun ConfirmDeleteSheetContent(
+private fun DestructiveConfirmSheetContent(
+    title: String,
+    description: String,
+    confirmLabel: String,
+    cancelTestTag: String,
+    confirmTestTag: String,
+    enabled: Boolean,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    Text("정말 삭제할까요?", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = YakColors.TextPrimary)
     Text(
-        text = "삭제하면 복용 기록과 약봉투 정보를 되돌릴 수 없어요.",
+        text = title,
+        fontSize = 18.sp,
+        fontWeight = FontWeight.ExtraBold,
+        color = YakColors.TextPrimary,
+        modifier = Modifier.semantics { heading() },
+    )
+    Text(
+        text = description,
         fontSize = 13.5.sp,
         color = YakColors.TextSecondary,
     )
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Box(
             modifier = Modifier
                 .weight(1f)
+                .fillMaxHeight()
                 .heightIn(min = 50.dp)
+                .alpha(if (enabled) 1f else 0.45f)
                 .clip(RoundedCornerShape(14.dp))
                 .background(YakColors.SoftSurfaceChip)
-                .clickable(role = Role.Button, onClick = onDismiss)
-                .testTag(YakTestTags.BAG_DETAIL_DELETE_CANCEL_BTN),
+                .clickable(enabled = enabled, role = Role.Button, onClick = onDismiss)
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .testTag(cancelTestTag),
             contentAlignment = Alignment.Center,
         ) {
-            Text("취소", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = YakColors.TextSecondary)
+            Text(
+                text = "취소",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                color = YakColors.TextSecondary,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
         Box(
             modifier = Modifier
                 .weight(1f)
+                .fillMaxHeight()
                 .heightIn(min = 50.dp)
+                .alpha(if (enabled) 1f else 0.45f)
                 .clip(RoundedCornerShape(14.dp))
                 .background(YakColors.DangerRed)
-                .clickable(role = Role.Button, onClick = onConfirm)
-                .testTag(YakTestTags.BAG_DETAIL_DELETE_CONFIRM_BTN),
+                .clickable(enabled = enabled, role = Role.Button, onClick = onConfirm)
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .testTag(confirmTestTag),
             contentAlignment = Alignment.Center,
         ) {
-            Text("삭제", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White)
+            Text(
+                text = confirmLabel,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
+}
+
+@Composable
+private fun ConfirmDeleteSheetContent(
+    isCompleted: Boolean,
+    enabled: Boolean,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    DestructiveConfirmSheetContent(
+        title = "이 약봉투를 삭제할까요?",
+        description = if (isCompleted) {
+            "삭제하면 복용 완료 기록과 약봉투 정보를 되돌릴 수 없어요."
+        } else {
+            "복용 중인 약봉투와 남은 알람·복용 기록이 모두 삭제되며 되돌릴 수 없어요."
+        },
+        confirmLabel = "영구 삭제",
+        cancelTestTag = YakTestTags.BAG_DETAIL_DELETE_CANCEL_BTN,
+        confirmTestTag = YakTestTags.BAG_DETAIL_DELETE_CONFIRM_BTN,
+        enabled = enabled,
+        onConfirm = onConfirm,
+        onDismiss = onDismiss,
+    )
+}
+
+@Composable
+private fun ConfirmRemoveDrugSheetContent(
+    sheet: BagDetailSheetState.ConfirmRemoveDrug,
+    enabled: Boolean,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val title = if (sheet.isLastDrugInBag) {
+        "마지막 약을 삭제할까요?"
+    } else {
+        "'${sheet.drugName}'을(를) 삭제할까요?"
+    }
+    val description = when {
+        sheet.isLastDrugInBag ->
+            "마지막 약을 삭제하면 이 약봉투와 남은 알람·복용 기록이 함께 삭제되며 되돌릴 수 없어요."
+        sheet.willUnmergeRemainingBag && sheet.hasAlarm ->
+            "이 약을 삭제하면 이 약의 알람 일정도 정리되고, 남은 약봉투는 원래 위치로 자동 분리돼요."
+        sheet.willUnmergeRemainingBag ->
+            "이 약을 삭제하면 남은 약봉투는 원래 위치로 자동 분리돼요."
+        sheet.emptiesSubPrescription && sheet.hasAlarm ->
+            "이 약을 삭제하면 함께 묶여 있던 이 약의 단독 알람 일정도 정리돼요. 나머지 약의 일정은 유지돼요."
+        sheet.emptiesSubPrescription ->
+            "이 약만 약봉투에서 삭제되며, 나머지 약봉투는 그대로 유지돼요."
+        sheet.hasAlarm ->
+            "이 약만 약봉투에서 삭제되며, 남은 약의 복용 일정과 알람은 그대로 유지돼요."
+        else ->
+            "이 약만 약봉투에서 삭제되며, 남은 약은 그대로 유지돼요."
+    }
+    val confirmLabel = if (sheet.isLastDrugInBag) "약봉투 삭제" else "삭제"
+
+    DestructiveConfirmSheetContent(
+        title = title,
+        description = description,
+        confirmLabel = confirmLabel,
+        cancelTestTag = YakTestTags.BAG_DETAIL_REMOVE_DRUG_CANCEL_BTN,
+        confirmTestTag = YakTestTags.BAG_DETAIL_REMOVE_DRUG_CONFIRM_BTN,
+        enabled = enabled,
+        onConfirm = onConfirm,
+        onDismiss = onDismiss,
+    )
 }

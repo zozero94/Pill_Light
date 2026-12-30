@@ -16,6 +16,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import zero.pilllight.core.model.ActiveMedication
 import zero.pilllight.core.model.AddDrugToBagOutcome
+import zero.pilllight.core.model.RemoveDrugFromBagOutcome
 import zero.pilllight.core.model.AlarmMode
 import zero.pilllight.core.model.AlarmPreferences
 import zero.pilllight.core.model.AlarmSound
@@ -37,6 +38,7 @@ import zero.pilllight.core.model.EpochMinute
 import zero.pilllight.core.model.FolderId
 import zero.pilllight.core.model.IngredientCode
 import zero.pilllight.core.model.ItemSeq
+import zero.pilllight.core.model.MedicationId
 import zero.pilllight.core.model.PrescriptionId
 import zero.pilllight.core.model.RestoreBagSchedule
 import zero.pilllight.core.model.ScanClassificationDiagnostics
@@ -643,24 +645,11 @@ class RoomMedicationRepository(
     }
 
     override suspend fun deleteCardGroupPermanently(cardGroupId: CardGroupId) {
-        val activeTarget = BagDetailTarget.ActiveGroup(cardGroupId)
-        val hasActive = dao.getAll().any { activeTarget.matches(it.toDomain()) }
-        val target = if (hasActive) activeTarget else BagDetailTarget.CompletedBag(PrescriptionId(cardGroupId.value))
-        deleteBagTargetPermanently(target)
+        dao.deleteCardGroupPermanentlyByIdAtomic(cardGroupId)
     }
 
     override suspend fun deleteBagTargetPermanently(target: BagDetailTarget) {
-        val groupMeds = dao.getAll()
-            .map { it to it.toDomain() }
-            .filter { target.matches(it.second) }
-            .map { it.first }
-        if (groupMeds.isEmpty()) return
-        val rxIds = groupMeds.map { it.prescriptionId.ifBlank { it.id } }.distinct()
-        val medIds = groupMeds.map { it.id }
-        dao.deleteCardGroupPermanentlyAtomic(
-            prescriptionIds = rxIds,
-            medicationIds = medIds,
-        )
+        dao.deleteBagTargetPermanentlyAtomic(target)
     }
 
     override suspend fun getPendingAlarmMinutesForPrescriptions(
@@ -865,6 +854,14 @@ class RoomMedicationRepository(
     ): AddDrugToBagOutcome = dao.addDrugToCardGroupAtomic(
         cardGroupId = cardGroupId.value,
         drug = drug,
+    )
+
+    override suspend fun removeDrugFromCardGroup(
+        cardGroupId: CardGroupId,
+        medicationId: MedicationId,
+    ): RemoveDrugFromBagOutcome = dao.removeDrugFromCardGroupAtomic(
+        cardGroupId = cardGroupId.value,
+        medicationId = medicationId.value,
     )
 
     override suspend fun getStreakDays(): Int =

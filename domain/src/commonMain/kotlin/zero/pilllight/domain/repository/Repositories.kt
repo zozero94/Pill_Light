@@ -24,7 +24,9 @@ import zero.pilllight.core.model.DrugSummary
 import zero.pilllight.core.model.EpochMinute
 import zero.pilllight.core.model.FolderId
 import zero.pilllight.core.model.IngredientCode
+import zero.pilllight.core.model.MedicationId
 import zero.pilllight.core.model.PrescriptionId
+import zero.pilllight.core.model.RemoveDrugFromBagOutcome
 import zero.pilllight.core.model.RestoreBagSchedule
 import zero.pilllight.core.model.ScannedPrescription
 import zero.pilllight.core.model.TakeDoseOutcome
@@ -144,6 +146,10 @@ interface MedicationRepository {
         cardGroupId: CardGroupId,
         drug: DrugSummary,
     ): AddDrugToBagOutcome = AddDrugToBagOutcome.BagNotFound
+    suspend fun removeDrugFromCardGroup(
+        cardGroupId: CardGroupId,
+        medicationId: MedicationId,
+    ): RemoveDrugFromBagOutcome = RemoveDrugFromBagOutcome.NotFound
     suspend fun getStreakDays(): Int
     suspend fun incrementStreakDays(): Int
     fun observeThemeMode(): Flow<AppThemeMode> = flowOf(AppThemeMode.SYSTEM)

@@ -9,6 +9,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import zero.pilllight.core.model.ActiveMedication
+import zero.pilllight.core.model.BagDetailTarget
 import zero.pilllight.core.model.CardGroupId
 import zero.pilllight.core.model.DosageSchedule
 import zero.pilllight.core.model.DrugSummary
@@ -107,8 +108,34 @@ class MyBagsViewModelTest {
 
         vm.onIntent(MyBagsIntent.OpenCreateFolderSheet)
         // Tapping a card now navigates to the independent Bag Detail screen
-        vm.onIntent(MyBagsIntent.OpenCardActionSheet(CardGroupId("rx-1")))
+        vm.onIntent(MyBagsIntent.OpenBagDetail(CardGroupId("rx-1")))
         assertEquals(MyBagsEffect.OpenBagDetail(CardGroupId("rx-1")), vm.effect.first())
+
+        // Completed tab card emits CompletedBag target
+        val completedRepo = FakeMedicationRepository(
+            initial = listOf(
+                ActiveMedication(
+                    id = MedicationId("done-1"),
+                    prescriptionId = PrescriptionId("rx-done"),
+                    drug = DrugSummary(ItemSeq("9"), "완료약"),
+                    schedule = DosageSchedule.AsNeeded,
+                    completedAt = EpochMinute(500L),
+                ),
+            ),
+        )
+        val completedVm = MyBagsViewModel(
+            completedRepo,
+            EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            FakeClockProvider(),
+            durDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+        completedVm.onIntent(MyBagsIntent.SelectFilter(BagFilterTab.Completed))
+        completedVm.onIntent(MyBagsIntent.OpenBagDetail(CardGroupId("rx-done")))
+        assertEquals(
+            MyBagsEffect.OpenBagDetail(BagDetailTarget.CompletedBag(PrescriptionId("rx-done"))),
+            completedVm.effect.first(),
+        )
 
         vm.onIntent(MyBagsIntent.OpenCreateFolderSheet)
         vm.onIntent(MyBagsIntent.SelectRecommendedFolderName("영양제"))
@@ -202,8 +229,8 @@ class MyBagsViewModelTest {
         assertEquals(2, bundled.mergedBagCount)
         assertTrue(vm.state.value.dragHintDismissed)
 
-        // Unmerge restores 3 individual cards
-        vm.onIntent(MyBagsIntent.UnmergeCardGroup(CardGroupId("grp-rx-ibu")))
+        // Unmerge via repository restores 3 individual cards
+        medRepo.unmergeCardGroup(CardGroupId("grp-rx-ibu"))
         advanceUntilIdle()
         assertEquals(3, vm.state.value.activeCardCount)
     }
@@ -231,9 +258,8 @@ class MyBagsViewModelTest {
     }
 
     @Test
-    fun mixedAlarmMergeIsBlockedAndCompleteSyncsUnifiedAlarms() = runTest(dispatcher) {
+    fun mixedAlarmMergeIsBlockedWithFeedbackBanner() = runTest(dispatcher) {
         val medRepo = FakeMedicationRepository()
-        val alarmScheduler = FakeAlarmScheduler()
         medRepo.registerPrescriptionSchedule(
             medications = listOf(
                 ActiveMedication(
@@ -258,7 +284,6 @@ class MyBagsViewModelTest {
             medicationRepository = medRepo,
             evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
             clockProvider = FakeClockProvider(epochMinutes = EpochMinute(9_500L)),
-            alarmScheduler = alarmScheduler,
             durDispatcher = dispatcher,
         )
         advanceUntilIdle()
@@ -272,11 +297,6 @@ class MyBagsViewModelTest {
 
         assertEquals(2, vm.state.value.activeCardCount)
         assertTrue(vm.state.value.feedbackBanner?.contains("합칠 수 없어요") == true)
-
-        vm.onIntent(MyBagsIntent.CompleteCardGroup(CardGroupId("rx-1")))
-        advanceUntilIdle()
-        assertEquals(1, alarmScheduler.syncedUnifiedSlots.size)
-        assertTrue(alarmScheduler.syncedUnifiedSlots.last().isEmpty())
     }
 
     @Test

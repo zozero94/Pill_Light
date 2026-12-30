@@ -120,7 +120,7 @@ val DarkYakColors = YakColorPalette(
     onWarnYellowTint = Color(0xFFFACC15),
     streakBadgeBg = Color(0xFFFACC15),
     streakBadgeInk = Color(0xFF1F2937),
-    dangerRed = Color(0xFFEF4444),
+    dangerRed = Color(0xFFDC2626), // WCAG AA 4.83:1 with white text
     dangerRedTint = Color(0xFF38191D),
     onDangerRedTint = Color(0xFFFCA5A5), // WCAG AA 7.80:1 on DangerRedTint (#38191D)
     modalScrim = Color(0xA6000000),
@@ -368,6 +368,9 @@ object YakTestTags {
     const val BAG_DETAIL_FEEDBACK_BANNER = "bag_detail_feedback_banner"
     const val BAG_DETAIL_DELETE_CONFIRM_BTN = "bag_detail_delete_confirm_btn"
     const val BAG_DETAIL_DELETE_CANCEL_BTN = "bag_detail_delete_cancel_btn"
+    const val BAG_DETAIL_REMOVE_DRUG_BTN_PREFIX = "bag_detail_remove_drug_btn_"
+    const val BAG_DETAIL_REMOVE_DRUG_CONFIRM_BTN = "bag_detail_remove_drug_confirm_btn"
+    const val BAG_DETAIL_REMOVE_DRUG_CANCEL_BTN = "bag_detail_remove_drug_cancel_btn"
     const val MY_BAGS_DRAG_HINT_BANNER = "my_bags_drag_hint_banner"
     const val MY_BAGS_DRAG_HINT_CLOSE_BTN = "my_bags_drag_hint_close_btn"
     const val MY_BAGS_FEEDBACK_BANNER = "my_bags_feedback_banner"
@@ -379,12 +382,6 @@ object YakTestTags {
     const val FOLDER_CARD_ROW_PREFIX = "folder_card_row_"
     const val FOLDER_CREATE_SUBMIT_BTN = "folder_create_submit_btn"
     const val FOLDER_SHEET_CLOSE_BTN = "folder_sheet_close_btn"
-
-    const val CARD_ACTION_SHEET_CLOSE_BTN = "card_action_sheet_close_btn"
-    const val CARD_ACTION_UNMERGE_BTN = "card_action_unmerge_btn"
-    const val CARD_ACTION_FOLDER_NONE_CHIP = "card_action_folder_none_chip"
-    const val CARD_ACTION_FOLDER_CHIP_PREFIX = "card_action_folder_chip_"
-    const val CARD_ACTION_COMPLETE_BTN = "card_action_complete_btn"
 
     const val FOLDER_MANAGE_CLOSE_BTN = "folder_manage_close_btn"
     const val FOLDER_MANAGE_NAME_INPUT = "folder_manage_name_input"
@@ -460,4 +457,5 @@ object YakTestTags {
     const val DEBUG_ENV_PERM_PREFIX = "debug_env_perm_"
     const val DEBUG_SEND_NON_FATAL_BTN = "debug_send_non_fatal_btn"
     const val DEBUG_TRIGGER_CRASH_BTN = "debug_trigger_crash_btn"
+    const val APP_TOAST_BANNER = "app_toast_banner"
 }

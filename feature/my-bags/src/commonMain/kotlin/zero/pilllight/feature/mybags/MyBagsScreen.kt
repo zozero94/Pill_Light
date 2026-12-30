@@ -124,7 +124,6 @@ import zero.pilllight.core.designsystem.YakTestTags
 import zero.pilllight.core.designsystem.yakTopSystemBarInsets
 import zero.pilllight.core.model.BagFolder
 import zero.pilllight.core.model.CardGroupId
-import zero.pilllight.core.model.FolderId
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -459,7 +458,7 @@ fun MyBagsScreen(
                                 isMergeBlocked = isMergeBlocked,
                                 borderColor = animatedBorderColor,
                                 borderWidth = animatedBorderWidth,
-                                onCardClick = { onIntent(MyBagsIntent.OpenCardActionSheet(card.cardGroupId)) },
+                                onCardClick = { onIntent(MyBagsIntent.OpenBagDetail(card.cardGroupId)) },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .zIndex(if (isDragged) 10f else 0f)
@@ -578,7 +577,6 @@ fun MyBagsScreen(
             onDismiss = {
                 when (state.sheetState) {
                     is MyBagsSheetState.CreateFolder -> onIntent(MyBagsIntent.CloseCreateFolderSheet)
-                    is MyBagsSheetState.CardQuickAction -> onIntent(MyBagsIntent.CloseCardActionSheet)
                     is MyBagsSheetState.FolderManage -> onIntent(MyBagsIntent.CloseFolderManageSheet)
                     MyBagsSheetState.Hidden -> Unit
                 }
@@ -605,20 +603,6 @@ fun MyBagsScreen(
                         onToggleCard = { onIntent(MyBagsIntent.ToggleFolderCardSelection(it)) },
                         onSubmit = { onIntent(MyBagsIntent.SubmitCreateFolder) },
                         onDismiss = { onIntent(MyBagsIntent.CloseCreateFolderSheet) },
-                    )
-                }
-
-                is MyBagsSheetState.CardQuickAction -> {
-                    val selectedCard = sheet.card
-                    CardQuickActionSheetContent(
-                        card = selectedCard,
-                        folders = state.folders,
-                        onUnmerge = { onIntent(MyBagsIntent.UnmergeCardGroup(selectedCard.cardGroupId)) },
-                        onAssignFolder = { folderId ->
-                            onIntent(MyBagsIntent.AssignCardToFolder(selectedCard.cardGroupId, folderId))
-                        },
-                        onComplete = { onIntent(MyBagsIntent.CompleteCardGroup(selectedCard.cardGroupId)) },
-                        onDismiss = { onIntent(MyBagsIntent.CloseCardActionSheet) },
                     )
                 }
 
@@ -1651,114 +1635,6 @@ private fun ColumnScope.CreateFolderBottomSheetContent(
             fontSize = 16.sp,
             fontWeight = FontWeight.Bold,
         )
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun CardQuickActionSheetContent(
-    card: MyBagCardUi,
-    folders: List<BagFolder>,
-    onUnmerge: () -> Unit,
-    onAssignFolder: (FolderId?) -> Unit,
-    onComplete: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = card.title,
-            fontSize = 18.sp,
-            fontWeight = FontWeight.ExtraBold,
-            color = YakColors.TextPrimary,
-            modifier = Modifier.weight(1f),
-        )
-        YakCloseIconButton(
-            onClick = onDismiss,
-            modifier = Modifier.testTag(YakTestTags.CARD_ACTION_SHEET_CLOSE_BTN),
-        )
-    }
-
-    if (card.isCompleted) {
-        Text(
-            text = "복용이 완료되어 보관함에 저장된 약봉투예요.",
-            fontSize = 14.sp,
-            color = YakColors.TextSecondary,
-        )
-    } else {
-        if (card.isMerged) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(YakColors.SafeGreenTint)
-                    .clickable(role = Role.Button, onClick = onUnmerge)
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
-                    .testTag(YakTestTags.CARD_ACTION_UNMERGE_BTN),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = "개별 카드로 분리하기 (원래 폴더로 복귀)",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = YakColors.OnSafeGreenTint,
-                )
-            }
-        }
-
-        if (folders.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "폴더 옮기기",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = YakColors.TextSecondary,
-                )
-                FlowRow(
-                    modifier = Modifier.selectableGroup(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    FilterPillChip(
-                        label = "폴더 없음 (전체)",
-                        selected = card.folderId == null,
-                        onClick = { onAssignFolder(null) },
-                        modifier = Modifier.testTag(YakTestTags.CARD_ACTION_FOLDER_NONE_CHIP),
-                    )
-                    folders.forEach { folder ->
-                        FilterPillChip(
-                            label = folder.name,
-                            selected = card.folderId == folder.id,
-                            onClick = { onAssignFolder(folder.id) },
-                            modifier = Modifier.testTag("${YakTestTags.CARD_ACTION_FOLDER_CHIP_PREFIX}${folder.id}"),
-                        )
-                    }
-                }
-            }
-        }
-
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(YakColors.DangerRedTint)
-                .clickable(role = Role.Button, onClick = onComplete)
-                .padding(horizontal = 16.dp, vertical = 12.dp)
-                .testTag(YakTestTags.CARD_ACTION_COMPLETE_BTN),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = "복용 종료 (복용 완료로 이동)",
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-                color = YakColors.OnDangerRedTint,
-            )
-        }
     }
 }
 

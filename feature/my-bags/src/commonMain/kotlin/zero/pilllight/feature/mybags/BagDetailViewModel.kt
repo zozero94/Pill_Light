@@ -16,6 +16,7 @@ import zero.pilllight.core.model.CardGroupId
 import zero.pilllight.core.model.CustomScheduleSpec
 import zero.pilllight.core.model.DurAlert
 import zero.pilllight.core.model.EpochMinute
+import zero.pilllight.core.model.RemoveDrugFromBagOutcome
 import zero.pilllight.core.model.RestoreBagSchedule
 import zero.pilllight.core.mvi.ClockProvider
 import zero.pilllight.core.mvi.MviViewModel
@@ -53,6 +54,8 @@ class BagDetailViewModel(
     )
 
     private var lastKnownScheduleSpec: CustomScheduleSpec? = null
+    private var pendingEmptyAfterMutation: Boolean = false
+    private var isNavigatingBack: Boolean = false
 
     init {
         viewModelScope.launch {
@@ -68,7 +71,11 @@ class BagDetailViewModel(
 
     override fun onIntent(intent: BagDetailIntent) {
         when (intent) {
-            BagDetailIntent.NavigateBack -> sendEffect(BagDetailEffect.NavigateBack)
+            BagDetailIntent.NavigateBack -> {
+                if (!currentState.isMutating) {
+                    sendEffect(BagDetailEffect.NavigateBack)
+                }
+            }
             BagDetailIntent.DismissFeedbackBanner -> updateState { copy(feedbackBanner = null) }
 
             BagDetailIntent.OpenRenameSheet -> {
@@ -148,6 +155,7 @@ class BagDetailViewModel(
                 val activeGroup = target as? BagDetailTarget.ActiveGroup ?: return
                 launchMutation {
                     medicationRepository.unmergeCardGroup(activeGroup.cardGroupId)
+                    isNavigatingBack = true
                     sendEffect(BagDetailEffect.ShowToast("개별 카드로 분리했어요"))
                     sendEffect(BagDetailEffect.NavigateBack)
                 }
@@ -157,8 +165,11 @@ class BagDetailViewModel(
                 val activeGroup = target as? BagDetailTarget.ActiveGroup ?: return
                 launchMutation {
                     val nowMin = clockProvider.nowEpochMinutes()
-                    medicationRepository.completeCardGroup(activeGroup.cardGroupId, nowMin)
-                    syncUpcomingAlarms(nowMin)
+                    withContext(NonCancellable) {
+                        medicationRepository.completeCardGroup(activeGroup.cardGroupId, nowMin)
+                        syncUpcomingAlarms(nowMin)
+                    }
+                    isNavigatingBack = true
                     sendEffect(BagDetailEffect.ShowToast("복용 완료 보관함으로 옮겼어요"))
                     sendEffect(BagDetailEffect.NavigateBack)
                 }
@@ -168,21 +179,97 @@ class BagDetailViewModel(
 
             BagDetailIntent.OpenDeleteConfirm -> {
                 if (currentState.isMutating) return
-                updateState { copy(sheetState = BagDetailSheetState.ConfirmDelete) }
+                updateState { copy(sheetState = BagDetailSheetState.ConfirmDelete(isCompleted = isCompleted)) }
             }
 
             BagDetailIntent.ConfirmDeletePermanently -> {
                 launchMutation {
                     val nowMin = clockProvider.nowEpochMinutes()
-                    medicationRepository.deleteBagTargetPermanently(target)
-                    syncUpcomingAlarms(nowMin)
+                    withContext(NonCancellable) {
+                        medicationRepository.deleteBagTargetPermanently(target)
+                        syncUpcomingAlarms(nowMin)
+                    }
+                    isNavigatingBack = true
                     updateState { copy(sheetState = BagDetailSheetState.Hidden) }
                     sendEffect(BagDetailEffect.ShowToast("약봉투 기록을 삭제했어요"))
                     sendEffect(BagDetailEffect.NavigateBack)
                 }
             }
 
+            is BagDetailIntent.OpenRemoveDrugConfirm -> {
+                if (currentState.isCompleted || currentState.isMutating || target !is BagDetailTarget.ActiveGroup) return
+                val med = currentState.medications.firstOrNull { it.id == intent.medicationId } ?: return
+                updateState {
+                    copy(
+                        sheetState = buildConfirmRemoveDrugSheet(
+                            med = med,
+                            groupMeds = medications,
+                            hasAlarm = alarmEnabled,
+                        ),
+                    )
+                }
+            }
+
+            BagDetailIntent.ConfirmRemoveDrug -> {
+                val activeGroup = target as? BagDetailTarget.ActiveGroup ?: return
+                if (currentState.isCompleted) return
+                val sheet = currentState.sheetState as? BagDetailSheetState.ConfirmRemoveDrug ?: return
+                launchMutation {
+                    val nowMin = clockProvider.nowEpochMinutes()
+                    val outcome = withContext(NonCancellable) {
+                        val result = medicationRepository.removeDrugFromCardGroup(
+                            cardGroupId = activeGroup.cardGroupId,
+                            medicationId = sheet.medicationId,
+                        )
+                        val needsAlarmSync = result is RemoveDrugFromBagOutcome.BagDeleted ||
+                            (result is RemoveDrugFromBagOutcome.Removed && result.prescriptionEmptied)
+                        if (needsAlarmSync) {
+                            syncUpcomingAlarms(nowMin)
+                        }
+                        result
+                    }
+                    when (outcome) {
+                        is RemoveDrugFromBagOutcome.Removed -> {
+                            if (outcome.unmergedRemainingBag) {
+                                isNavigatingBack = true
+                                updateState { copy(sheetState = BagDetailSheetState.Hidden) }
+                                sendEffect(
+                                    BagDetailEffect.ShowToast(
+                                        "'${sheet.drugName}'을(를) 삭제하고 남은 약봉투를 원래 위치로 분리했어요",
+                                    ),
+                                )
+                                sendEffect(BagDetailEffect.NavigateBack)
+                            } else {
+                                updateState {
+                                    copy(
+                                        sheetState = BagDetailSheetState.Hidden,
+                                        feedbackBanner = "'${sheet.drugName}'을(를) 약봉투에서 삭제했어요",
+                                    )
+                                }
+                            }
+                        }
+
+                        RemoveDrugFromBagOutcome.BagDeleted -> {
+                            isNavigatingBack = true
+                            updateState { copy(sheetState = BagDetailSheetState.Hidden) }
+                            sendEffect(BagDetailEffect.ShowToast("약봉투 기록을 삭제했어요"))
+                            sendEffect(BagDetailEffect.NavigateBack)
+                        }
+
+                        RemoveDrugFromBagOutcome.NotFound -> {
+                            updateState {
+                                copy(
+                                    sheetState = BagDetailSheetState.Hidden,
+                                    feedbackBanner = "이미 삭제되었거나 변경된 약이에요",
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             BagDetailIntent.DismissSheet -> {
+                if (currentState.isMutating) return
                 updateState { copy(sheetState = BagDetailSheetState.Hidden) }
             }
         }
@@ -197,7 +284,18 @@ class BagDetailViewModel(
             } catch (ce: CancellationException) {
                 throw ce
             } finally {
-                updateState { copy(isMutating = false) }
+                if (pendingEmptyAfterMutation && !isNavigatingBack) {
+                    pendingEmptyAfterMutation = false
+                    updateState {
+                        copy(
+                            isMutating = false,
+                            medications = emptyList(),
+                            sheetState = BagDetailSheetState.Hidden,
+                        )
+                    }
+                } else {
+                    updateState { copy(isMutating = false) }
+                }
             }
         }
     }
@@ -253,6 +351,7 @@ class BagDetailViewModel(
             }
             medicationRepository.restoreCompletedBag(completedBag.prescriptionId, schedule)
             syncUpcomingAlarms(nowMin)
+            isNavigatingBack = true
             sendEffect(BagDetailEffect.ShowToast("복용 중 목록으로 되돌렸어요"))
             sendEffect(BagDetailEffect.NavigateBack)
         }
@@ -368,9 +467,23 @@ class BagDetailViewModel(
     ) {
         val groupMeds = allMeds.filter { target.matches(it) }
         if (groupMeds.isEmpty()) {
-            updateState { copy(isLoaded = true, folders = folders, medications = emptyList()) }
+            if (currentState.isMutating || isNavigatingBack) {
+                pendingEmptyAfterMutation = true
+                updateState { copy(isLoaded = true, folders = folders) }
+            } else {
+                pendingEmptyAfterMutation = false
+                updateState {
+                    copy(
+                        isLoaded = true,
+                        folders = folders,
+                        medications = emptyList(),
+                        sheetState = BagDetailSheetState.Hidden,
+                    )
+                }
+            }
             return
         }
+        pendingEmptyAfterMutation = false
         val validFolderIds = folders.map { it.id }.toSet()
         val first = groupMeds.first()
         val byRx = groupMeds.groupBy { it.effectivePrescriptionId }
@@ -454,6 +567,21 @@ class BagDetailViewModel(
         }
 
         updateState {
+            val nextSheetState = when (val currentSheet = sheetState) {
+                is BagDetailSheetState.ConfirmRemoveDrug -> {
+                    val stillPresent = groupMeds.firstOrNull { it.id == currentSheet.medicationId }
+                    if (stillPresent == null || isCompleted) {
+                        BagDetailSheetState.Hidden
+                    } else {
+                        buildConfirmRemoveDrugSheet(
+                            med = stillPresent,
+                            groupMeds = groupMeds,
+                            hasAlarm = alarmEnabled,
+                        )
+                    }
+                }
+                else -> currentSheet
+            }
             copy(
                 title = title,
                 medications = groupMeds,
@@ -472,9 +600,30 @@ class BagDetailViewModel(
                 todayEpochDay = todayEpochDay,
                 currentMinuteOfDay = currentMinuteOfDay,
                 primaryPrescriptionId = first.effectivePrescriptionId,
+                sheetState = nextSheetState,
                 isLoaded = true,
             )
         }
+    }
+
+    private fun buildConfirmRemoveDrugSheet(
+        med: ActiveMedication,
+        groupMeds: List<ActiveMedication>,
+        hasAlarm: Boolean,
+    ): BagDetailSheetState.ConfirmRemoveDrug {
+        val isLastDrugInBag = groupMeds.size <= 1
+        val distinctRxCount = groupMeds.map { it.effectivePrescriptionId }.distinct().size
+        val emptiesSubPrescription = !isLastDrugInBag &&
+            groupMeds.count { it.effectivePrescriptionId == med.effectivePrescriptionId } <= 1
+        val willUnmergeRemainingBag = emptiesSubPrescription && distinctRxCount == 2
+        return BagDetailSheetState.ConfirmRemoveDrug(
+            medicationId = med.id,
+            drugName = med.drug.name,
+            isLastDrugInBag = isLastDrugInBag,
+            emptiesSubPrescription = emptiesSubPrescription,
+            willUnmergeRemainingBag = willUnmergeRemainingBag,
+            hasAlarm = hasAlarm,
+        )
     }
 
     private companion object {

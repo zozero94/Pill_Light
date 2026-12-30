@@ -89,8 +89,6 @@ sealed interface MyBagsSheetState {
         }
     }
 
-    data class CardQuickAction(val card: MyBagCardUi) : MyBagsSheetState
-
     data class FolderManage(
         val folder: BagFolder,
         val renameInput: String = folder.name,
@@ -277,11 +275,7 @@ sealed interface MyBagsIntent : UiIntent {
     data object CancelDrag : MyBagsIntent
 
     // Card tap actions
-    data class OpenCardActionSheet(val cardGroupId: CardGroupId) : MyBagsIntent
-    data object CloseCardActionSheet : MyBagsIntent
-    data class UnmergeCardGroup(val cardGroupId: CardGroupId) : MyBagsIntent
-    data class AssignCardToFolder(val cardGroupId: CardGroupId, val folderId: FolderId?) : MyBagsIntent
-    data class CompleteCardGroup(val cardGroupId: CardGroupId) : MyBagsIntent
+    data class OpenBagDetail(val cardGroupId: CardGroupId) : MyBagsIntent
 
     // Navigation
     data object NavigateHome : MyBagsIntent

@@ -246,7 +246,7 @@ fun YakWheelTimePickerDialog(
                     text = formatKoreanClockMinute(selectedMinuteOfDay, padHour = true),
                     fontSize = 26.sp,
                     fontWeight = FontWeight.ExtraBold,
-                    color = if (isDuplicateTime) YakColors.DangerRed else YakColors.OnSafeGreenTint,
+                    color = if (isDuplicateTime) YakColors.OnDangerRedTint else YakColors.OnSafeGreenTint,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.testTag(YakTestTags.CUSTOM_SCHEDULE_TIME_SELECTED_TEXT),
                 )
@@ -255,7 +255,7 @@ fun YakWheelTimePickerDialog(
                         text = "다른 회차와 같은 시간이에요. 다른 시간을 골라 주세요",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = YakColors.DangerRed,
+                        color = YakColors.OnDangerRedTint,
                         textAlign = TextAlign.Center,
                     )
                 }
