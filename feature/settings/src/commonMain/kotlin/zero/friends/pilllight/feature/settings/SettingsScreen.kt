@@ -1,6 +1,7 @@
 package zero.friends.pilllight.feature.settings
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -115,7 +116,6 @@ fun SettingsScreen(
     onIntent: (SettingsIntent) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val scrollState = rememberScrollState()
     val formattedVersion = if (state.appVersionName.startsWith("v", ignoreCase = true)) {
         state.appVersionName
     } else {
@@ -140,84 +140,100 @@ fun SettingsScreen(
                 ),
         ) {
             SettingsTopBar(
+                title = state.currentSection.topBarTitle,
                 backEnabled = !state.isResetting,
                 onBackClick = { onIntent(SettingsIntent.NavigateBack) },
             )
 
-            Column(
+            Crossfade(
+                targetState = state.currentSection,
+                label = "settings_section",
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(scrollState)
-                    .padding(horizontal = 20.dp)
-                    .padding(top = 6.dp, bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                AnimatedVisibility(
-                    visible = state.feedback != null,
-                    enter = fadeIn(),
-                    exit = fadeOut(),
+                    .fillMaxWidth(),
+            ) { section ->
+                val scrollState = rememberScrollState()
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(scrollState)
+                        .padding(horizontal = 20.dp)
+                        .padding(top = 6.dp, bottom = 28.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    val currentFeedback = state.feedback ?: return@AnimatedVisibility
-                    SettingsFeedbackBanner(
-                        feedback = currentFeedback,
-                        onDismiss = { onIntent(SettingsIntent.DismissFeedback) },
-                    )
+                    AnimatedVisibility(
+                        visible = state.feedback != null,
+                        enter = fadeIn(),
+                        exit = fadeOut(),
+                    ) {
+                        val currentFeedback = state.feedback ?: return@AnimatedVisibility
+                        SettingsFeedbackBanner(
+                            feedback = currentFeedback,
+                            onDismiss = { onIntent(SettingsIntent.DismissFeedback) },
+                        )
+                    }
+
+                    when (section) {
+                        SettingsSection.Root -> {
+                            SettingsRootHub(
+                                state = state,
+                                formattedVersion = formattedVersion,
+                                onOpenSection = { onIntent(SettingsIntent.OpenSection(it)) },
+                                onOpenDebug = { onIntent(SettingsIntent.ClickOpenDebugScreen) },
+                            )
+                            SettingsDisclaimerFooter()
+                        }
+
+                        SettingsSection.Alarm -> {
+                            AlarmSettingsCard(
+                                preferences = state.alarmPreferences,
+                                permissions = state.permissions,
+                                onSelectMode = { onIntent(SettingsIntent.SelectAlarmMode(it)) },
+                                onSelectRingBehavior = { onIntent(SettingsIntent.SelectAlarmRingBehavior(it)) },
+                                onClickSound = { onIntent(SettingsIntent.ClickAlarmSoundRow) },
+                                onClickSnooze = { onIntent(SettingsIntent.ClickAlarmSnoozeRow) },
+                                onToggleVibrate = { onIntent(SettingsIntent.ToggleAlarmVibrate(it)) },
+                                onToggleBypassSilent = { onIntent(SettingsIntent.ToggleStrongBypassSilentMode(it)) },
+                                onToggleShowDrugsOnLockScreen = {
+                                    onIntent(SettingsIntent.ToggleShowDrugNamesOnLockScreen(it))
+                                },
+                            )
+                        }
+
+                        SettingsSection.Permissions -> {
+                            PermissionsCheckCard(
+                                permissions = state.permissions,
+                                onClickNotification = { onIntent(SettingsIntent.ClickNotificationPermission) },
+                                onClickExactAlarm = { onIntent(SettingsIntent.ClickExactAlarmPermission) },
+                                onClickFullScreenIntent = { onIntent(SettingsIntent.ClickFullScreenIntentPermission) },
+                                onClickBattery = { onIntent(SettingsIntent.ClickBatteryOptimization) },
+                                onClickCamera = { onIntent(SettingsIntent.ClickCameraPermission) },
+                            )
+                        }
+
+                        SettingsSection.DisplayAndData -> {
+                            ThemeDisplayCard(
+                                selectedMode = state.themeMode,
+                                onSelect = { onIntent(SettingsIntent.SelectThemeMode(it)) },
+                            )
+                            MedicationResetCard(
+                                drugCount = state.storedDrugCount,
+                                folderCount = state.storedFolderCount,
+                                enabled = !state.isResetting,
+                                onClickReset = { onIntent(SettingsIntent.ClickResetAllData) },
+                            )
+                        }
+
+                        SettingsSection.AppInfo -> {
+                            AppInfoCard(
+                                formattedVersion = formattedVersion,
+                                onClickPrivacy = { onIntent(SettingsIntent.ClickPrivacyPolicy) },
+                                onClickDisclaimer = { onIntent(SettingsIntent.ClickDataSourceAndDisclaimer) },
+                            )
+                            SettingsDisclaimerFooter()
+                        }
+                    }
                 }
-
-                PermissionsCheckCard(
-                    permissions = state.permissions,
-                    onClickNotification = { onIntent(SettingsIntent.ClickNotificationPermission) },
-                    onClickExactAlarm = { onIntent(SettingsIntent.ClickExactAlarmPermission) },
-                    onClickFullScreenIntent = { onIntent(SettingsIntent.ClickFullScreenIntentPermission) },
-                    onClickBattery = { onIntent(SettingsIntent.ClickBatteryOptimization) },
-                    onClickCamera = { onIntent(SettingsIntent.ClickCameraPermission) },
-                )
-
-                AlarmSettingsCard(
-                    preferences = state.alarmPreferences,
-                    permissions = state.permissions,
-                    onSelectMode = { onIntent(SettingsIntent.SelectAlarmMode(it)) },
-                    onSelectRingBehavior = { onIntent(SettingsIntent.SelectAlarmRingBehavior(it)) },
-                    onClickSound = { onIntent(SettingsIntent.ClickAlarmSoundRow) },
-                    onClickSnooze = { onIntent(SettingsIntent.ClickAlarmSnoozeRow) },
-                    onToggleVibrate = { onIntent(SettingsIntent.ToggleAlarmVibrate(it)) },
-                    onToggleBypassSilent = { onIntent(SettingsIntent.ToggleStrongBypassSilentMode(it)) },
-                    onToggleShowDrugsOnLockScreen = { onIntent(SettingsIntent.ToggleShowDrugNamesOnLockScreen(it)) },
-                )
-
-                ThemeDisplayCard(
-                    selectedMode = state.themeMode,
-                    onSelect = { onIntent(SettingsIntent.SelectThemeMode(it)) },
-                )
-
-                MedicationResetCard(
-                    drugCount = state.storedDrugCount,
-                    folderCount = state.storedFolderCount,
-                    enabled = !state.isResetting,
-                    onClickReset = { onIntent(SettingsIntent.ClickResetAllData) },
-                )
-
-                AppInfoCard(
-                    formattedVersion = formattedVersion,
-                    onClickPrivacy = { onIntent(SettingsIntent.ClickPrivacyPolicy) },
-                    onClickDisclaimer = { onIntent(SettingsIntent.ClickDataSourceAndDisclaimer) },
-                )
-
-                if (state.isDebugBuild) {
-                    DebugEntryCard(
-                        onClick = { onIntent(SettingsIntent.ClickOpenDebugScreen) },
-                    )
-                }
-
-                Text(
-                    text = "복약 기록은 기기 내부에만 저장되며 촬영 사진은 약 이름 추출에만 일시 사용 후 보관되지 않습니다. " +
-                        "본 앱은 의료기기가 아니며 식약처 공공데이터 기반 참고 정보로 의사·약사의 복약 지도를 대신하지 않습니다.",
-                    fontSize = 12.sp,
-                    lineHeight = 1.52.em,
-                    color = YakColors.TextMuted,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                )
             }
         }
 
@@ -294,6 +310,7 @@ fun SettingsScreen(
 
 @Composable
 private fun SettingsTopBar(
+    title: String,
     backEnabled: Boolean,
     onBackClick: () -> Unit,
 ) {
@@ -325,7 +342,7 @@ private fun SettingsTopBar(
         }
 
         Text(
-            text = "설정",
+            text = title,
             fontSize = 20.sp,
             fontWeight = FontWeight.Bold,
             letterSpacing = (-0.4).sp,
@@ -333,6 +350,160 @@ private fun SettingsTopBar(
             modifier = Modifier.semantics { heading() },
         )
     }
+}
+
+@Composable
+private fun SettingsRootHub(
+    state: SettingsUiState,
+    formattedVersion: String,
+    onOpenSection: (SettingsSection) -> Unit,
+    onOpenDebug: () -> Unit,
+) {
+    val alarmSummary = "${state.alarmPreferences.mode.displayName} · ${state.alarmPreferences.ringBehavior.displayName}"
+    val attentionCount = state.attentionPermissionCount
+    val permissionBadge = if (attentionCount == 0) {
+        StatusBadgeSpec.Safe("모두 허용")
+    } else {
+        StatusBadgeSpec.Caution("점검 필요 $attentionCount")
+    }
+    val themeSummary = THEME_MODE_OPTIONS.firstOrNull { it.first == state.themeMode }?.second ?: "시스템 설정"
+
+    SettingsCard {
+        SettingsCategoryRow(
+            title = "복약 알람",
+            subtitle = "알람 방식 · 소리 · 다시 알림 · 진동",
+            summaryText = alarmSummary,
+            badge = null,
+            testTag = YakTestTags.SETTINGS_SECTION_ALARM_ROW,
+            onClick = { onOpenSection(SettingsSection.Alarm) },
+        )
+        SettingsDivider()
+        SettingsCategoryRow(
+            title = "알림 · 권한 점검",
+            subtitle = "알림 · 정확한 알람 · 절전 · 카메라",
+            summaryText = null,
+            badge = permissionBadge,
+            testTag = YakTestTags.SETTINGS_SECTION_PERMISSIONS_ROW,
+            onClick = { onOpenSection(SettingsSection.Permissions) },
+        )
+        SettingsDivider()
+        SettingsCategoryRow(
+            title = "화면 · 데이터",
+            subtitle = "테마 설정 · 복약 기록 초기화",
+            summaryText = themeSummary,
+            badge = null,
+            testTag = YakTestTags.SETTINGS_SECTION_DISPLAY_DATA_ROW,
+            onClick = { onOpenSection(SettingsSection.DisplayAndData) },
+        )
+        SettingsDivider()
+        SettingsCategoryRow(
+            title = "안내 및 정보",
+            subtitle = "개인정보처리방침 · 의학 면책 · 버전",
+            summaryText = formattedVersion,
+            badge = null,
+            testTag = YakTestTags.SETTINGS_SECTION_APP_INFO_ROW,
+            onClick = { onOpenSection(SettingsSection.AppInfo) },
+        )
+    }
+
+    if (state.isDebugBuild) {
+        DebugEntryCard(onClick = onOpenDebug)
+    }
+}
+
+@Composable
+private fun SettingsCategoryRow(
+    title: String,
+    subtitle: String,
+    summaryText: String?,
+    badge: StatusBadgeSpec?,
+    testTag: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(vertical = 10.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Text(
+                text = title,
+                fontSize = 15.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = YakColors.TextPrimary,
+            )
+            Text(
+                text = subtitle,
+                fontSize = 12.sp,
+                lineHeight = 1.38.em,
+                color = YakColors.TextMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        if (badge != null) {
+            val badgeBg = when (badge) {
+                is StatusBadgeSpec.Safe -> YakColors.SafeGreenTint
+                is StatusBadgeSpec.Caution -> YakColors.WarnYellowTint
+                is StatusBadgeSpec.Neutral -> YakColors.SoftSurfaceChip
+            }
+            val badgeInk = when (badge) {
+                is StatusBadgeSpec.Safe -> YakColors.OnSafeGreenTint
+                is StatusBadgeSpec.Caution -> YakColors.OnWarnYellowTint
+                is StatusBadgeSpec.Neutral -> YakColors.TextSecondary
+            }
+            Box(
+                modifier = Modifier
+                    .clip(StatusBadgeShape)
+                    .background(badgeBg)
+                    .padding(horizontal = 9.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = badge.label,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = badgeInk,
+                    maxLines = 1,
+                )
+            }
+        } else if (!summaryText.isNullOrBlank()) {
+            Text(
+                text = summaryText,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = YakColors.TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        YakChevronRightIcon(
+            tint = YakColors.TextMuted,
+            modifier = Modifier.size(16.dp),
+        )
+    }
+}
+
+@Composable
+private fun SettingsDisclaimerFooter() {
+    Text(
+        text = "복약 기록은 기기 내부에만 저장되며 촬영 사진은 약 이름 추출에만 일시 사용 후 보관되지 않습니다. " +
+            "본 앱은 의료기기가 아니며 식약처 공공데이터 기반 참고 정보로 의사·약사의 복약 지도를 대신하지 않습니다.",
+        fontSize = 12.sp,
+        lineHeight = 1.52.em,
+        color = YakColors.TextMuted,
+        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+    )
 }
 
 @Composable

@@ -106,7 +106,29 @@ class SettingsViewModel(
             SettingsIntent.NavigateBack -> {
                 if (!currentState.isResetting) {
                     stopSoundPreview()
-                    sendEffect(SettingsEffect.NavigateBack)
+                    if (currentState.currentSection != SettingsSection.Root) {
+                        updateState {
+                            copy(
+                                currentSection = SettingsSection.Root,
+                                sheetState = SettingsSheetState.Hidden,
+                                dialogState = SettingsDialogState.Hidden,
+                            )
+                        }
+                    } else {
+                        sendEffect(SettingsEffect.NavigateBack)
+                    }
+                }
+            }
+
+            is SettingsIntent.OpenSection -> {
+                if (!currentState.isResetting) {
+                    stopSoundPreview()
+                    updateState {
+                        copy(
+                            currentSection = intent.section,
+                            feedback = null,
+                        )
+                    }
                 }
             }
 

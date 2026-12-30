@@ -21,12 +21,17 @@ appId: ${APP_ID}
 - tapOn:
     id: "home_settings_btn"
 - extendedWaitUntil:
-    visible: "알림 · 권한 점검"
+    visible:
+      id: "settings_section_alarm_row"
     timeout: 5000
-- assertNotVisible:
-    id: "settings_camera_row"
-- assertVisible: "화면 표시"
-- assertVisible: "복약 기록 관리"
+- assertVisible:
+    id: "settings_section_permissions_row"
+- assertVisible:
+    id: "settings_section_display_data_row"
+- assertVisible:
+    id: "settings_section_app_info_row"
+- tapOn:
+    id: "settings_section_display_data_row"
 - extendedWaitUntil:
     visible:
       id: "settings_theme_option_dark"
@@ -35,9 +40,18 @@ appId: ${APP_ID}
     id: "settings_theme_option_dark"
 - tapOn:
     id: "settings_theme_option_system"
-- scrollUntilVisible:
-    element: "안내 및 정보"
-    direction: DOWN
+- tapOn:
+    id: "settings_back_btn"
+- extendedWaitUntil:
+    visible:
+      id: "settings_section_app_info_row"
+    timeout: 3000
+- tapOn:
+    id: "settings_section_app_info_row"
+- extendedWaitUntil:
+    visible:
+      id: "settings_disclaimer_row"
+    timeout: 3000
 - tapOn:
     id: "settings_disclaimer_row"
 - extendedWaitUntil:
@@ -46,6 +60,12 @@ appId: ${APP_ID}
     timeout: 3000
 - tapOn:
     id: "settings_sheet_confirm_btn"
+- tapOn:
+    id: "settings_back_btn"
+- extendedWaitUntil:
+    visible:
+      id: "settings_section_alarm_row"
+    timeout: 3000
 - tapOn:
     id: "settings_back_btn"
 - extendedWaitUntil:

@@ -386,6 +386,10 @@ object YakTestTags {
     const val FOLDER_MANAGE_DELETE_BTN = "folder_manage_delete_btn"
 
     const val SETTINGS_BACK_BTN = "settings_back_btn"
+    const val SETTINGS_SECTION_ALARM_ROW = "settings_section_alarm_row"
+    const val SETTINGS_SECTION_PERMISSIONS_ROW = "settings_section_permissions_row"
+    const val SETTINGS_SECTION_DISPLAY_DATA_ROW = "settings_section_display_data_row"
+    const val SETTINGS_SECTION_APP_INFO_ROW = "settings_section_app_info_row"
     const val SETTINGS_FEEDBACK_BANNER = "settings_feedback_banner"
     const val SETTINGS_NOTIFICATION_ROW = "settings_notification_row"
     const val SETTINGS_BATTERY_ROW = "settings_battery_row"

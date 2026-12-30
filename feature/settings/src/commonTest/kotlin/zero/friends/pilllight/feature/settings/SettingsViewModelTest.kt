@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -29,6 +30,7 @@ import zero.friends.pilllight.core.model.DeviceSettingsPermissions
 import zero.friends.pilllight.core.model.DosageSchedule
 import zero.friends.pilllight.core.model.DrugSummary
 import zero.friends.pilllight.core.model.EpochMinute
+import zero.friends.pilllight.core.model.ExactAlarmPermissionStatus
 import zero.friends.pilllight.core.model.FolderId
 import zero.friends.pilllight.core.model.FullScreenIntentPermissionStatus
 import zero.friends.pilllight.core.model.ItemSeq
@@ -468,5 +470,71 @@ class SettingsViewModelTest {
         assertTrue(vm.state.value.isDebugBuild)
         vm.onIntent(SettingsIntent.ClickOpenDebugScreen)
         assertEquals(SettingsEffect.OpenDebugScreen, vm.effect.first())
+    }
+
+    @Test
+    fun sectionNavigationAndBackBehaviorAndAttentionPermissionCount() = runTest(dispatcher) {
+        val repo = FakeMedicationRepository()
+        val scheduler = FakeAlarmScheduler()
+        val previewPlayer = FakeAlarmSoundPreviewPlayer()
+        val vm = SettingsViewModel(repo, scheduler, previewPlayer)
+        advanceUntilIdle()
+
+        assertEquals(SettingsSection.Root, vm.state.value.currentSection)
+
+        vm.onIntent(
+            SettingsIntent.SyncPlatformEnvironment(
+                permissions = DeviceSettingsPermissions(
+                    notificationGranted = false,
+                    exactAlarm = ExactAlarmPermissionStatus.Denied,
+                    fullScreenIntent = FullScreenIntentPermissionStatus.NotApplicable,
+                    batteryOptimization = BatteryOptimizationStatus.Restricted,
+                    cameraPermission = CameraPermissionStatus.NotDetermined,
+                ),
+                appVersionName = "1.0.0",
+                privacyPolicyUrl = "",
+            ),
+        )
+        assertEquals(3, vm.state.value.attentionPermissionCount)
+
+        vm.onIntent(
+            SettingsIntent.SyncPlatformEnvironment(
+                permissions = DeviceSettingsPermissions(
+                    notificationGranted = true,
+                    exactAlarm = ExactAlarmPermissionStatus.Granted,
+                    fullScreenIntent = FullScreenIntentPermissionStatus.Denied,
+                    batteryOptimization = BatteryOptimizationStatus.Unrestricted,
+                    cameraPermission = CameraPermissionStatus.Denied,
+                ),
+                appVersionName = "1.0.0",
+                privacyPolicyUrl = "",
+            ),
+        )
+        assertEquals(2, vm.state.value.attentionPermissionCount)
+
+        val collectedEffects = mutableListOf<SettingsEffect>()
+        val effectJob = launch {
+            vm.effect.collect { collectedEffects += it }
+        }
+
+        vm.onIntent(SettingsIntent.OpenSection(SettingsSection.Alarm))
+        advanceUntilIdle()
+        assertEquals(SettingsSection.Alarm, vm.state.value.currentSection)
+
+        vm.onIntent(SettingsIntent.SelectAlarmSound(AlarmSound.BuiltIn(BuiltInAlarmSound.CHIME)))
+        advanceUntilIdle()
+
+        // NavigateBack inside 1-depth section returns to Root and stops preview without exiting Settings.
+        vm.onIntent(SettingsIntent.NavigateBack)
+        advanceUntilIdle()
+        assertEquals(SettingsSection.Root, vm.state.value.currentSection)
+        assertTrue(previewPlayer.stopCount >= 1)
+        assertTrue(collectedEffects.isEmpty())
+
+        // NavigateBack at Root exits Settings.
+        vm.onIntent(SettingsIntent.NavigateBack)
+        advanceUntilIdle()
+        assertEquals(listOf<SettingsEffect>(SettingsEffect.NavigateBack), collectedEffects)
+        effectJob.cancel()
     }
 }

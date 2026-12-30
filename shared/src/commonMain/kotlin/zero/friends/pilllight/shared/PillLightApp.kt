@@ -1340,7 +1340,7 @@ fun PillLightApp(
                                 settingsState.sheetState !is SettingsSheetState.Hidden ->
                                     settingsVm.onIntent(SettingsIntent.DismissSheet)
                                 !settingsState.isResetting ->
-                                    mainSubRouteName = latestSettingsReturnRoute.name
+                                    settingsVm.onIntent(SettingsIntent.NavigateBack)
                             }
                         }
 

@@ -991,7 +991,7 @@ class HomeViewModel(
                     if (distinctRxCount > 1) {
                         "$slotTimeLabel · $mealRelation · 총 ${slot.drugs.size}종"
                     } else {
-                        "$slotTimeLabel · $mealRelation · 남은 약 ${remainingAtSlot}포 / ${totalDoses}포"
+                        "$slotTimeLabel · $mealRelation · ${primarySchedule.doseNumber}/${totalDoses}포"
                     }
                 }
                 DoseCardStatus.UPCOMING -> {

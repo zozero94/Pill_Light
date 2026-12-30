@@ -5,12 +5,40 @@ import zero.friends.pilllight.core.model.AlarmPreferences
 import zero.friends.pilllight.core.model.AlarmRingBehavior
 import zero.friends.pilllight.core.model.AlarmSound
 import zero.friends.pilllight.core.model.AppThemeMode
+import zero.friends.pilllight.core.model.BatteryOptimizationStatus
+import zero.friends.pilllight.core.model.CameraPermissionStatus
 import zero.friends.pilllight.core.model.DEFAULT_APP_VERSION_NAME
 import zero.friends.pilllight.core.model.DeviceSettingsPermissions
+import zero.friends.pilllight.core.model.ExactAlarmPermissionStatus
+import zero.friends.pilllight.core.model.FullScreenIntentPermissionStatus
 import zero.friends.pilllight.core.model.SystemSettingsDestination
 import zero.friends.pilllight.core.mvi.UiEffect
 import zero.friends.pilllight.core.mvi.UiIntent
 import zero.friends.pilllight.core.mvi.UiState
+
+sealed interface SettingsSection {
+    val topBarTitle: String
+
+    data object Root : SettingsSection {
+        override val topBarTitle: String = "설정"
+    }
+
+    data object Alarm : SettingsSection {
+        override val topBarTitle: String = "복약 알람"
+    }
+
+    data object Permissions : SettingsSection {
+        override val topBarTitle: String = "알림 · 권한 점검"
+    }
+
+    data object DisplayAndData : SettingsSection {
+        override val topBarTitle: String = "화면 · 데이터"
+    }
+
+    data object AppInfo : SettingsSection {
+        override val topBarTitle: String = "안내 및 정보"
+    }
+}
 
 sealed interface SettingsSheetState {
     data object Hidden : SettingsSheetState
@@ -44,6 +72,7 @@ sealed interface SettingsFeedback {
 }
 
 data class SettingsUiState(
+    val currentSection: SettingsSection = SettingsSection.Root,
     val permissions: DeviceSettingsPermissions = DeviceSettingsPermissions(),
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val alarmPreferences: AlarmPreferences = AlarmPreferences(),
@@ -63,10 +92,19 @@ data class SettingsUiState(
     val isResetting: Boolean get() = mutationState is SettingsMutationState.ResettingData
     val hasVisibleOverlay: Boolean
         get() = sheetState !is SettingsSheetState.Hidden || dialogState !is SettingsDialogState.Hidden
+    val attentionPermissionCount: Int
+        get() = listOf(
+            !permissions.notificationGranted,
+            permissions.exactAlarm is ExactAlarmPermissionStatus.Denied,
+            permissions.fullScreenIntent is FullScreenIntentPermissionStatus.Denied,
+            permissions.batteryOptimization is BatteryOptimizationStatus.Restricted,
+            permissions.cameraPermission is CameraPermissionStatus.Denied,
+        ).count { it }
 }
 
 sealed interface SettingsIntent : UiIntent {
     data object NavigateBack : SettingsIntent
+    data class OpenSection(val section: SettingsSection) : SettingsIntent
     data class SyncPlatformEnvironment(
         val permissions: DeviceSettingsPermissions,
         val appVersionName: String,

@@ -91,6 +91,9 @@ class HomeViewModelTest {
         assertEquals(DoseCardStatus.PAST, vm.state.value.doseCards[2].status)
         assertEquals(DoseCardStatus.ACTIVE, vm.state.value.doseCards[3].status)
         assertEquals(DoseCardStatus.UPCOMING, vm.state.value.doseCards[4].status)
+        assertTrue(vm.state.value.doseCards[2].subtitle.endsWith("3/9포"))
+        assertTrue(vm.state.value.doseCards[3].subtitle.endsWith("4/9포"))
+        assertTrue(vm.state.value.doseCards[4].subtitle.endsWith("5/9포"))
         assertEquals(sampleImageUrl, vm.state.value.doseCards[3].drugs.first().pillImageUrl)
 
         val activeId = vm.state.value.doseCards[3].id
