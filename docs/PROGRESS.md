@@ -14,6 +14,7 @@
 
 ## 최근 완료 (최대 8건)
 
+- (이번 작업) 복약 캘린더(`MonthlyCalendarScreen`) 하단 스크롤 Edge-to-Edge 대응(`navigationBarsPadding()`을 스크롤 `Column` 내부로 이동)
 - `7a803ca` iOS 서명 팀(`3AD2DKQPF7`), `Info.plist`(`ITSAppUsesNonExemptEncryption=false`, `FirebaseAutomaticScreenReportingEnabled=false`), Firebase iOS SDK `13.3.0`(`Analytics`·`Crashlytics`) SPM, `IosFirebaseAnalyticsTracker` 브리지 및 Release 전용 Crashlytics dSYM 업로드 스크립트 연동
 - `e6d2141` 복용 일정 회차 라벨의 시간대 괄호 제거 및 병합 카드 하루 1번 표기 통일
 - `2dc5dff` `1.0.0` 첫 출시 Android·iOS 완전 무광고 전환 — AdMob SDK·코드·`AD_ID`/`ACCESS_ADSERVICES_*`·`GADApplicationIdentifier`·`AdvertisingData` 제거, `google_analytics_adid_collection_enabled=false`, `privacy.md`·체크리스트 동기화
@@ -21,7 +22,6 @@
 - `accfa77` Android·iOS 상단 스크롤 Edge-to-Edge 대응 및 공용 상단 컷아웃 인셋 통일
 - `6f2905c` 개인정보처리방침·문서 운영자명을 `zozero94`로 변경, 키스토어(`O=zozero94`) 재생성·Drive 백업 갱신 및 GitHub Pages 게시 완료 반영
 - `9fa499d` 개인정보처리방침 GitHub Pages 파일(`privacy.md` 한/영 전문, `_config.yml`, `README.md` 지원 안내) 작성 및 `PillLightApp.DEFAULT_PRIVACY_POLICY_URL` 연결
-- `b13edd4` Android 릴리즈 업로드 키스토어(`pilllight-upload.jks`) 생성·`keystore.properties` 서명 연동·환경변수 폴백 추가, R8 서명 APK/AAB 빌드·서명 검증 및 App Store 5.6 교훈 기록
 
 ## 보류 · 운영 결정
 

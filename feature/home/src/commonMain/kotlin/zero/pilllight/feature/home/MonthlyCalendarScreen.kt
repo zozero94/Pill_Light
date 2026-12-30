@@ -78,8 +78,7 @@ fun MonthlyCalendarScreen(
             .fillMaxSize()
             .background(YakColors.CanvasBg)
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-            .windowInsetsPadding(yakTopSystemBarInsets())
-            .navigationBarsPadding(),
+            .windowInsetsPadding(yakTopSystemBarInsets()),
     ) {
         // 1. Top Navigation Bar
         Row(
@@ -156,6 +155,7 @@ fun MonthlyCalendarScreen(
                 .weight(1f)
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
