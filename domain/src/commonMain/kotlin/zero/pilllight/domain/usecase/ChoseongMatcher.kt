@@ -12,6 +12,23 @@ object ChoseongMatcher {
     )
 
     private val CHOSEONG_SET = CHOSEONG_TABLE.toSet()
+    private val CONSECUTIVE_WHITESPACE_REGEX = Regex("\\s+")
+    private val COMPAT_JAMO_RANGE = '\u3131'..'\u3163'
+
+    fun normalizeManualDrugName(raw: String): String =
+        raw.trim().replace(CONSECUTIVE_WHITESPACE_REGEX, " ")
+
+    fun isChoseongOnly(raw: String): Boolean {
+        val trimmed = raw.trim()
+        return trimmed.isNotEmpty() && trimmed.all { it in CHOSEONG_SET || it.isWhitespace() }
+    }
+
+    fun isValidManualDrugName(raw: String): Boolean {
+        val normalized = normalizeManualDrugName(raw)
+        if (normalized.length < 2) return false
+        if (normalized.any { it in COMPAT_JAMO_RANGE }) return false
+        return normalized.any { it.isLetterOrDigit() }
+    }
 
     fun extractChoseong(text: String): String = buildString(text.length) {
         for (ch in text) {

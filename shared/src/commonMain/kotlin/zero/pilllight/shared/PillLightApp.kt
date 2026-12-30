@@ -148,7 +148,11 @@ internal sealed interface QuickSearchModalState {
         val sessionId: Int,
         val existingDrugs: List<BagDrugRef>,
     ) : QuickSearchModalState
-    data class ReplaceDurDrug(val sessionId: Int, val targetItemSeq: ItemSeq) : QuickSearchModalState
+    data class ReplaceDurDrug(
+        val sessionId: Int,
+        val targetItemSeq: ItemSeq,
+        val existingDrugs: List<BagDrugRef> = emptyList(),
+    ) : QuickSearchModalState
 }
 
 private val QuickSearchModalState.isDurScoped: Boolean
@@ -172,7 +176,19 @@ internal val QuickSearchModalStateSaver: Saver<QuickSearchModalState, Any> = lis
                     }
                 }
             }
-            is QuickSearchModalState.ReplaceDurDrug -> listOf("replace", state.sessionId, state.targetItemSeq.value)
+            is QuickSearchModalState.ReplaceDurDrug -> {
+                val capped = state.existingDrugs.take(MAX_SAVED_DUR_BAG_DRUGS)
+                buildList {
+                    add("replace")
+                    add(state.sessionId)
+                    add(state.targetItemSeq.value.take(MAX_SAVED_ITEM_SEQ_LEN))
+                    add(capped.size)
+                    for (drug in capped) {
+                        add(drug.itemSeq.value.take(MAX_SAVED_ITEM_SEQ_LEN))
+                        add(drug.name.take(MAX_SAVED_DRUG_NAME_LEN))
+                    }
+                }
+            }
         }
     },
     restore = { saved ->
@@ -229,13 +245,53 @@ internal val QuickSearchModalStateSaver: Saver<QuickSearchModalState, Any> = lis
             }
             "replace" -> {
                 val seq = (saved.getOrNull(2) as? String)?.takeIf { it.isNotBlank() }
-                if (seq != null) {
+                if (seq == null) {
+                    QuickSearchModalState.Hidden
+                } else if (saved.size == 3) {
+                    // Backward compatibility with legacy 3-element payload
                     QuickSearchModalState.ReplaceDurDrug(
                         sessionId = saved.getOrNull(1) as? Int ?: 0,
-                        targetItemSeq = ItemSeq(seq),
+                        targetItemSeq = ItemSeq(seq.take(MAX_SAVED_ITEM_SEQ_LEN)),
                     )
                 } else {
-                    QuickSearchModalState.Hidden
+                    val sessionId = saved.getOrNull(1) as? Int
+                    val pairCount = saved.getOrNull(3) as? Int
+                    val headerSize = 4
+                    val expectedSize = if (pairCount != null && pairCount in 0..MAX_SAVED_DUR_BAG_DRUGS) {
+                        headerSize + pairCount * ADD_TO_DUR_PAIR_STRIDE
+                    } else {
+                        -1
+                    }
+                    if (sessionId == null || pairCount == null || saved.size != expectedSize) {
+                        QuickSearchModalState.Hidden
+                    } else {
+                        val drugs = ArrayList<BagDrugRef>(pairCount)
+                        var valid = true
+                        for (i in 0 until pairCount) {
+                            val base = headerSize + i * ADD_TO_DUR_PAIR_STRIDE
+                            val itemSeq = saved.getOrNull(base) as? String
+                            val name = saved.getOrNull(base + 1) as? String
+                            if (itemSeq == null || name == null) {
+                                valid = false
+                                break
+                            }
+                            drugs.add(
+                                BagDrugRef(
+                                    itemSeq = ItemSeq(itemSeq.take(MAX_SAVED_ITEM_SEQ_LEN)),
+                                    name = name.take(MAX_SAVED_DRUG_NAME_LEN),
+                                ),
+                            )
+                        }
+                        if (valid) {
+                            QuickSearchModalState.ReplaceDurDrug(
+                                sessionId = sessionId,
+                                targetItemSeq = ItemSeq(seq.take(MAX_SAVED_ITEM_SEQ_LEN)),
+                                existingDrugs = drugs,
+                            )
+                        } else {
+                            QuickSearchModalState.Hidden
+                        }
+                    }
                 }
             }
             else -> QuickSearchModalState.Hidden
@@ -1215,6 +1271,7 @@ fun PillLightApp(
                                         quickSearchModal = QuickSearchModalState.ReplaceDurDrug(
                                             sessionId = quickSearchSessionSeq,
                                             targetItemSeq = eff.targetDrug.itemSeq,
+                                            existingDrugs = eff.existingDrugs,
                                         )
                                     }
                                 }
@@ -1520,6 +1577,7 @@ fun PillLightApp(
                     )
                     is QuickSearchModalState.ReplaceDurDrug -> modal.sessionId to SearchPurpose.ReplaceScannedDrug(
                         targetItemSeq = modal.targetItemSeq,
+                        existingDrugs = modal.existingDrugs,
                     )
                 }
                 val searchStoreKey = "quick_search:$sessionId"

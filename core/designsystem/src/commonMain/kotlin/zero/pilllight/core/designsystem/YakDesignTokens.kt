@@ -276,6 +276,7 @@ object YakTestTags {
     const val DUR_REMOVE_DRUG_BTN_PREFIX = "dur_remove_drug_btn_"
     const val DUR_EDIT_DRUG_BTN_PREFIX = "dur_edit_drug_btn_"
     const val DUR_UNVERIFIED_BADGE_PREFIX = "dur_unverified_badge_"
+    const val DUR_MANUAL_BADGE_PREFIX = "dur_manual_badge_"
     const val DUR_DRUG_CLASS_CHIP_PREFIX = "dur_drug_class_chip_"
     const val DUR_RETRY_CAPTURE_BTN = "dur_retry_capture_btn"
     const val DUR_DISMISS_WITHOUT_ALARM_BTN = "dur_dismiss_without_alarm_btn"
@@ -324,6 +325,7 @@ object YakTestTags {
     const val LOADING_DIALOG = "yak_loading_dialog"
     const val SEARCH_DUPLICATE_NOTICE = "search_duplicate_notice"
     const val SEARCH_RESULT_ADD_PREFIX = "search_result_add_"
+    const val SEARCH_MANUAL_ADD_BTN = "search_manual_add_btn"
     const val SEARCH_CLOSE_BTN = "search_close_btn"
     const val BOTTOM_SHEET_SCRIM = "bottom_sheet_scrim"
 

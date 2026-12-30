@@ -32,16 +32,21 @@ fun isDuplicateDrugInBag(
     candidateName = candidate.name,
 )
 
+private val CONSECUTIVE_WHITESPACE_REGEX = Regex("\\s+")
+
+internal fun normalizeDrugNameForComparison(name: String): String =
+    name.trim().replace(CONSECUTIVE_WHITESPACE_REGEX, " ").lowercase()
+
 fun isDuplicateDrugFields(
     existingDrugs: List<BagDrugRef>,
     candidateItemSeq: ItemSeq,
     candidateName: String,
 ): Boolean {
-    val normalizedCandidateName = candidateName.trim().lowercase()
+    val normalizedCandidateName = normalizeDrugNameForComparison(candidateName)
     val trimmedItemSeq = candidateItemSeq.value.trim()
     return existingDrugs.any { existing ->
         (trimmedItemSeq.isNotEmpty() && existing.itemSeq.value.trim() == trimmedItemSeq) ||
-            existing.name.trim().lowercase() == normalizedCandidateName
+            normalizeDrugNameForComparison(existing.name) == normalizedCandidateName
     }
 }
 
@@ -50,11 +55,11 @@ fun isDuplicateDrugFields(
     candidateItemSeq: String,
     candidateName: String,
 ): Boolean {
-    val normalizedCandidateName = candidateName.trim().lowercase()
+    val normalizedCandidateName = normalizeDrugNameForComparison(candidateName)
     val trimmedItemSeq = candidateItemSeq.trim()
     return existingPairs.any { (existingSeq, existingName) ->
         (trimmedItemSeq.isNotEmpty() && existingSeq.trim() == trimmedItemSeq) ||
-            existingName.trim().lowercase() == normalizedCandidateName
+            normalizeDrugNameForComparison(existingName) == normalizedCandidateName
     }
 }
 

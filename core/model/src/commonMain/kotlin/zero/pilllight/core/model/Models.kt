@@ -92,15 +92,18 @@ sealed interface DrugOrigin {
     data object MfdsVerified : DrugOrigin
     data object HealthFunctionalFood : DrugOrigin
     data object UnverifiedOcr : DrugOrigin
+    data object ManualCustom : DrugOrigin
 
     companion object {
         private const val OCR_FALLBACK_PREFIX = "ocr_"
         private const val HTFS_PREFIX = "HTFS_"
+        const val MANUAL_CUSTOM_PREFIX = "manual_"
 
         fun fromItemSeq(itemSeq: ItemSeq): DrugOrigin {
             val raw = itemSeq.value.trim()
             return when {
                 raw.isBlank() || raw.startsWith(OCR_FALLBACK_PREFIX, ignoreCase = true) -> UnverifiedOcr
+                raw.startsWith(MANUAL_CUSTOM_PREFIX, ignoreCase = true) -> ManualCustom
                 raw.startsWith(HTFS_PREFIX, ignoreCase = true) -> HealthFunctionalFood
                 else -> MfdsVerified
             }
@@ -143,7 +146,13 @@ data class DrugSummary(
         get() = origin == DrugOrigin.MfdsVerified
 
     val isCatalogVerified: Boolean
-        get() = origin != DrugOrigin.UnverifiedOcr
+        get() = origin == DrugOrigin.MfdsVerified || origin == DrugOrigin.HealthFunctionalFood
+
+    val isManualCustom: Boolean
+        get() = origin == DrugOrigin.ManualCustom
+
+    val isUnverifiedOcr: Boolean
+        get() = origin == DrugOrigin.UnverifiedOcr
 
     val isHealthFunctionalFood: Boolean
         get() = origin == DrugOrigin.HealthFunctionalFood
@@ -160,15 +169,25 @@ data class DrugSummary(
             return NON_PILL_FORM_REGEX.containsMatchIn(base)
         }
 
-    private companion object {
-        val DOSAGE_SUFFIX_REGEX = Regex(
+    companion object {
+        fun manualCustom(name: String, token: String): DrugSummary = DrugSummary(
+            itemSeq = ItemSeq("${DrugOrigin.MANUAL_CUSTOM_PREFIX}$token"),
+            name = name.trim(),
+            ingredientCode = IngredientCode(""),
+            ingredientName = "",
+            efficacyGroup = "",
+            oneLineEfficacy = "직접 입력한 약",
+            drugClass = "직접 입력",
+        )
+
+        private val DOSAGE_SUFFIX_REGEX = Regex(
             "(?:(?<![A-Za-z0-9])\\d+(?:\\.\\d+)?(?:\\s*/\\s*\\d+(?:\\.\\d+)?)*\\s*(?:mg|mcg|g|ml|iu|%|밀리리터|밀리그램|밀리그람|밀리그|밀리리|밀리|밀(?=\\s*$)|그램|그람|정|캡슐|포|회)(?:\\s*/\\s*\\d*(?:\\.\\d+)?\\s*(?:mg|mcg|g|ml|iu|%|밀리리터|밀리그램|밀리그람|밀리그|밀리리|밀리|밀(?=\\s*$)|그램|그람|정|캡슐|포)?)?|\\d+(?:\\.\\d+)?(?:\\s*/\\s*\\d+(?:\\.\\d+)?)+)",
             RegexOption.IGNORE_CASE,
         )
-        val TRAILING_BARE_FORM_DOSAGE_REGEX = Regex(
+        private val TRAILING_BARE_FORM_DOSAGE_REGEX = Regex(
             "(정|트로키제|트로키|캡슐|캅셀|시럽|현탁액|내복액|점비액|점안액|점안제|점이액|비강분무액|비강분무제|분무액|흡입액|가글액|외용액|주사액|주사제|주사|주|엘릭서|과립|세립|산제|카타플라스마|플라스타|프라스타|연고|크림|패취|패치|좌제|좌약|가글|액|겔)\\s*\\d+(?:\\.\\d+)?(?:\\s*/\\s*\\d*(?:\\.\\d+)?)*\\s*$",
         )
-        val NON_PILL_FORM_REGEX = Regex(
+        private val NON_PILL_FORM_REGEX = Regex(
             "(건조시럽|시럽|현탁액|과립|세립|연고|크림|점안액|점안제|점이액|점비액|비강분무액|비강분무제|분무액|흡입액|가글액|엘릭서|카타플라스마|플라스타|프라스타|패취|패치|주사액|주사제|주사|주|로션|외용액|산제|좌제|좌약|가글|액|산|겔)$",
         )
     }

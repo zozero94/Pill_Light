@@ -28,6 +28,14 @@ class QuickSearchModalStateSaverTest {
             ),
             QuickSearchModalState.AddToDurBag(sessionId = 6, existingDrugs = emptyList()),
             QuickSearchModalState.ReplaceDurDrug(sessionId = 3, targetItemSeq = ItemSeq("ocr_keltu")),
+            QuickSearchModalState.ReplaceDurDrug(
+                sessionId = 9,
+                targetItemSeq = ItemSeq("ocr_keltu"),
+                existingDrugs = listOf(
+                    BagDrugRef(ItemSeq("100"), "타이레놀정"),
+                    BagDrugRef(ItemSeq("manual_1"), "직접약"),
+                ),
+            ),
         )
 
         for (original in cases) {
@@ -35,6 +43,12 @@ class QuickSearchModalStateSaverTest {
             val restored = QuickSearchModalStateSaver.restore(saved!!)
             assertEquals(original, restored)
         }
+
+        // Legacy 3-element payload remains compatible
+        assertEquals(
+            QuickSearchModalState.ReplaceDurDrug(sessionId = 3, targetItemSeq = ItemSeq("ocr_old")),
+            QuickSearchModalStateSaver.restore(listOf("replace", 3, "ocr_old")),
+        )
     }
 
     @Test

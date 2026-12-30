@@ -17,6 +17,7 @@ import zero.pilllight.core.model.AddDrugToBagOutcome
 import zero.pilllight.core.model.BagDrugRef
 import zero.pilllight.core.model.CardGroupId
 import zero.pilllight.core.model.DosageSchedule
+import zero.pilllight.core.model.DrugOrigin
 import zero.pilllight.core.model.DrugSummary
 import zero.pilllight.core.model.EpochMinute
 import zero.pilllight.core.model.FolderId
@@ -743,5 +744,258 @@ class MedicineSearchViewModelTest {
             MedicineSearchEffect.DrugSelectedForScannedBag(sessionId = 89, drug = fallbackDrug),
             fallbackVm.effect.first(),
         )
+    }
+
+    @Test
+    fun manualAddGuardsInvalidQueriesBlankSearchingAndLengthLimit() = runTest(dispatcher) {
+        val catalog = object : DrugCatalogRepository {
+            override suspend fun getAllDrugs(): List<DrugSummary> = emptyList()
+            override suspend fun getContraindicationPairs(): Set<Pair<IngredientCode, IngredientCode>> = emptySet()
+            override suspend fun searchRemoteDrugs(query: String): List<DrugSummary> {
+                return emptyList()
+            }
+        }
+        val medRepo = FakeMedicationRepository()
+        val vm = MedicineSearchViewModel(
+            searchDrugsUseCase = SearchDrugsByChoseongUseCase(catalog),
+            medicationRepository = medRepo,
+            clockProvider = FakeClockProvider(),
+            drugCatalogRepository = catalog,
+        )
+
+        for (invalid in listOf("", "   ", "가", "ㅌㅇㄹㄴ", "ㅌㅇ레놀", "ㅏㅏ", "--")) {
+            vm.onIntent(MedicineSearchIntent.QueryChanged(invalid))
+            advanceUntilIdle()
+            assertFalse(vm.state.value.canManualAdd, "Expected canManualAdd=false for '$invalid'")
+            vm.onIntent(MedicineSearchIntent.AddCustomNamedDrug)
+            advanceUntilIdle()
+        }
+        assertTrue(medRepo.getActiveMedications().isEmpty())
+
+        // During Searching debounce, manual add is disabled
+        vm.onIntent(MedicineSearchIntent.QueryChanged("비타민D"))
+        runCurrent()
+        assertTrue(vm.state.value.contentState is MedicineSearchContentState.Searching)
+        assertFalse(vm.state.value.canManualAdd)
+
+        // >40 chars truncated safely
+        val overLimit = "가".repeat(55)
+        vm.onIntent(MedicineSearchIntent.QueryChanged(overLimit))
+        advanceUntilIdle()
+        assertEquals(40, vm.state.value.query.length)
+        assertTrue(vm.state.value.canManualAdd)
+    }
+
+    @Test
+    fun manualAddMedicationSupportsDailyMorningAlarmAndPrnWithoutEnrich() = runTest(dispatcher) {
+        var enrichCallCount = 0
+        val catalog = object : DrugCatalogRepository {
+            override suspend fun getAllDrugs(): List<DrugSummary> = emptyList()
+            override suspend fun getContraindicationPairs(): Set<Pair<IngredientCode, IngredientCode>> = emptySet()
+            override suspend fun enrichDrugForRegistration(drug: DrugSummary): DrugSummary {
+                enrichCallCount += 1
+                return drug
+            }
+        }
+
+        // PRN mode (no alarm scheduled)
+        val prnRepo = FakeMedicationRepository()
+        val prnScheduler = FakeAlarmScheduler()
+        val prnVm = MedicineSearchViewModel(
+            searchDrugsUseCase = SearchDrugsByChoseongUseCase(catalog),
+            medicationRepository = prnRepo,
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(12 * 60L), hour = 12, minute = 0),
+            alarmScheduler = prnScheduler,
+            drugCatalogRepository = catalog,
+            purpose = SearchPurpose.AddMedication(targetFolderId = FolderId("f-1"), useDailyMorningAlarm = false),
+            initialSessionId = 1,
+        )
+        prnVm.onIntent(MedicineSearchIntent.QueryChanged("  커스텀   감기약  "))
+        advanceUntilIdle()
+        assertTrue(prnVm.state.value.canManualAdd)
+        prnVm.onIntent(MedicineSearchIntent.AddCustomNamedDrug)
+        advanceUntilIdle()
+
+        val savedPrn = prnRepo.getActiveMedications().single()
+        assertEquals("커스텀 감기약", savedPrn.drug.name)
+        assertEquals(DrugOrigin.ManualCustom, savedPrn.drug.origin)
+        assertEquals("커스텀 감기약", savedPrn.bagTitle)
+        assertEquals(FolderId("f-1"), savedPrn.folderId)
+        assertTrue(prnScheduler.syncedUnifiedSlots.isEmpty())
+
+        // Morning alarm mode (30 daily alarms scheduled)
+        val alarmRepo = FakeMedicationRepository()
+        val alarmScheduler = FakeAlarmScheduler()
+        val alarmVm = MedicineSearchViewModel(
+            searchDrugsUseCase = SearchDrugsByChoseongUseCase(catalog),
+            medicationRepository = alarmRepo,
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(12 * 60L), hour = 12, minute = 0),
+            alarmScheduler = alarmScheduler,
+            drugCatalogRepository = catalog,
+            purpose = SearchPurpose.AddMedication(targetFolderId = FolderId("f-2"), useDailyMorningAlarm = true),
+            initialSessionId = 2,
+        )
+        alarmVm.onIntent(MedicineSearchIntent.QueryChanged("해외직구 비타민D"))
+        advanceUntilIdle()
+        alarmVm.onIntent(MedicineSearchIntent.AddCustomNamedDrug)
+        advanceUntilIdle()
+
+        val savedAlarm = alarmRepo.getActiveMedications().single()
+        assertTrue(savedAlarm.isScheduled)
+        assertEquals("해외직구 비타민D", savedAlarm.bagTitle)
+        assertEquals(30, savedAlarm.scheduledOrNull?.totalDoses)
+        assertEquals(1, alarmScheduler.syncedUnifiedSlots.size)
+        assertEquals(30, alarmScheduler.syncedUnifiedSlots.single().size)
+        assertEquals(0, enrichCallCount)
+    }
+
+    @Test
+    fun manualAddToBagAndScannedModesPersistAndBlockDuplicates() = runTest(dispatcher) {
+        var enrichCallCount = 0
+        val catalog = object : DrugCatalogRepository {
+            override suspend fun getAllDrugs(): List<DrugSummary> = listOf(
+                DrugSummary(ItemSeq("1"), "타이레놀정 500mg", IngredientCode("INGR_ACET"), "아세트아미노펜"),
+            )
+            override suspend fun getContraindicationPairs(): Set<Pair<IngredientCode, IngredientCode>> = emptySet()
+            override suspend fun enrichDrugForRegistration(drug: DrugSummary): DrugSummary {
+                enrichCallCount += 1
+                return drug
+            }
+        }
+        val medRepo = FakeMedicationRepository()
+        medRepo.registerPrnMedication(
+            ActiveMedication(
+                id = MedicationId("bag-1"),
+                prescriptionId = PrescriptionId("rx-bag-1"),
+                cardGroupId = CardGroupId("grp-bag-1"),
+                drug = DrugSummary(ItemSeq("1"), "타이레놀정 500mg"),
+                schedule = DosageSchedule.AsNeeded,
+            ),
+        )
+
+        // AddToBag succeeds on Results and persists ManualCustom
+        val addToBagVm = MedicineSearchViewModel(
+            searchDrugsUseCase = SearchDrugsByChoseongUseCase(catalog),
+            medicationRepository = medRepo,
+            clockProvider = FakeClockProvider(),
+            drugCatalogRepository = catalog,
+            purpose = SearchPurpose.AddToBag(cardGroupId = CardGroupId("grp-bag-1")),
+            initialSessionId = 2,
+        )
+        addToBagVm.onIntent(MedicineSearchIntent.QueryChanged("타이레놀"))
+        advanceUntilIdle()
+        assertTrue(addToBagVm.state.value.contentState is MedicineSearchContentState.Results)
+        addToBagVm.onIntent(MedicineSearchIntent.AddCustomNamedDrug)
+        advanceUntilIdle()
+        assertEquals(MedicineSearchEffect.DrugAdded(sessionId = 2, drugName = "타이레놀"), addToBagVm.effect.first())
+        val addedInRepo = medRepo.getActiveMedications().first { it.drug.name == "타이레놀" }
+        assertEquals(DrugOrigin.ManualCustom, addedInRepo.drug.origin)
+        assertEquals(CardGroupId("grp-bag-1"), addedInRepo.effectiveCardGroupId)
+
+        // Duplicate name in same bag blocked (including internal extra whitespace)
+        val dupBagVm = MedicineSearchViewModel(
+            searchDrugsUseCase = SearchDrugsByChoseongUseCase(catalog),
+            medicationRepository = medRepo,
+            clockProvider = FakeClockProvider(),
+            drugCatalogRepository = catalog,
+            purpose = SearchPurpose.AddToBag(cardGroupId = CardGroupId("grp-bag-1")),
+            initialSessionId = 3,
+        )
+        dupBagVm.onIntent(MedicineSearchIntent.QueryChanged("타이레놀정   500MG"))
+        advanceUntilIdle()
+        dupBagVm.onIntent(MedicineSearchIntent.AddCustomNamedDrug)
+        advanceUntilIdle()
+        assertEquals(MedicineSearchNotice.AlreadyInBag("타이레놀정 500MG"), dupBagVm.state.value.notice)
+
+        // AddToScannedBag blocks duplicate ManualCustom name
+        val dupScannedVm = MedicineSearchViewModel(
+            searchDrugsUseCase = SearchDrugsByChoseongUseCase(catalog),
+            medicationRepository = medRepo,
+            clockProvider = FakeClockProvider(),
+            drugCatalogRepository = catalog,
+            purpose = SearchPurpose.AddToScannedBag(
+                existingDrugs = listOf(BagDrugRef(ItemSeq("manual_prev"), "특수 연고")),
+            ),
+            initialSessionId = 4,
+        )
+        dupScannedVm.onIntent(MedicineSearchIntent.QueryChanged("특수   연고"))
+        advanceUntilIdle()
+        dupScannedVm.onIntent(MedicineSearchIntent.AddCustomNamedDrug)
+        advanceUntilIdle()
+        assertEquals(MedicineSearchNotice.AlreadyInBag("특수 연고"), dupScannedVm.state.value.notice)
+
+        // ReplaceScannedDrug blocks replacing with a name already held by another drug in bag
+        val dupReplaceVm = MedicineSearchViewModel(
+            searchDrugsUseCase = SearchDrugsByChoseongUseCase(catalog),
+            medicationRepository = medRepo,
+            clockProvider = FakeClockProvider(),
+            drugCatalogRepository = catalog,
+            purpose = SearchPurpose.ReplaceScannedDrug(
+                targetItemSeq = ItemSeq("ocr_old"),
+                initialQuery = "기존약이름",
+                existingDrugs = listOf(BagDrugRef(ItemSeq("202100002"), "기존약이름")),
+            ),
+            initialSessionId = 5,
+        )
+        advanceUntilIdle()
+        dupReplaceVm.onIntent(MedicineSearchIntent.AddCustomNamedDrug)
+        advanceUntilIdle()
+        assertEquals(MedicineSearchNotice.AlreadyInBag("기존약이름"), dupReplaceVm.state.value.notice)
+
+        // ReplaceScannedDrug succeeds when name is unique
+        val replaceVm = MedicineSearchViewModel(
+            searchDrugsUseCase = SearchDrugsByChoseongUseCase(catalog),
+            medicationRepository = medRepo,
+            clockProvider = FakeClockProvider(),
+            drugCatalogRepository = catalog,
+            purpose = SearchPurpose.ReplaceScannedDrug(
+                targetItemSeq = ItemSeq("ocr_old"),
+                initialQuery = "새이름약",
+                existingDrugs = listOf(BagDrugRef(ItemSeq("202100002"), "기존약이름")),
+            ),
+            initialSessionId = 6,
+        )
+        advanceUntilIdle()
+        replaceVm.onIntent(MedicineSearchIntent.AddCustomNamedDrug)
+        advanceUntilIdle()
+        val replacedEffect = replaceVm.effect.first() as MedicineSearchEffect.DrugSelectedForReplace
+        assertEquals(ItemSeq("ocr_old"), replacedEffect.targetItemSeq)
+        assertEquals("새이름약", replacedEffect.drug.name)
+        assertEquals(DrugOrigin.ManualCustom, replacedEffect.drug.origin)
+        assertEquals(0, enrichCallCount)
+    }
+
+    @Test
+    fun rapidDoubleTapOnManualCustomAddSavesOnlyOnce() = runTest(dispatcher) {
+        val gate = CompletableDeferred<Unit>()
+        var addCalls = 0
+        val baseRepo = FakeMedicationRepository()
+        val gatedRepo = object : MedicationRepository by baseRepo {
+            override suspend fun registerPrnMedication(medication: ActiveMedication) {
+                addCalls += 1
+                gate.await()
+                baseRepo.registerPrnMedication(medication)
+            }
+        }
+        val vm = MedicineSearchViewModel(
+            searchDrugsUseCase = SearchDrugsByChoseongUseCase(FakeDrugCatalogRepository()),
+            medicationRepository = gatedRepo,
+            clockProvider = FakeClockProvider(),
+            purpose = SearchPurpose.AddMedication(useDailyMorningAlarm = false),
+            initialSessionId = 10,
+        )
+        vm.onIntent(MedicineSearchIntent.QueryChanged("연타테스트약"))
+        advanceUntilIdle()
+
+        vm.onIntent(MedicineSearchIntent.AddCustomNamedDrug)
+        runCurrent()
+        assertTrue(vm.state.value.isInteractionLocked)
+        vm.onIntent(MedicineSearchIntent.AddCustomNamedDrug)
+        runCurrent()
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(1, addCalls)
+        assertEquals(1, baseRepo.getActiveMedications().size)
     }
 }

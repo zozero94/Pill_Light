@@ -110,6 +110,7 @@ import zero.pilllight.core.model.BagScanStage
 import zero.pilllight.core.model.CustomScheduleSpec
 import zero.pilllight.core.model.DosageSchedule
 import zero.pilllight.core.model.DoseAlarmPlan
+import zero.pilllight.core.model.DrugOrigin
 import zero.pilllight.core.model.DrugSummary
 import zero.pilllight.core.model.DurAlert
 import zero.pilllight.core.model.DurAlertType
@@ -342,7 +343,10 @@ sealed interface DurResultEffect : UiEffect {
     data object Dismissed : DurResultEffect
     data object NavigateToQuickAdd : DurResultEffect
     data class OpenAddDrugSearch(val existingDrugs: List<BagDrugRef>) : DurResultEffect
-    data class OpenReplaceDrugSearch(val targetDrug: DrugSummary) : DurResultEffect
+    data class OpenReplaceDrugSearch(
+        val targetDrug: DrugSummary,
+        val existingDrugs: List<BagDrugRef> = emptyList(),
+    ) : DurResultEffect
     data class ScanFailed(val errorCode: String, val isSystemFailure: Boolean) : DurResultEffect
     data class RegistrationFailed(
         val message: String,
@@ -435,8 +439,12 @@ class DurResultViewModel(
             is DurResultIntent.AddRecognizedDrug -> addRecognizedDrug(intent.drug)
             is DurResultIntent.RequestReplaceDrug -> {
                 if (currentState.phase is DurAnalysisPhase.RegisteringAlarms || currentState.isReevaluating) return
-                if (currentState.prescription?.drugs?.any { it.itemSeq == intent.drug.itemSeq } != true) return
-                sendEffect(DurResultEffect.OpenReplaceDrugSearch(intent.drug))
+                val drugs = currentState.prescription?.drugs ?: return
+                if (drugs.none { it.itemSeq == intent.drug.itemSeq }) return
+                val otherDrugs = drugs
+                    .filterNot { it.itemSeq == intent.drug.itemSeq }
+                    .map { BagDrugRef(itemSeq = it.itemSeq, name = it.name) }
+                sendEffect(DurResultEffect.OpenReplaceDrugSearch(intent.drug, existingDrugs = otherDrugs))
             }
             is DurResultIntent.ReplaceRecognizedDrug -> replaceRecognizedDrug(intent.oldItemSeq, intent.replacement)
 
@@ -678,7 +686,12 @@ class DurResultViewModel(
         val currentContent = currentState.evaluatedContent ?: return
         val currentPrescription = currentContent.prescription
         val originalDrug = currentPrescription.drugs.firstOrNull { it.itemSeq == oldItemSeq } ?: return
-        if (originalDrug.name.trim() != replacement.name.trim() && replacement.isCatalogVerified) {
+        val otherDrugs = currentPrescription.drugs.filterNot { it.itemSeq == oldItemSeq }
+        if (replacement.isManualCustom && isDuplicateDrugInBag(otherDrugs, replacement)) return
+        if (originalDrug.isUnverifiedOcr &&
+            originalDrug.name.trim() != replacement.name.trim() &&
+            replacement.isCatalogVerified
+        ) {
             viewModelScope.launch {
                 runCatching {
                     bagScannerRepository.reportManualCorrection(
@@ -688,11 +701,15 @@ class DurResultViewModel(
                 }
             }
         }
-        val seen = HashSet<ItemSeq>()
-        val replaced = buildList {
-            for (drug in currentPrescription.drugs) {
-                val next = if (drug.itemSeq == oldItemSeq) replacement else drug
-                if (seen.add(next.itemSeq)) add(next)
+        val replaced = if (isDuplicateDrugInBag(otherDrugs, replacement)) {
+            otherDrugs
+        } else {
+            val seen = HashSet<ItemSeq>()
+            buildList {
+                for (drug in currentPrescription.drugs) {
+                    val next = if (drug.itemSeq == oldItemSeq) replacement else drug
+                    if (seen.add(next.itemSeq)) add(next)
+                }
             }
         }
         val (hour, minute) = clockProvider.currentHourMinute()
@@ -1524,7 +1541,7 @@ private fun DurHeadlineBlock(state: DurResultUiState) {
         )
         if (!state.hasConflicts) {
             val subtitle = if (state.unverifiedDrugCount > 0) {
-                "식약처 미매칭 약품(${state.unverifiedDrugCount}종)은 약봉투 복약안내나 약사에게 한 번 더 확인해 주세요"
+                "식약처 미확인 약품(${state.unverifiedDrugCount}종)은 약봉투 복약안내나 약사에게 한 번 더 확인해 주세요"
             } else {
                 "먹고 있는 상비약·영양제와 부딪히는 성분이 없어요"
             }
@@ -2278,15 +2295,32 @@ private fun ScannedDrugCard(
     onEditClick: () -> Unit,
     onRemoveClick: () -> Unit,
 ) {
-    val isUnverified = !drug.isCatalogVerified
+    val origin = drug.origin
+    val isUnverifiedOcr = origin == DrugOrigin.UnverifiedOcr
     val normalizedClass = drug.drugClass.trim()
-    val subtitleText = when {
-        isUnverified && (
-            drug.oneLineEfficacy.isBlank() ||
-                drug.oneLineEfficacy.startsWith("처방약 (약봉투")
-            ) -> "봉투에 적힌 약 이름과 같은지 확인해 주세요"
-        drug.oneLineEfficacy.trim() == normalizedClass -> ""
-        else -> drug.oneLineEfficacy.trim()
+    val subtitleText = when (origin) {
+        DrugOrigin.ManualCustom -> "성분 정보가 없어 성분 충돌 확인은 건너뛰어요"
+        DrugOrigin.UnverifiedOcr -> {
+            if (drug.oneLineEfficacy.isBlank() || drug.oneLineEfficacy.startsWith("처방약 (약봉투")) {
+                "봉투에 적힌 약 이름과 같은지 확인해 주세요"
+            } else if (drug.oneLineEfficacy.trim() == normalizedClass) {
+                ""
+            } else {
+                drug.oneLineEfficacy.trim()
+            }
+        }
+        DrugOrigin.MfdsVerified,
+        DrugOrigin.HealthFunctionalFood,
+        -> if (drug.oneLineEfficacy.trim() == normalizedClass) "" else drug.oneLineEfficacy.trim()
+    }
+    val neutralBadge: Pair<String, String>? = when (origin) {
+        DrugOrigin.UnverifiedOcr -> null
+        DrugOrigin.ManualCustom -> "직접 입력" to "${YakTestTags.DUR_MANUAL_BADGE_PREFIX}${drug.itemSeq}"
+        DrugOrigin.MfdsVerified,
+        DrugOrigin.HealthFunctionalFood,
+        -> normalizedClass.takeIf { it.isNotBlank() }?.let {
+            it to "${YakTestTags.DUR_DRUG_CLASS_CHIP_PREFIX}${drug.itemSeq}"
+        }
     }
 
     Row(
@@ -2294,8 +2328,8 @@ private fun ScannedDrugCard(
             .fillMaxWidth()
             .background(YakColors.CardWhite, RoundedCornerShape(20.dp))
             .border(
-                width = if (isUnverified) 1.5.dp else 1.dp,
-                color = if (isUnverified) YakColors.WarnYellow else YakColors.BorderSubtle,
+                width = if (isUnverifiedOcr) 1.5.dp else 1.dp,
+                color = if (isUnverifiedOcr) YakColors.WarnYellow else YakColors.BorderSubtle,
                 shape = RoundedCornerShape(20.dp),
             )
             .padding(16.dp),
@@ -2306,11 +2340,17 @@ private fun ScannedDrugCard(
             imageUrl = drug.pillImageUrl,
             contentDescription = drug.name,
             drugName = drug.name,
-            containerColor = if (isUnverified) YakColors.WarnYellowTint else YakColors.SafeGreenTintSoft,
+            containerColor = when (origin) {
+                DrugOrigin.UnverifiedOcr -> YakColors.WarnYellowTint
+                DrugOrigin.ManualCustom -> YakColors.CardInnerRowBg
+                DrugOrigin.MfdsVerified,
+                DrugOrigin.HealthFunctionalFood,
+                -> YakColors.SafeGreenTintSoft
+            },
             modifier = Modifier
                 .size(52.dp)
                 .then(
-                    if (isUnverified) {
+                    if (isUnverifiedOcr) {
                         Modifier.border(1.dp, YakColors.WarnYellow, RoundedCornerShape(14.dp))
                     } else {
                         Modifier
@@ -2322,7 +2362,7 @@ private fun ScannedDrugCard(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            if (isUnverified) {
+            if (isUnverifiedOcr) {
                 Row(
                     modifier = Modifier
                         .padding(bottom = 2.dp)
@@ -2347,16 +2387,16 @@ private fun ScannedDrugCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-            } else if (normalizedClass.isNotBlank()) {
+            } else if (neutralBadge != null) {
                 Box(
                     modifier = Modifier
                         .padding(bottom = 2.dp)
                         .background(YakColors.SoftSurfaceChip, RoundedCornerShape(999.dp))
                         .padding(horizontal = 8.dp, vertical = 3.dp)
-                        .testTag("${YakTestTags.DUR_DRUG_CLASS_CHIP_PREFIX}${drug.itemSeq}"),
+                        .testTag(neutralBadge.second),
                 ) {
                     Text(
-                        text = normalizedClass,
+                        text = neutralBadge.first,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = YakColors.TextSecondary,
@@ -2401,7 +2441,7 @@ private fun ScannedDrugCard(
                 }
             }
         }
-        if (isUnverified) {
+        if (isUnverifiedOcr) {
             Column(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 horizontalAlignment = Alignment.End,

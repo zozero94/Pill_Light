@@ -212,7 +212,8 @@ class EvaluateDurSignalUseCase(
             .asSequence()
             .map { it.trim() }
             .filter { token ->
-                token.isNotEmpty() && SYNTHETIC_CODE_PREFIXES.none { prefix -> token.startsWith(prefix) }
+                token.isNotEmpty() &&
+                    SYNTHETIC_CODE_PREFIXES.none { prefix -> token.startsWith(prefix, ignoreCase = true) }
             }
             .map(::IngredientCode)
             .toSet()
@@ -285,7 +286,7 @@ class EvaluateDurSignalUseCase(
 
     private companion object {
         val CODE_SPLIT_REGEX = Regex("[|,;]+")
-        val SYNTHETIC_CODE_PREFIXES = listOf("MFDS_", "OCR_", "DUR_NONE_", "HTFS_")
+        val SYNTHETIC_CODE_PREFIXES = listOf("MFDS_", "OCR_", "DUR_NONE_", "HTFS_", "MANUAL_")
         val INGREDIENT_SPLIT_REGEX = Regex("[,·/+;]")
         val INGREDIENT_NORMALIZE_REGEX = Regex("[\\s()_-]")
         val INGREDIENT_SALT_SUFFIX_REGEX = Regex(

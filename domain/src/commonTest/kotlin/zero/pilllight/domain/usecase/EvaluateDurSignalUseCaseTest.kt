@@ -251,4 +251,52 @@ class EvaluateDurSignalUseCaseTest {
         assertEquals(DurSignal.DANGER, multiResult.overallSignal)
         assertTrue(multiResult.alerts.single().reason.contains("상세 부작용 사유"))
     }
+
+    @Test
+    fun manualCustomDrugProducesNoFalsePositiveDurAlerts() = runTest {
+        val catalog = object : DrugCatalogRepository {
+            override suspend fun getAllDrugs() = emptyList<DrugSummary>()
+            override suspend fun getContraindicationPairs() = setOf(
+                IngredientCode("MANUAL_abc") to IngredientCode("D000111"),
+                IngredientCode("manual_abc") to IngredientCode("D000111"),
+            )
+        }
+        val useCase = EvaluateDurSignalUseCase(catalog)
+        val existing = DrugSummary(
+            itemSeq = ItemSeq("202100001"),
+            name = "기존약",
+            ingredientCode = IngredientCode("D000111"),
+            ingredientName = "아세트아미노펜",
+            efficacyGroup = "해열진통",
+        )
+        val manualUpper = DrugSummary(
+            itemSeq = ItemSeq("manual_abc1"),
+            name = "해외직구 감기약",
+            ingredientCode = IngredientCode("MANUAL_abc"),
+            ingredientName = "",
+            efficacyGroup = "",
+            oneLineEfficacy = "직접 입력한 약",
+            drugClass = "직접 입력",
+        )
+        val manualLower = DrugSummary(
+            itemSeq = ItemSeq("manual_abc2"),
+            name = "해외직구 진통제",
+            ingredientCode = IngredientCode("manual_abc"),
+            ingredientName = "",
+            efficacyGroup = "",
+            oneLineEfficacy = "직접 입력한 약",
+            drugClass = "직접 입력",
+        )
+        val manualBlankA = DrugSummary.manualCustom(name = "직접약A", token = "blank1")
+        val manualBlankB = DrugSummary.manualCustom(name = "직접약B", token = "blank2")
+
+        // MANUAL_ / manual_ synthetic codes must be ignored for both contraindication and duplicate checks
+        val crossResult = useCase(listOf(manualUpper), listOf(existing, manualLower))
+        assertEquals(DurSignal.SAFE, crossResult.overallSignal)
+        assertTrue(crossResult.alerts.isEmpty())
+
+        val intraResult = useCase(listOf(manualBlankA, manualBlankB), emptyList())
+        assertEquals(DurSignal.SAFE, intraResult.overallSignal)
+        assertTrue(intraResult.alerts.isEmpty())
+    }
 }

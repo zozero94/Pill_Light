@@ -1313,4 +1313,136 @@ class DurResultViewModelTest {
         advanceUntilIdle()
         assertEquals(CapturedBagImage(previewBytes), vm.state.value.prescription?.capturedBagImage)
     }
+
+    @Test
+    fun manualCustomDrugSkipsCorrectionReportAndCountsAsUnverifiedWhileRegisteringNormally() = runTest(dispatcher) {
+        val reportedCorrections = mutableListOf<Pair<String, DrugSummary>>()
+        val scannerRepo = object : BagScannerRepository {
+            override suspend fun scanLatestCapturedBag(onStageChanged: (BagScanStage) -> Unit): ScannedPrescription =
+                ScannedPrescription(
+                    drugs = listOf(DrugSummary(ItemSeq("ocr_1"), "모호한약")),
+                    dailyCount = 3,
+                    totalDays = 3,
+                )
+
+            override suspend fun reportManualCorrection(rawName: String, correctedDrug: DrugSummary) {
+                reportedCorrections += rawName to correctedDrug
+            }
+        }
+        val medRepo = FakeMedicationRepository()
+        val vm = DurResultViewModel(
+            bagScannerRepository = scannerRepo,
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(10 * 60L), hour = 10, minute = 0),
+        )
+        vm.onIntent(DurResultIntent.StartAnalysis)
+        advanceUntilIdle()
+        vm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+        advanceUntilIdle()
+
+        val manualReplacement = DrugSummary(
+            itemSeq = ItemSeq("manual_r1"),
+            name = "직접 입력 약",
+            ingredientCode = IngredientCode(""),
+            ingredientName = "",
+            efficacyGroup = "",
+            oneLineEfficacy = "직접 입력한 약",
+            drugClass = "직접 입력",
+        )
+        vm.onIntent(DurResultIntent.ReplaceRecognizedDrug(ItemSeq("ocr_1"), manualReplacement))
+        advanceUntilIdle()
+        vm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+        advanceUntilIdle()
+
+        assertTrue(reportedCorrections.isEmpty())
+        assertEquals(1, vm.state.value.unverifiedDrugCount)
+
+        val manualAdded = DrugSummary(
+            itemSeq = ItemSeq("manual_a1"),
+            name = "추가 직접 입력 약",
+            oneLineEfficacy = "직접 입력한 약",
+            drugClass = "직접 입력",
+        )
+        vm.onIntent(DurResultIntent.AddRecognizedDrug(manualAdded))
+        advanceUntilIdle()
+        vm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+        advanceUntilIdle()
+
+        assertEquals(2, vm.state.value.unverifiedDrugCount)
+        vm.onIntent(DurResultIntent.ConfirmRegisterAlarms)
+        advanceUntilIdle()
+
+        assertEquals(2, medRepo.getActiveMedications().size)
+        assertTrue(medRepo.getActiveMedications().all { it.drug.isManualCustom })
+    }
+
+    @Test
+    fun replacingManualCustomOrDuplicateNameGuardsCorrectionReportAndBagUniqueness() = runTest(dispatcher) {
+        val reportedCorrections = mutableListOf<Pair<String, DrugSummary>>()
+        val scannerRepo = object : BagScannerRepository {
+            override suspend fun scanLatestCapturedBag(onStageChanged: (BagScanStage) -> Unit): ScannedPrescription =
+                ScannedPrescription(
+                    drugs = listOf(
+                        DrugSummary.manualCustom(name = "직접입력약", token = "m1"),
+                        DrugSummary(ItemSeq("202100001"), "타이레놀정 500mg"),
+                    ),
+                    dailyCount = 3,
+                    totalDays = 3,
+                )
+
+            override suspend fun reportManualCorrection(rawName: String, correctedDrug: DrugSummary) {
+                reportedCorrections += rawName to correctedDrug
+            }
+        }
+        val effects = mutableListOf<DurResultEffect>()
+        val vm = DurResultViewModel(
+            bagScannerRepository = scannerRepo,
+            medicationRepository = FakeMedicationRepository(),
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(10 * 60L), hour = 10, minute = 0),
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.effect.collect { effects += it }
+        }
+        vm.onIntent(DurResultIntent.StartAnalysis)
+        advanceUntilIdle()
+        vm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+        advanceUntilIdle()
+
+        // Duplicate name replacement (random manual_* matching existing Tylenol name) is ignored
+        vm.onIntent(
+            DurResultIntent.ReplaceRecognizedDrug(
+                oldItemSeq = ItemSeq("manual_m1"),
+                replacement = DrugSummary.manualCustom(name = "타이레놀정   500MG", token = "dup2"),
+            ),
+        )
+        advanceUntilIdle()
+        assertEquals(2, vm.state.value.prescription?.drugs?.size)
+
+        // Replacing ManualCustom with MfdsVerified must NOT report an OCR correction
+        vm.onIntent(
+            DurResultIntent.ReplaceRecognizedDrug(
+                oldItemSeq = ItemSeq("manual_m1"),
+                replacement = DrugSummary(ItemSeq("202100002"), "아목시실린캡슐"),
+            ),
+        )
+        advanceUntilIdle()
+        vm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+        advanceUntilIdle()
+        assertTrue(reportedCorrections.isEmpty())
+
+        // Removing ManualCustom reports wasMfdsMatched = false
+        val addedManual = DrugSummary.manualCustom(name = "임시직접약", token = "rm1")
+        vm.onIntent(DurResultIntent.AddRecognizedDrug(addedManual))
+        advanceUntilIdle()
+        vm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+        advanceUntilIdle()
+        vm.onIntent(DurResultIntent.RemoveRecognizedDrug(addedManual.itemSeq))
+        advanceUntilIdle()
+        val removedEffect = effects.filterIsInstance<DurResultEffect.WrongDrugRemoved>().last()
+        assertFalse(removedEffect.wasMfdsMatched)
+    }
 }

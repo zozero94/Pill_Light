@@ -42,4 +42,23 @@ class ChoseongMatcherTest {
         val results = useCase("ㅌㅇㄹㄴ")
         assertEquals(listOf("타이레놀정 500mg", "어린이타이레놀현탁액"), results.map { it.name })
     }
+
+    @Test
+    fun validatesManualDrugNamesAndRejectsJamoSymbolsOrShortInputs() {
+        assertTrue(ChoseongMatcher.isChoseongOnly("ㅌㅇㄹㄴ"))
+        assertTrue(ChoseongMatcher.isChoseongOnly("ㅌ ㅇ"))
+        assertFalse(ChoseongMatcher.isChoseongOnly("ㅌㅇ레놀"))
+        assertFalse(ChoseongMatcher.isChoseongOnly("ㅏㅏ"))
+
+        assertEquals("커스텀 감기약", ChoseongMatcher.normalizeManualDrugName("  커스텀   감기약  "))
+        assertTrue(ChoseongMatcher.isValidManualDrugName("비타민D"))
+        assertTrue(ChoseongMatcher.isValidManualDrugName("타이레놀 500mg"))
+        assertFalse(ChoseongMatcher.isValidManualDrugName("가"))
+        assertFalse(ChoseongMatcher.isValidManualDrugName("   "))
+        assertFalse(ChoseongMatcher.isValidManualDrugName("ㅌㅇㄹㄴ"))
+        assertFalse(ChoseongMatcher.isValidManualDrugName("ㅌㅇ레놀"))
+        assertFalse(ChoseongMatcher.isValidManualDrugName("ㅏㅏ"))
+        assertFalse(ChoseongMatcher.isValidManualDrugName("--"))
+        assertFalse(ChoseongMatcher.isValidManualDrugName("..."))
+    }
 }
