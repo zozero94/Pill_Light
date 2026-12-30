@@ -805,7 +805,7 @@ fun YakCustomScheduleScreen(
                             val minuteOfDay = timesList.getOrElse(idx) {
                                 defaultSlotMinutesForDailyCount(dailyCount).getOrElse(idx) { 480 }
                             }
-                            val slotName = alarmSlotLabel(dailyCount, idx)
+                            val slotLabel = alarmSlotLabel(idx)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -823,7 +823,7 @@ fun YakCustomScheduleScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = slotName,
+                                    text = slotLabel,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = YakColors.TextPrimary,
@@ -922,7 +922,7 @@ fun YakCustomScheduleScreen(
 
     if (editingSlotIndex in 0 until dailyCount) {
         val slotIdx = editingSlotIndex
-        val slotLabel = alarmSlotLabel(dailyCount, slotIdx)
+        val slotLabel = alarmSlotLabel(slotIdx)
         val otherUsedMinutes = remember(timesList, dailyCount, slotIdx) {
             (0 until dailyCount)
                 .filter { it != slotIdx }
@@ -1418,16 +1418,5 @@ private fun StepperCircleButton(
     }
 }
 
-private fun alarmSlotLabel(dailyCount: Int, idx: Int): String = when {
-    dailyCount == 1 -> "1회차 (아침)"
-    dailyCount == 2 && idx == 0 -> "1회차 (아침)"
-    dailyCount == 2 -> "2회차 (저녁)"
-    dailyCount == 3 && idx == 0 -> "1회차 (아침)"
-    dailyCount == 3 && idx == 1 -> "2회차 (점심)"
-    dailyCount == 3 -> "3회차 (저녁)"
-    dailyCount == 4 && idx == 0 -> "1회차 (아침)"
-    dailyCount == 4 && idx == 1 -> "2회차 (점심)"
-    dailyCount == 4 && idx == 2 -> "3회차 (저녁)"
-    dailyCount == 4 -> "4회차 (취침 전)"
-    else -> "${idx + 1}회차"
-}
+/** Exposed as `internal` for unit tests in `:core:designsystem`. */
+internal fun alarmSlotLabel(idx: Int): String = "${idx.coerceAtLeast(0) + 1}회차"

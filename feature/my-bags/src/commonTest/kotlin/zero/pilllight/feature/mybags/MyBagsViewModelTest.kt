@@ -571,6 +571,59 @@ class MyBagsViewModelTest {
     }
 
     @Test
+    fun mergedCardLabelsOnceDailyPrescriptionWithoutMorningAssumption() = runTest(dispatcher) {
+        val meds = listOf(
+            ActiveMedication(
+                id = MedicationId("m-3x"),
+                prescriptionId = PrescriptionId("rx-3x"),
+                drug = DrugSummary(ItemSeq("1"), "감기약", IngredientCode("C1"), "성분1", "감기", "완화"),
+                schedule = DosageSchedule.Scheduled(dailyCount = 3, remainingDoses = 6, totalDoses = 9, nextAlarmAt = EpochMinute(8 * 60L)),
+                cardGroupId = CardGroupId("g-merged-daily"),
+            ),
+            ActiveMedication(
+                id = MedicationId("m-1x"),
+                prescriptionId = PrescriptionId("rx-1x"),
+                drug = DrugSummary(ItemSeq("2"), "저녁영양제", IngredientCode("C2"), "성분2", "영양제", "보충"),
+                schedule = DosageSchedule.Scheduled(dailyCount = 1, remainingDoses = 10, totalDoses = 30, nextAlarmAt = EpochMinute(18 * 60L + 30L)),
+                cardGroupId = CardGroupId("g-merged-daily"),
+            ),
+            ActiveMedication(
+                id = MedicationId("m-1x-a"),
+                prescriptionId = PrescriptionId("rx-1x-a"),
+                drug = DrugSummary(ItemSeq("3"), "비타민D", IngredientCode("C3"), "성분3", "영양제", "보충"),
+                schedule = DosageSchedule.Scheduled(dailyCount = 1, remainingDoses = 10, totalDoses = 30, nextAlarmAt = EpochMinute(8 * 60L)),
+                cardGroupId = CardGroupId("g-merged-both-1x"),
+            ),
+            ActiveMedication(
+                id = MedicationId("m-1x-b"),
+                prescriptionId = PrescriptionId("rx-1x-b"),
+                drug = DrugSummary(ItemSeq("4"), "오메가3", IngredientCode("C4"), "성분4", "영양제", "보충"),
+                schedule = DosageSchedule.Scheduled(dailyCount = 1, remainingDoses = 10, totalDoses = 30, nextAlarmAt = EpochMinute(18 * 60L + 30L)),
+                cardGroupId = CardGroupId("g-merged-both-1x"),
+            ),
+        )
+        val vm = MyBagsViewModel(
+            FakeMedicationRepository(initial = meds),
+            EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            FakeClockProvider(),
+            durDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+
+        val cards = vm.state.value.activeCards.associateBy { it.cardGroupId }
+        val mixedCard = cards.getValue(CardGroupId("g-merged-daily"))
+        val onceDailySubGroup = mixedCard.subGroups.first { it.prescriptionId == PrescriptionId("rx-1x") }
+        val threeDailySubGroup = mixedCard.subGroups.first { it.prescriptionId == PrescriptionId("rx-3x") }
+        assertEquals("저녁영양제", onceDailySubGroup.label)
+        assertEquals("하루 1번", onceDailySubGroup.frequencyNote)
+        assertEquals("감기약", threeDailySubGroup.label)
+        assertEquals(null, threeDailySubGroup.frequencyNote)
+
+        val bothOnceCard = cards.getValue(CardGroupId("g-merged-both-1x"))
+        assertTrue(bothOnceCard.subGroups.all { it.frequencyNote == null })
+    }
+
+    @Test
     fun rapidDoubleSubmitCreateFolderCreatesOnlyOneFolder() = runTest(dispatcher) {
         val medRepo = FakeMedicationRepository()
         val vm = MyBagsViewModel(

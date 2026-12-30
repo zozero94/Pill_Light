@@ -24,6 +24,7 @@ data class MyBagSubGroupUi(
     val label: String,
     val thumbnailUrl: String?,
     val remainingLabel: String,
+    val frequencyNote: String? = null,
 )
 
 data class MyBagCardUi(

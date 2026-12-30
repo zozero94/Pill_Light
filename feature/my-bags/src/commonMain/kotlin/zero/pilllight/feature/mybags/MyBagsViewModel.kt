@@ -581,10 +581,10 @@ class MyBagsViewModel(
                 else -> "${rxDrugs.first().name} 외 ${rxDrugs.size - 1}종"
             }
             val firstScheduled = firstMed.scheduledOrNull
-            val slotSuffix = if (isMerged && firstScheduled != null && firstScheduled.dailyCount < maxDaily && firstScheduled.dailyCount == 1) {
-                " (아침만)"
+            val onceDailyNote = if (isMerged && firstScheduled != null && firstScheduled.dailyCount == 1 && maxDaily > 1) {
+                "하루 1번"
             } else {
-                ""
+                null
             }
             val remainingLabel = if (firstScheduled == null) {
                 "필요시 복용"
@@ -593,9 +593,10 @@ class MyBagsViewModel(
             }
             MyBagSubGroupUi(
                 prescriptionId = rxId,
-                label = "$baseLabel$slotSuffix",
+                label = baseLabel,
                 thumbnailUrl = rxDrugs.firstNotNullOfOrNull { it.pillImageUrl },
                 remainingLabel = remainingLabel,
+                frequencyNote = onceDailyNote,
             )
         }
 
