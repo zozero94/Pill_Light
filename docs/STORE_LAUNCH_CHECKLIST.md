@@ -9,6 +9,10 @@
 
 ## 1. 개인정보처리방침 (Privacy Policy) URL 작성 및 게시
 
+- **게시 예정 URL (GitHub Pages):**
+  - 개인정보처리방침: `https://zozero94.github.io/Pill_Light/privacy` (원본: [privacy.md](../privacy.md), 설정: [_config.yml](../_config.yml))
+  - 지원 URL (App Store Connect): `https://zozero94.github.io/Pill_Light/` (원본: [README.md](../README.md))
+- **반영 상태:** `privacy.md` · `_config.yml` 작성 및 앱 기본값(`DEFAULT_PRIVACY_POLICY_URL`) 연결 완료 → GitHub push 후 `Settings > Pages` 활성화(`main / root`) 및 스토어 콘솔 URL 등록만 남음
 - **게시 위치:** Google Play Console 스토어 등록정보, App Store Connect 앱 정보, 앱 내 설정 화면 링크
 - **필수 기재 항목:**
   1. **수집하는 비식별 정보**
@@ -54,7 +58,7 @@
 
 ## 4. 스토어 제출 직전 기술 점검 (Pre-Release Gate)
 
-- [ ] `./gradlew :app:assembleRelease` R8 난독화 빌드 실행 및 Room KMP `SQLiteException` ProGuard keep 규칙 확인
-- [ ] Android `android:allowBackup="false"` (`AndroidManifest.xml`) 및 iOS `pill_light.db` `NSURLIsExcludedFromBackupKey = true` 유지 확인
-- [ ] `AndroidAnalyticsTracker`에서 릴리즈 빌드 Crashlytics 수집 활성화(`!BuildConfig.DEBUG`) 확인
-- [ ] AdMob 앱 ID 및 `홈 하단 네이티브` 실 광고 단위 ID 노출 및 카메라·DUR 결과 화면 무광고 확인
+- [x] `./gradlew :app:assembleRelease` R8 난독화 빌드 실행 및 Room KMP `SQLiteException` ProGuard keep 규칙 확인 (서명 APK/AAB 생성 및 검증 완료)
+- [x] Android `android:allowBackup="false"` (`AndroidManifest.xml`) 및 iOS `pill_light.db` `NSURLIsExcludedFromBackupKey = true` 코드 유지 확인
+- [x] `AndroidAnalyticsTracker`에서 릴리즈 빌드 Crashlytics 수집 활성화(`!BuildConfig.DEBUG`) 코드 확인
+- [ ] AdMob 앱 ID 및 `홈 하단 네이티브` 실 광고 단위 ID 노출 및 카메라·DUR 결과·전면 알람 화면 무광고 실기기 확인

@@ -299,6 +299,8 @@ private enum class DurResultLogStage {
     LOGGED,
 }
 
+const val DEFAULT_PRIVACY_POLICY_URL: String = "https://zozero94.github.io/Pill_Light/privacy"
+
 @Composable
 fun PillLightApp(
     appComponent: AppComponent,
@@ -316,7 +318,7 @@ fun PillLightApp(
     pendingAlarmSlot: PendingAlarmAlert? = null,
     onConsumePendingAlarmSlot: (() -> Unit)? = null,
     appVersionName: String = DEFAULT_APP_VERSION_NAME,
-    privacyPolicyUrl: String = "",
+    privacyPolicyUrl: String = DEFAULT_PRIVACY_POLICY_URL,
     isDebugBuild: Boolean = false,
     notificationPermissionResultSeq: Int = 0,
     cameraPermissionResultSeq: Int = 0,

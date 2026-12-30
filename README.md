@@ -2,6 +2,10 @@
 
 약봉투 1장 촬영으로 식약처 DUR 3색 신호등과 원클릭 복약 알람을 제공하는 KMP(Android · iOS) 앱입니다.
 
+## 지원 · 정책
+- **개인정보처리방침 (Privacy Policy)**: [https://zozero94.github.io/Pill_Light/privacy](https://zozero94.github.io/Pill_Light/privacy)
+- **문의처 (Support)**: ZeroFriends ([zozero94@gmail.com](mailto:zozero94@gmail.com))
+
 ## 주요 문서
 - [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md) — 1차 출시(MVP) 기능 명세
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — 무료 서버리스 구성 · 멀티모듈 MVI 아키텍처

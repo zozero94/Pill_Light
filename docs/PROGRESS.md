@@ -8,9 +8,7 @@
 
 ## 다음 할 일 (출시 전 점검)
 
-- [ ] 개인정보처리방침 URL 작성·게시(OCR 미매칭·교정 문자열 90일 D1 처리 명시) 및 앱 설정/스토어 등록 ([STORE_LAUNCH_CHECKLIST.md](./STORE_LAUNCH_CHECKLIST.md))
-- [ ] Firebase Remote Config 최소 버전 강제 업데이트 추가 (`zozero94.com` 만료 `2027-08-22` 전 전환 대비)
-- [ ] `./gradlew :app:assembleRelease` R8 릴리즈 빌드·서명 키스토어 및 ProGuard 규칙 검증 (Room `SQLiteException`, ML Kit 스캐너)
+- [ ] GitHub push 후 GitHub Pages 활성화(`main / root`) 및 양 스토어에 `https://zozero94.github.io/Pill_Light/privacy` 등록 (`privacy.md`·`_config.yml`·앱 연결 완료, [STORE_LAUNCH_CHECKLIST.md](./STORE_LAUNCH_CHECKLIST.md))
 - [ ] AdMob 실 광고 단위 ID 노출 및 카메라·DUR 결과·전면 알람 무광고 최종 확인
 - [ ] Google Play Console 데이터 보안(Data Safety) & App Store Connect 앱 개인정보 항목 제출
 - [ ] Android `allowBackup=false`, iOS `NSURLIsExcludedFromBackupKey`, 릴리즈 Crashlytics 활성화 최종 확인
@@ -18,17 +16,18 @@
 
 ## 최근 완료 (최대 8건)
 
-- (이번 작업) 보안·과금 최적화 및 근본 리팩터링: `workers/` 모듈 분리(`edge-cache.ts`, `correction-token.ts`), `preview_urls: false`, `/v1/*` 본문 파싱 전 단일 인증 게이트, 동일 origin `__edge_cache/v1` + 클라이언트 `private, no-store` + D1/HTFS 실패 미캐시, 흐린 약봉투 Pass 2 복구 프롬프트 분리, `isLikelyPiiOrNonDrugName` 강화(`verifier.ts` SSOT), `correctionToken` `deviceIdHash` 바인딩 + D1 정식 품목 검증 + KMP `:data` 내부 은닉, `InstallDeviceId` CSPRNG·락 검증, WAF 429 vs 일일 쿼터 429 분리, 개인정보 고지(자동·수동 교정 90일, `X-Device-Id`) 최신화, Cloudflare WAF 단일 헤더 규칙 강화
+- (이번 작업) 개인정보처리방침 GitHub Pages 파일(`privacy.md` 한/영 전문, `_config.yml`, `README.md` 지원 안내) 작성 및 `PillLightApp.DEFAULT_PRIVACY_POLICY_URL` 연결 완료
+- (이전 작업) Android 릴리즈 업로드 키스토어(`pilllight-upload.jks`) 생성·`keystore.properties` 서명 연동·환경변수 폴백 추가, R8 서명 APK/AAB 빌드·서명 검증 및 Google Drive(`보안/PillLight-Keystore`) 백업 완료 (Apple Guideline 5.6 리젝 방지를 위해 1차 출시에서 강제 업데이트 제외 기록)
+- (이전 작업) 보안·과금 최적화 및 근본 리팩터링: `workers/` 모듈 분리(`edge-cache.ts`, `correction-token.ts`), `preview_urls: false`, `/v1/*` 본문 파싱 전 단일 인증 게이트, 동일 origin `__edge_cache/v1` + 클라이언트 `private, no-store` + D1/HTFS 실패 미캐시, 흐린 약봉투 Pass 2 복구 프롬프트 분리, `isLikelyPiiOrNonDrugName` 강화(`verifier.ts` SSOT), `correctionToken` `deviceIdHash` 바인딩 + D1 정식 품목 검증 + KMP `:data` 내부 은닉, `InstallDeviceId` CSPRNG·락 검증, WAF 429 vs 일일 쿼터 429 분리, 개인정보 고지(자동·수동 교정 90일, `X-Device-Id`) 최신화, Cloudflare WAF 단일 헤더 규칙 강화
 - `222b3ef` 미사용 `ic_launcher_background` 색상 리소스 제거
 - `5d3645b` 설정·체크 2D 아이콘 개선, 태그 리플 수정 및 홈 오늘 포커스·복용 문구 통일
 - `c88732d` Android 패키지명·iOS 번들 ID를 `zero.friends.pilllight`에서 `zero.pilllight`로 통일 및 Firebase(`pill-light-app`·`gostopcalculator`) 구 앱 정리·설정 파일 교체
 - `ffb062b` `.gitignore`에 Kotlin Gradle 캐시(`.kotlin/`) 제외 추가
 - `0c03cea` 스플래시 Lottie 리소스 갱신 및 진행 현황 문서 최신화
-- `3c8c80a` 홈 오늘 카드 회차 표기 통일(`N/M포`) 및 설정 화면 1뎁스 카테고리 분리(루트 4메뉴, `SettingsSection`, Maestro 플로우 갱신)
-- `e8d1c74` 일정 수정 시 기존 복용 횟수 차감 및 회차·분모 통일(`365→366` 방지)
 
 ## 보류 · 운영 결정
 
+- **1차 출시 강제 업데이트 제외 (Apple Guideline 5.6 리젝 방지):** 첫 출시에 Firebase Remote Config + 전면 차단 팝업 + 외부 URL 조합을 넣으면 심사 중 기능 은폐(Guideline 5.6) 오탐 위험이 크므로 제외. 출시 후 1.1+에서 스토어 공식 API(Play In-App Updates / iTunes Lookup), Workers `426` 응답, 또는 도메인 연장으로 대비
 - **강화 알람 B안 도입 보류 (A안 유지):** Android `SYSTEM_ALERT_WINDOW`(다른 앱 위에 표시)는 내비게이션·결제 등 사용 중 화면을 덮는 UX 방해 및 스토어 심사 부담이 커 도입 보류. 잠금화면·화면 꺼짐 시 자동 전면 표시 + 사용 중 헤드업 알림을 제공하는 현재 A안(`USE_FULL_SCREEN_INTENT`) 유지
 - **1.1 업데이트 예정 (다국어 지원 · 앱 진위 검증):** 다국어 확장 및 Play Integrity / App Attest 도입은 성장 시점(1.1)에 진행
 - **2차 배포 분리:** 약사 질문 커뮤니티, 전면/보상형 광고, 추가 DUR 4종(임부금기·노인주의·용량주의·투여기간주의, 사용자 프로필 도입 시점) ([PROJECT_SPEC.md](./PROJECT_SPEC.md))
