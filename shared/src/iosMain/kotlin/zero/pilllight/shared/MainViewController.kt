@@ -52,6 +52,8 @@ import zero.pilllight.core.model.SystemSettingsDestination
 import zero.pilllight.core.model.isSafeExternalWebUrl
 import zero.pilllight.shared.bridge.AlarmSchedulerRegistry
 import zero.pilllight.shared.bridge.AlarmSoundPreviewRegistry
+import zero.pilllight.shared.bridge.AnalyticsRegistry
+import zero.pilllight.shared.bridge.AnalyticsTracker
 import zero.pilllight.shared.bridge.CameraPreviewRegistry
 import zero.pilllight.shared.bridge.DebugToolsRegistry
 import zero.pilllight.shared.bridge.IosAlarmScheduler
@@ -69,6 +71,11 @@ private val iosDebugPendingAlarmSlot = MutableStateFlow<PendingAlarmAlert?>(null
 private var iosAlarmScheduler: IosAlarmScheduler? = null
 private var iosNotificationDelegate: IosNotificationDelegate? = null
 private var iosBridgesInstalled: Boolean = false
+
+@Suppress("unused")
+fun installIosAnalyticsTracker(tracker: AnalyticsTracker) {
+    AnalyticsRegistry.install(tracker)
+}
 
 @Suppress("unused")
 fun initializeIosAlarmBridge() {

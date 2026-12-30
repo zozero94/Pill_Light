@@ -60,4 +60,5 @@
 - [x] `./gradlew :app:assembleRelease` R8 난독화 빌드 실행 및 Room KMP `SQLiteException` ProGuard keep 규칙 확인 (서명 APK/AAB 생성 및 검증 완료)
 - [x] Android `android:allowBackup="false"` (`AndroidManifest.xml`) 및 iOS `pill_light.db` `NSURLIsExcludedFromBackupKey = true` 코드 유지 확인
 - [x] `AndroidAnalyticsTracker`에서 릴리즈 빌드 Crashlytics 수집 활성화(`!BuildConfig.DEBUG`) 코드 확인
+- [x] iOS 서명 팀(`3AD2DKQPF7`), `ITSAppUsesNonExemptEncryption = false`, Firebase(`Analytics`·`Crashlytics` `13.3.0`) SPM, `#if DEBUG` Crashlytics 릴리즈 활성화 및 dSYM 업로드 스크립트 반영
 - [x] Android 병합 매니페스트 `AD_ID`·`com.google.android.gms.ads` 제거 및 iOS `GADApplicationIdentifier`·`AdvertisingData` 제거 확인 (`1.0.0` 무광고 출시)
