@@ -538,17 +538,21 @@ fun MyBagsScreen(
                             ReorderInsertionDivider()
                         }
                     }
+                }
+                }
+                }
+            }
 
-                    if (bannerSlot != null) {
-                        bannerSlot(
-                            Modifier
-                                .fillMaxWidth()
-                                .zIndex(0f)
-                                .padding(top = 4.dp),
-                        )
-                    }
-                }
-                }
+            // Custom Native Advanced Ad Slot (pinned above BottomNavBar, matching HomeScreen)
+            if (bannerSlot != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(YakColors.CanvasBg)
+                        .padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    bannerSlot(Modifier.fillMaxWidth())
                 }
             }
 
