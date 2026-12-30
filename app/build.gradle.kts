@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -26,12 +28,41 @@ android {
         manifestPlaceholders["ADMOB_APP_ID"] = admobAppId
     }
 
+    val keystorePropertiesFile = rootProject.file("keystore.properties")
+    val keystoreProperties = Properties().apply {
+        if (keystorePropertiesFile.isFile) {
+            keystorePropertiesFile.inputStream().use(::load)
+        }
+    }
+    val releaseStoreFilePath = keystoreProperties.getProperty("storeFile")
+        ?: System.getenv("PILLLIGHT_KEYSTORE_PATH")
+    val releaseStorePassword = keystoreProperties.getProperty("storePassword")
+        ?: System.getenv("PILLLIGHT_STORE_PASSWORD")
+    val releaseKeyAlias = keystoreProperties.getProperty("keyAlias")
+        ?: System.getenv("PILLLIGHT_KEY_ALIAS")
+    val releaseKeyPassword = keystoreProperties.getProperty("keyPassword")
+        ?: System.getenv("PILLLIGHT_KEY_PASSWORD")
+    val releaseStoreFile = releaseStoreFilePath?.takeIf { it.isNotBlank() }?.let { rootProject.file(it) }
+    val hasReleaseSigning = releaseStoreFile != null &&
+        releaseStoreFile.isFile &&
+        !releaseStorePassword.isNullOrBlank() &&
+        !releaseKeyAlias.isNullOrBlank() &&
+        !releaseKeyPassword.isNullOrBlank()
+
     signingConfigs {
         named("debug") {
             storeFile = file("debug.keystore")
             storePassword = "android"
             keyAlias = "androiddebugkey"
             keyPassword = "android"
+        }
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseStoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
         }
     }
 
@@ -46,6 +77,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             isDebuggable = false
+            signingConfig = signingConfigs.findByName("release")
             // Issued Native Advanced ad unit ("홈 하단 네이티브") in AdMob Console
             buildConfigField("String", "HOME_NATIVE_AD_UNIT_ID", "\"ca-app-pub-4169469417741632/3269276998\"")
             proguardFiles(
