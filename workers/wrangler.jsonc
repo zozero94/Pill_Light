@@ -3,6 +3,14 @@
   "name": "pill-light-edge",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-24",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    {
+      "pattern": "pilllight-api.zozero94.com",
+      "custom_domain": true
+    }
+  ],
   "observability": {
     "enabled": true,
     "logs": {
@@ -10,7 +18,7 @@
       "head_sampling_rate": 1
     },
     "traces": {
-      "enabled": true
+      "enabled": false
     }
   },
   "d1_databases": [

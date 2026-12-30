@@ -24,6 +24,7 @@ import {
   type GeminiExtractedPrescription,
   isExportOnlyDrugName,
   isLegacyBroadEfficacyGroup,
+  isLikelyPiiOrNonDrugName,
   isNonPillDosageForm,
   isSingleCharOcrTypoCandidate,
   isVerifiedDurIngredientCode,
@@ -53,10 +54,21 @@ import {
   redactMfdsError,
   unwrapMfdsResponse,
 } from "./dur-sync";
+import {
+  buildEdgeCacheKey,
+  ENRICH_CACHE_TTL_SECONDS,
+  matchEdgeCache,
+  putEdgeCache,
+  SEARCH_CACHE_TTL_SECONDS,
+} from "./edge-cache";
+import { issueCorrectionToken, verifyCorrectionToken } from "./correction-token";
+
+export { isLikelyPiiOrNonDrugName };
 
 type WorkerEnv = Env & {
   GEMINI_API_KEY: string;
   MFDS_SERVICE_KEY: string;
+  CORRECTION_SIGNING_SECRET?: string;
   GEMINI_PROXY?: DurableObjectNamespace<GeminiRegionProxy>;
 };
 
@@ -199,6 +211,7 @@ const DAILY_IP_SEARCH_UPSTREAM_LIMIT = 200;
 const DAILY_IP_SEARCH_TOTAL_LIMIT = 1_000;
 const DAILY_IP_ENRICH_LIMIT = 60;
 const DAILY_IP_OCR_CORRECTION_LIMIT = 40;
+const DEVICE_ID_REGEX = /^[a-zA-Z0-9_-]{8,64}$/;
 const MEMORY_QUOTA_MAX_ENTRIES = 4_096;
 const memoryQuotaFallback = new Map<string, number>();
 const MAX_SMALL_JSON_CHARS = 4_096;
@@ -267,20 +280,30 @@ export default {
         return jsonResponse({ ok: true, service: "pill-light-edge" }, 200);
       }
 
-      if (url.pathname === "/v1/drugs/search" && request.method === "GET") {
-        return await handleDrugSearch(request, url, env, ctx);
-      }
+      if (url.pathname.startsWith("/v1/")) {
+        const deviceCheck = requireValidDeviceId(request);
+        if (!deviceCheck.ok) {
+          return deviceCheck.response;
+        }
+        const { deviceId } = deviceCheck;
 
-      if (url.pathname === "/v1/drugs/enrich" && request.method === "POST") {
-        return await handleDrugEnrich(request, env, ctx);
-      }
+        if (url.pathname === "/v1/drugs/search" && request.method === "GET") {
+          return await handleDrugSearch(request, url, env, ctx, deviceId);
+        }
 
-      if (url.pathname === "/v1/bag/parse" && request.method === "POST") {
-        return await handleBagParse(request, env, ctx, startedAt);
-      }
+        if (url.pathname === "/v1/drugs/enrich" && request.method === "POST") {
+          return await handleDrugEnrich(request, env, ctx, deviceId);
+        }
 
-      if (url.pathname === "/v1/ocr/corrections" && request.method === "POST") {
-        return await handleOcrCorrectionReport(request, env, ctx);
+        if (url.pathname === "/v1/bag/parse" && request.method === "POST") {
+          return await handleBagParse(request, env, ctx, startedAt, deviceId);
+        }
+
+        if (url.pathname === "/v1/ocr/corrections" && request.method === "POST") {
+          return await handleOcrCorrectionReport(request, env, ctx, deviceId);
+        }
+
+        return jsonResponse({ error: "not_found" }, 404);
       }
 
       return jsonResponse({ error: "not_found" }, 404);
@@ -290,7 +313,7 @@ export default {
           event: "unhandled_error",
           path: url.pathname,
           method: request.method,
-          error: err instanceof Error ? err.message : String(err),
+          error: redactMfdsError(err instanceof Error ? err.message : String(err)),
           latencyMs: Date.now() - startedAt,
         }),
       );
@@ -426,6 +449,7 @@ async function handleBagParse(
   env: WorkerEnv,
   ctx: ExecutionContext,
   startedAt: number,
+  deviceId: string,
 ): Promise<Response> {
   const contentLength = Number(request.headers.get("content-length") ?? "0");
   if (contentLength > MAX_BODY_CHARS) {
@@ -469,10 +493,9 @@ async function handleBagParse(
       : "image/jpeg";
 
   const ipRaw = request.headers.get("CF-Connecting-IP")?.trim() || "unknown-ip";
-  const devRaw = request.headers.get("X-Device-Id")?.trim() || "";
-  const hasValidDeviceId = /^[a-zA-Z0-9_-]{8,64}$/.test(devRaw);
+  const devHash = await sha256Hex(QUOTA_HASH_SALT + deviceId);
   const ipQuotaKey = `ip:${await sha256Hex(QUOTA_HASH_SALT + ipRaw)}`;
-  const devQuotaKey = hasValidDeviceId ? `dev:${await sha256Hex(QUOTA_HASH_SALT + devRaw)}` : null;
+  const devQuotaKey = `dev:${devHash}`;
   const kstDate = kstDateString(Date.now());
 
   const consumed: ConsumedQuota[] = [];
@@ -489,23 +512,21 @@ async function handleBagParse(
   }
   consumed.push({ key: ipQuotaKey, store: ipQuota.store });
 
-  if (devQuotaKey) {
-    const devQuota = await tryConsumeQuota(env.PILL_LIGHT_DB, devQuotaKey, kstDate, DAILY_SCAN_LIMIT);
-    if (!devQuota.allowed) {
-      ctx.waitUntil(rollbackQuota(env.PILL_LIGHT_DB, consumed, kstDate));
-      console.log(JSON.stringify({ event: "bag_parse_quota_exceeded", scope: "device", store: devQuota.store, kstDate }));
-      return jsonResponse(
-        {
-          error: "daily_quota_exceeded",
-          message: `오늘 무료 약봉투 스캔 한도(${DAILY_SCAN_LIMIT}회)를 모두 사용했어요.`,
-        },
-        429,
-      );
-    }
-    consumed.push({ key: devQuotaKey, store: devQuota.store });
+  const devQuota = await tryConsumeQuota(env.PILL_LIGHT_DB, devQuotaKey, kstDate, DAILY_SCAN_LIMIT);
+  if (!devQuota.allowed) {
+    ctx.waitUntil(rollbackQuota(env.PILL_LIGHT_DB, consumed, kstDate));
+    console.log(JSON.stringify({ event: "bag_parse_quota_exceeded", scope: "device", store: devQuota.store, kstDate }));
+    return jsonResponse(
+      {
+        error: "daily_quota_exceeded",
+        message: `오늘 무료 약봉투 스캔 한도(${DAILY_SCAN_LIMIT}회)를 모두 사용했어요.`,
+      },
+      429,
+    );
   }
+  consumed.push({ key: devQuotaKey, store: devQuota.store });
 
-  const shardSeed = devQuotaKey ?? ipQuotaKey;
+  const shardSeed = devQuotaKey;
   const wantsStream = (request.headers.get("accept") ?? "").includes("application/x-ndjson");
 
   if (!wantsStream) {
@@ -515,6 +536,7 @@ async function handleBagParse(
       ctx,
       startedAt,
       shardSeed,
+      deviceIdHash: devHash,
       cleanBase64,
       mimeType,
       consumed,
@@ -547,6 +569,7 @@ async function handleBagParse(
           ctx,
           startedAt,
           shardSeed,
+          deviceIdHash: devHash,
           cleanBase64,
           mimeType,
           consumed,
@@ -569,7 +592,7 @@ async function handleBagParse(
         console.error(
           JSON.stringify({
             event: "bag_parse_stream_error",
-            error: err instanceof Error ? err.message : String(err),
+            error: redactMfdsError(err instanceof Error ? err.message : String(err)),
           }),
         );
         await sendEvent({
@@ -605,6 +628,7 @@ type BagParsePipelineOutcome =
         drugDosages: ScannedDrugDosageDto[];
         contraindicationPairs: ContraindicationPairDto[];
         diagnostics: ParseDiagnosticsDto;
+        correctionToken?: string;
       };
     }
   | {
@@ -620,14 +644,27 @@ async function executeBagParsePipeline(params: {
   ctx: ExecutionContext;
   startedAt: number;
   shardSeed: string;
+  deviceIdHash: string;
   cleanBase64: string;
   mimeType: string;
   consumed: ConsumedQuota[];
   kstDate: string;
   onStatus?: (stage: "deep_scan") => Promise<void>;
 }): Promise<BagParsePipelineOutcome> {
-  const { request, env, ctx, startedAt, shardSeed, cleanBase64, mimeType, consumed, kstDate, onStatus } =
-    params;
+  const {
+    request,
+    env,
+    ctx,
+    startedAt,
+    shardSeed,
+    deviceIdHash,
+    cleanBase64,
+    mimeType,
+    consumed,
+    kstDate,
+    onStatus,
+  } = params;
+  const pass1StartedAt = Date.now();
   const routeOutcome = await extractWithGeoRouting(
     request,
     env,
@@ -637,6 +674,9 @@ async function executeBagParsePipeline(params: {
     "fast",
     18_000,
   );
+  const geminiPass1Ms = Date.now() - pass1StartedAt;
+  let geminiPass2Ms = 0;
+  let enrichMs = 0;
   if (!routeOutcome.extracted) {
     ctx.waitUntil(rollbackQuota(env.PILL_LIGHT_DB, consumed, kstDate));
     console.error(
@@ -645,6 +685,7 @@ async function executeBagParsePipeline(params: {
         colo: routeOutcome.colo,
         usedProxy: routeOutcome.usedProxy,
         lastHttpStatus: routeOutcome.lastHttpStatus,
+        geminiPass1Ms,
         latencyMs: Date.now() - startedAt,
       }),
     );
@@ -662,11 +703,16 @@ async function executeBagParsePipeline(params: {
   let alreadyEscalated = false;
   let modelUsedLabel = extracted.model;
 
-  // Escalation Trigger 1: 0 drugs detected in fast pass -> retry once with accurate tier
-  if (uniqueNames.length === 0 && Date.now() - startedAt < 18_000) {
+  // Escalation Trigger 1: 0 drugs detected on a valid pharmacy bag in fast pass -> retry once with accurate tier
+  if (
+    uniqueNames.length === 0 &&
+    extracted.result.is_pharmacy_bag === true &&
+    Date.now() - startedAt < 18_000
+  ) {
     alreadyEscalated = true;
     await onStatus?.("deep_scan");
     const pass2Budget = Math.min(15_000, 30_000 - (Date.now() - startedAt));
+    const pass2StartedAt = Date.now();
     const pass2Route = await extractWithGeoRouting(
       request,
       env,
@@ -676,6 +722,7 @@ async function executeBagParsePipeline(params: {
       "accurate",
       pass2Budget,
     );
+    geminiPass2Ms += Date.now() - pass2StartedAt;
     if (pass2Route.extracted) {
       const pass2Verification = verifyExtractedDrugs(pass2Route.extracted.result);
       const pass2Names = pass2Verification.acceptedNames.slice(0, MAX_DRUGS_PER_BAG);
@@ -701,6 +748,10 @@ async function executeBagParsePipeline(params: {
       JSON.stringify({
         event: "bag_parse_no_drugs",
         model: modelUsedLabel,
+        isPharmacyBag: extracted.result.is_pharmacy_bag,
+        visibleTextLen: (extracted.result.visible_text ?? "").length,
+        geminiPass1Ms,
+        geminiPass2Ms,
         rawCandidateCount: verification.rawCandidateCount,
         droppedCautionCount: verification.droppedCautionCount,
         droppedUngroundedCount: verification.droppedUngroundedCount,
@@ -717,11 +768,13 @@ async function executeBagParsePipeline(params: {
 
   const typoBudget: TypoBudget = { remaining: 2, subrequestRemaining: 38 };
   const durReadyFlags = await loadDurReadyFlags(env.PILL_LIGHT_DB);
+  const enrichPass1StartedAt = Date.now();
   let enrichedResults = await mapWithConcurrency(
     uniqueNames,
     3,
     (name) => resolveAndEnrichDrug(name, env, typoBudget, false, durReadyFlags),
   );
+  enrichMs += Date.now() - enrichPass1StartedAt;
 
   // Escalation Trigger 2: >=1 unmatched ocr_* drug or dropped ungrounded candidate -> retry once with accurate tier, reusing matched Pass 1 results
   const pass1MatchedCount = enrichedResults.filter((r) => !r.drug.itemSeq.startsWith("ocr_")).length;
@@ -742,78 +795,82 @@ async function executeBagParsePipeline(params: {
     if (!consumeSubrequestBudget(typoBudget, 2)) {
       console.log(JSON.stringify({ event: "bag_parse_escalation_skipped", reason: "subrequest_budget" }));
     } else {
-    const pass2Route = await extractWithGeoRouting(
-      request,
-      env,
-      shardSeed,
-      cleanBase64,
-      mimeType,
-      "accurate",
-      pass2Budget,
-      unmatchedFocusNames,
-    );
-    if (pass2Route.extracted) {
-      const pass2Verification = verifyExtractedDrugs(pass2Route.extracted.result);
-      const pass2Names = pass2Verification.acceptedNames.slice(0, MAX_DRUGS_PER_BAG);
-      if (pass2Names.length > 0) {
-        const matchedByStem = new Map<string, (typeof enrichedResults)[number]>();
-        const failedByRawName = new Map<string, (typeof enrichedResults)[number]>();
-        for (let i = 0; i < enrichedResults.length; i += 1) {
-          const r = enrichedResults[i];
-          const rawKey = (uniqueNames[i] ?? "").replace(/\s+/g, "").toUpperCase();
-          if (r.drug.itemSeq.startsWith("ocr_")) {
-            // Only cache permanent unmatched misses; transient MFDS failures must retry in Pass 2.
-            if (!r.hadMfdsFailure && rawKey && !failedByRawName.has(rawKey)) failedByRawName.set(rawKey, r);
-            continue;
+      const pass2StartedAt = Date.now();
+      const pass2Route = await extractWithGeoRouting(
+        request,
+        env,
+        shardSeed,
+        cleanBase64,
+        mimeType,
+        "accurate",
+        pass2Budget,
+        unmatchedFocusNames,
+      );
+      geminiPass2Ms += Date.now() - pass2StartedAt;
+      if (pass2Route.extracted) {
+        const pass2Verification = verifyExtractedDrugs(pass2Route.extracted.result);
+        const pass2Names = pass2Verification.acceptedNames.slice(0, MAX_DRUGS_PER_BAG);
+        if (pass2Names.length > 0) {
+          const matchedByStem = new Map<string, (typeof enrichedResults)[number]>();
+          const failedByRawName = new Map<string, (typeof enrichedResults)[number]>();
+          for (let i = 0; i < enrichedResults.length; i += 1) {
+            const r = enrichedResults[i];
+            const rawKey = (uniqueNames[i] ?? "").replace(/\s+/g, "").toUpperCase();
+            if (r.drug.itemSeq.startsWith("ocr_")) {
+              // Only cache permanent unmatched misses; transient MFDS failures must retry in Pass 2.
+              if (!r.hadMfdsFailure && rawKey && !failedByRawName.has(rawKey)) failedByRawName.set(rawKey, r);
+              continue;
+            }
+            const rawStem = extractCoreProductStem(uniqueNames[i] ?? "");
+            const drugStem = extractCoreProductStem(r.drug.name);
+            if (rawStem.length >= 2 && !matchedByStem.has(rawStem)) matchedByStem.set(rawStem, r);
+            if (drugStem.length >= 2 && !matchedByStem.has(drugStem)) matchedByStem.set(drugStem, r);
           }
-          const rawStem = extractCoreProductStem(uniqueNames[i] ?? "");
-          const drugStem = extractCoreProductStem(r.drug.name);
-          if (rawStem.length >= 2 && !matchedByStem.has(rawStem)) matchedByStem.set(rawStem, r);
-          if (drugStem.length >= 2 && !matchedByStem.has(drugStem)) matchedByStem.set(drugStem, r);
-        }
 
-        const pass2Results = await mapWithConcurrency(
-          pass2Names,
-          3,
-          async (name) => {
-            const stem = extractCoreProductStem(name);
-            const reused = stem.length >= 2 ? matchedByStem.get(stem) : undefined;
-            if (reused) return reused;
-            const rawKey = name.replace(/\s+/g, "").toUpperCase();
-            const failedReused = rawKey ? failedByRawName.get(rawKey) : undefined;
-            if (failedReused) return failedReused;
-            return resolveAndEnrichDrug(name, env, typoBudget, false, durReadyFlags);
-          },
-        );
+          const enrichPass2StartedAt = Date.now();
+          const pass2Results = await mapWithConcurrency(
+            pass2Names,
+            3,
+            async (name) => {
+              const stem = extractCoreProductStem(name);
+              const reused = stem.length >= 2 ? matchedByStem.get(stem) : undefined;
+              if (reused) return reused;
+              const rawKey = name.replace(/\s+/g, "").toUpperCase();
+              const failedReused = rawKey ? failedByRawName.get(rawKey) : undefined;
+              if (failedReused) return failedReused;
+              return resolveAndEnrichDrug(name, env, typoBudget, false, durReadyFlags);
+            },
+          );
+          enrichMs += Date.now() - enrichPass2StartedAt;
 
-        const pass2MatchedCount = pass2Results.filter((r) => !r.drug.itemSeq.startsWith("ocr_")).length;
-        const pass2UnmatchedCount = pass2Results.length - pass2MatchedCount;
-        const improved =
-          pass2MatchedCount > pass1MatchedCount ||
-          (pass2MatchedCount === pass1MatchedCount && pass2UnmatchedCount < pass1UnmatchedCount);
+          const pass2MatchedCount = pass2Results.filter((r) => !r.drug.itemSeq.startsWith("ocr_")).length;
+          const pass2UnmatchedCount = pass2Results.length - pass2MatchedCount;
+          const improved =
+            pass2MatchedCount > pass1MatchedCount ||
+            (pass2MatchedCount === pass1MatchedCount && pass2UnmatchedCount < pass1UnmatchedCount);
 
-        console.log(
-          JSON.stringify({
-            event: "bag_parse_escalated",
-            trigger: escalationTrigger,
-            adopted: improved,
-            modelUsed: `${extracted.model}->${pass2Route.extracted.model}`,
-            pass1MatchedCount,
-            pass1UnmatchedCount,
-            pass2MatchedCount,
-            pass2UnmatchedCount,
-          }),
-        );
+          console.log(
+            JSON.stringify({
+              event: "bag_parse_escalated",
+              trigger: escalationTrigger,
+              adopted: improved,
+              modelUsed: `${extracted.model}->${pass2Route.extracted.model}`,
+              pass1MatchedCount,
+              pass1UnmatchedCount,
+              pass2MatchedCount,
+              pass2UnmatchedCount,
+            }),
+          );
 
-        if (improved) {
-          modelUsedLabel = `${extracted.model}->${pass2Route.extracted.model}`;
-          extracted = pass2Route.extracted;
-          verification = pass2Verification;
-          uniqueNames = pass2Names;
-          enrichedResults = pass2Results;
+          if (improved) {
+            modelUsedLabel = `${extracted.model}->${pass2Route.extracted.model}`;
+            extracted = pass2Route.extracted;
+            verification = pass2Verification;
+            uniqueNames = pass2Names;
+            enrichedResults = pass2Results;
+          }
         }
       }
-    }
     }
   }
 
@@ -890,11 +947,11 @@ async function executeBagParsePipeline(params: {
     const r = enrichedResults[idx];
     const rawName = (uniqueNames[idx] ?? r.drug.name).trim();
     if (!rawName) continue;
-    if (r.typoCorrection) {
+    if (r.typoCorrection && !isLikelyPiiOrNonDrugName(r.typoCorrection.rawName)) {
       ocrCorrections.push(r.typoCorrection);
     }
     const strippedQuery = stripDosageSuffix(rawName);
-    if (r.drug.itemSeq.startsWith("ocr_")) {
+    if (r.drug.itemSeq.startsWith("ocr_") && !isLikelyPiiOrNonDrugName(rawName)) {
       unmatchedEntries.push({
         rawName,
         strippedQuery,
@@ -1002,9 +1059,19 @@ async function executeBagParsePipeline(params: {
     JSON.stringify({
       event: "bag_parse_classification",
       ...diagnostics,
+      colo: routeOutcome.colo,
+      usedProxy: routeOutcome.usedProxy,
+      geminiPass1Ms,
+      geminiPass2Ms,
+      enrichMs,
       contraindicationCount: pairMap.size,
     }),
   );
+
+  const correctionToken = await issueCorrectionToken(env.CORRECTION_SIGNING_SECRET, deviceIdHash, [
+    ...drugs.map((d) => d.name),
+    ...uniqueNames,
+  ]);
 
   return {
     ok: true,
@@ -1016,6 +1083,7 @@ async function executeBagParsePipeline(params: {
       drugDosages,
       contraindicationPairs: Array.from(pairMap.values()),
       diagnostics,
+      ...(correctionToken ? { correctionToken } : {}),
     },
   };
 }
@@ -1025,7 +1093,9 @@ async function handleDrugSearch(
   url: URL,
   env: WorkerEnv,
   ctx: ExecutionContext,
+  _deviceId: string,
 ): Promise<Response> {
+
   const q = (url.searchParams.get("q") ?? "").normalize("NFC").trim().slice(0, 40);
   if (!q) {
     return jsonResponse({ items: [] }, 200);
@@ -1033,10 +1103,16 @@ async function handleDrugSearch(
   const cleanedQ = stripDosageSuffix(q).slice(0, 40);
   const effectiveQ = cleanedQ.length >= 2 ? cleanedQ : q;
   const compactQ = effectiveQ.replace(/\s+/g, "");
-  // Require at least 2 chars before spending D1 quota writes or broad range scans
+  // Require at least 2 chars before spending D1 reads or broad range scans
   if (Array.from(compactQ).length < 2) {
     return jsonResponse({ items: [] }, 200);
   }
+
+  const cacheKey = buildEdgeCacheKey(request.url, "/drugs/search", {
+    q: effectiveQ.replace(/\s+/g, " ").toUpperCase(),
+  });
+  const cachedRes = await matchEdgeCache(cacheKey);
+  if (cachedRes) return cachedRes;
 
   const ipRaw = request.headers.get("CF-Connecting-IP")?.trim() || "unknown-ip";
   const ipHash = await sha256Hex(QUOTA_HASH_SALT + ipRaw);
@@ -1046,21 +1122,21 @@ async function handleDrugSearch(
     return jsonResponse({ error: "daily_quota_exceeded", items: [] }, 429);
   }
 
+  let d1SearchOk = true;
   const qBounds = prefixRangeBounds(effectiveQ);
+  const isChoseongOnly = /^[ㄱ-ㅎ\s]+$/.test(effectiveQ);
   const rows: DrugRow[] = [];
   if (qBounds) {
-    await runD1Read("drugs_search", async () => {
+    const d1Res = await runD1ReadSafe("drugs_search", async () => {
+      const rangeClause = isChoseongOnly
+        ? "choseong >= ?1 AND choseong < ?2"
+        : "item_name >= ?1 AND item_name < ?2";
       const prefixRes = await env.PILL_LIGHT_DB.prepare(
         `SELECT item_seq, item_name, ingr_code, ingr_name, efficacy_group, one_line_efficacy,
                 caution_tag, pill_image_url, is_extended_release, catalog_revision, updated_at
          FROM drugs
-         WHERE (item_name >= ?1 AND item_name < ?2)
-            OR (choseong >= ?1 AND choseong < ?2)
+         WHERE ${rangeClause}
          ORDER BY
-           CASE
-             WHEN item_name >= ?1 AND item_name < ?2 THEN 0
-             ELSE 1
-           END,
            CASE
              WHEN ingr_code IS NOT NULL AND ingr_code NOT LIKE 'MFDS_%' AND ingr_code NOT LIKE 'OCR_%' THEN 0
              ELSE 1
@@ -1072,38 +1148,13 @@ async function handleDrugSearch(
         .bind(qBounds.lower, qBounds.upper)
         .all<DrugRow>();
 
-      rows.push(...(prefixRes.results ?? []));
-      if (rows.length < 5 && effectiveQ.length >= 2) {
-        const escaped = escapeLikePattern(effectiveQ);
-        const escapedCompact = escapeLikePattern(compactQ);
-        const containsRes = await env.PILL_LIGHT_DB.prepare(
-          `SELECT item_seq, item_name, ingr_code, ingr_name, efficacy_group, one_line_efficacy,
-                  caution_tag, pill_image_url, is_extended_release, catalog_revision, updated_at
-           FROM drugs
-           WHERE item_name LIKE ?1 ESCAPE '\\'
-              OR choseong LIKE ?1 ESCAPE '\\'
-              OR REPLACE(item_name, ' ', '') LIKE ?2 ESCAPE '\\'
-              OR ingr_name LIKE ?1 ESCAPE '\\'
-           ORDER BY
-             CASE
-               WHEN ingr_code IS NOT NULL AND ingr_code NOT LIKE 'MFDS_%' AND ingr_code NOT LIKE 'OCR_%' THEN 0
-               ELSE 1
-             END,
-             updated_at DESC,
-             LENGTH(item_name) ASC
-           LIMIT 20`,
-        )
-          .bind(`%${escaped}%`, `%${escapedCompact}%`)
-          .all<DrugRow>();
-        const seenRowSeq = new Set(rows.map((r) => r.item_seq));
-        for (const r of containsRes.results ?? []) {
-          if (!seenRowSeq.has(r.item_seq)) {
-            seenRowSeq.add(r.item_seq);
-            rows.push(r);
-          }
-        }
-      }
+      return prefixRes.results ?? [];
     });
+    if (d1Res.ok) {
+      rows.push(...d1Res.value);
+    } else {
+      d1SearchOk = false;
+    }
   }
 
   const items: DrugSummaryDto[] = rows
@@ -1123,10 +1174,11 @@ async function handleDrugSearch(
         }
       }
     } catch (err) {
+      d1SearchOk = false;
       console.error(
         JSON.stringify({
           event: "drug_master_search_error",
-          error: err instanceof Error ? err.message : String(err),
+          error: redactMfdsError(err instanceof Error ? err.message : String(err)),
         }),
       );
     }
@@ -1140,6 +1192,8 @@ async function handleDrugSearch(
   const needMfdsSupplements = supplementCount === 0;
 
   // On-demand MFDS lookup for full Hangul queries when D1 cache + drug_master have few matches
+  let medicineMfdsFailed = false;
+  let supplementMfdsFailed = false;
   if ((needMfdsMedicines || needMfdsSupplements) && /[가-힣]{2,}/.test(effectiveQ) && env.MFDS_SERVICE_KEY) {
     const upstreamAllowed = tryConsumeMemoryQuota(
       `search_ip:${ipHash}`,
@@ -1147,21 +1201,27 @@ async function handleDrugSearch(
       DAILY_IP_SEARCH_UPSTREAM_LIMIT,
     );
     if (!upstreamAllowed) {
+      if (needMfdsMedicines) medicineMfdsFailed = true;
+      if (needMfdsSupplements) supplementMfdsFailed = true;
       console.log(JSON.stringify({ event: "drug_search_upstream_quota_exceeded", store: "memory", kstDate }));
     } else {
-      const [mfdsPillItems, mfdsEasyDrugItems, mfdsDurItems, mfdsPermitItems, mfdsHealthFoodItems] =
+      const emptyResult: MfdsSearchResult = { items: [], failed: false };
+      const [pillRes, easyDrugRes, durRes, permitRes, healthFoodRes] =
         await Promise.all([
-          needMfdsMedicines ? searchMfdsPillsByName(env.MFDS_SERVICE_KEY, effectiveQ, 8) : Promise.resolve([]),
-          needMfdsMedicines ? searchMfdsEasyDrugsByName(env.MFDS_SERVICE_KEY, effectiveQ, 8) : Promise.resolve([]),
-          needMfdsMedicines ? searchMfdsDurDrugsByName(env.MFDS_SERVICE_KEY, effectiveQ, 8) : Promise.resolve([]),
-          needMfdsMedicines ? searchMfdsProductPermitByName(env.MFDS_SERVICE_KEY, effectiveQ, 8) : Promise.resolve([]),
-          needMfdsSupplements ? searchMfdsHealthFoodsByName(env.MFDS_SERVICE_KEY, effectiveQ, 8) : Promise.resolve([]),
+          needMfdsMedicines ? searchMfdsPillsByName(env.MFDS_SERVICE_KEY, effectiveQ, 8) : Promise.resolve(emptyResult),
+          needMfdsMedicines ? searchMfdsEasyDrugsByName(env.MFDS_SERVICE_KEY, effectiveQ, 8) : Promise.resolve(emptyResult),
+          needMfdsMedicines ? searchMfdsDurDrugsByName(env.MFDS_SERVICE_KEY, effectiveQ, 8) : Promise.resolve(emptyResult),
+          needMfdsMedicines ? searchMfdsProductPermitByName(env.MFDS_SERVICE_KEY, effectiveQ, 8) : Promise.resolve(emptyResult),
+          needMfdsSupplements ? searchMfdsHealthFoodsByName(env.MFDS_SERVICE_KEY, effectiveQ, 8) : Promise.resolve(emptyResult),
         ]);
+      medicineMfdsFailed = pillRes.failed || easyDrugRes.failed || durRes.failed || permitRes.failed;
+      supplementMfdsFailed = healthFoodRes.failed;
+      const mfdsHealthFoodItems = healthFoodRes.items;
       const mergedMedicines = mergeDrugResultsByItemSeq([
-        ...mfdsPillItems,
-        ...mfdsEasyDrugItems,
-        ...mfdsDurItems,
-        ...mfdsPermitItems,
+        ...pillRes.items,
+        ...easyDrugRes.items,
+        ...durRes.items,
+        ...permitRes.items,
       ]);
       const combinedRemote: DrugSummaryDto[] = [];
       const maxLen = Math.max(mergedMedicines.length, mfdsHealthFoodItems.length);
@@ -1196,14 +1256,25 @@ async function handleDrugSearch(
     }
   }
 
-  return jsonResponse({ items: items.slice(0, 20) }, 200);
+  const finalItems = items.slice(0, 20);
+  const canCacheSearch =
+    d1SearchOk &&
+    finalItems.length > 0 &&
+    !medicineMfdsFailed &&
+    (!needMfdsSupplements || !supplementMfdsFailed);
+  if (canCacheSearch) {
+    putEdgeCache(ctx, cacheKey, { items: finalItems }, SEARCH_CACHE_TTL_SECONDS);
+  }
+  return jsonResponse({ items: finalItems }, 200);
 }
 
 async function handleDrugEnrich(
   request: Request,
   env: WorkerEnv,
   ctx: ExecutionContext,
+  _deviceId: string,
 ): Promise<Response> {
+
   const contentLength = Number(request.headers.get("content-length") ?? "0");
   if (contentLength > MAX_SMALL_JSON_CHARS) {
     return jsonResponse({ error: "payload_too_large" }, 413);
@@ -1229,6 +1300,13 @@ async function handleDrugEnrich(
     return jsonResponse({ error: "missing_name" }, 400);
   }
 
+  const cacheKey = buildEdgeCacheKey(request.url, "/drugs/enrich", {
+    seq: itemSeq,
+    name: name.replace(/\s+/g, " ").toUpperCase(),
+  });
+  const cachedRes = await matchEdgeCache(cacheKey);
+  if (cachedRes) return cachedRes;
+
   const ipRaw = request.headers.get("CF-Connecting-IP")?.trim() || "unknown-ip";
   const ipHash = await sha256Hex(QUOTA_HASH_SALT + ipRaw);
   const kstDate = kstDateString(Date.now());
@@ -1241,7 +1319,7 @@ async function handleDrugEnrich(
 
   // Fast path: verified fresh row in D1 -> 0 MFDS calls, 0 D1 writes
   if (itemSeq) {
-    const cached = await runD1Read("enrich_fast_path", () =>
+    const cachedRead = await runD1ReadSafe("enrich_fast_path", () =>
       env.PILL_LIGHT_DB.prepare(
         `SELECT item_seq, item_name, ingr_code, ingr_name, efficacy_group, one_line_efficacy,
                 caution_tag, pill_image_url, is_extended_release, catalog_revision, updated_at
@@ -1252,20 +1330,29 @@ async function handleDrugEnrich(
         .bind(itemSeq)
         .first<DrugRow>(),
     );
+    const cached = cachedRead.ok ? cachedRead.value : null;
 
     if (
       cached &&
       !isExportOnlyDrugName(cached.item_name) &&
+      isVerifiedProductNameMatch(name, cached.item_name) &&
       isCacheFresh(cached.updated_at) &&
       hasVerifiedDurIngredient(cached.ingr_code) &&
       !isLegacyBroadEfficacyGroup(cached.efficacy_group)
     ) {
       const dto = rowToDrugDto(cached);
-      const cachedPairs =
-        (await runD1Read("enrich_fast_path_dur_rules", () =>
-          fetchCachedContraindications(env.PILL_LIGHT_DB, [dto.ingredientCode]),
-        )) ?? [];
-      return jsonResponse({ drug: dto, contraindicationPairs: cachedPairs }, 200);
+      const durRes = await runD1ReadSafe("enrich_fast_path_dur_rules", () =>
+        fetchCachedContraindications(env.PILL_LIGHT_DB, [dto.ingredientCode]),
+      );
+      const payload = {
+        drug: dto,
+        contraindicationPairs: durRes.ok ? durRes.value : [],
+      };
+      // Never cache an empty DUR result caused by a transient D1 failure.
+      if (durRes.ok) {
+        putEdgeCache(ctx, cacheKey, payload, ENRICH_CACHE_TTL_SECONDS);
+      }
+      return jsonResponse(payload, 200);
     }
   }
 
@@ -1288,40 +1375,38 @@ async function handleDrugEnrich(
       upsertDrugsToD1(env.PILL_LIGHT_DB, [enriched.drug]),
     );
   }
-  if (enriched.typoCorrection) {
+  if (enriched.typoCorrection && !isLikelyPiiOrNonDrugName(enriched.typoCorrection.rawName)) {
     const correction = enriched.typoCorrection;
     runBackgroundD1Write(ctx, "record_ocr_corrections", () =>
       recordOcrCorrectionsToD1(env.PILL_LIGHT_DB, [correction]),
     );
   }
 
+  let durRulesReadOk = true;
   const pairMap = new Map<string, ContraindicationPairDto>();
   const enrichedCodes = splitDurIngredientCodes(enriched.drug.ingredientCode);
   if (enrichedCodes.length > 0) {
-    try {
-      const cachedPairs = await fetchCachedContraindications(env.PILL_LIGHT_DB, enrichedCodes);
-      for (const pair of cachedPairs) {
+    const durRes = await runD1ReadSafe("enrich_dur_rules", () =>
+      fetchCachedContraindications(env.PILL_LIGHT_DB, enrichedCodes),
+    );
+    if (durRes.ok) {
+      for (const pair of durRes.value) {
         const normalized = normalizePair(pair);
         pairMap.set(`${normalized.codeA}|${normalized.codeB}`, normalized);
       }
-    } catch (err) {
-      console.error(
-        JSON.stringify({
-          event: "d1_read_skipped",
-          op: "enrich_dur_rules",
-          error: err instanceof Error ? err.message : String(err),
-        }),
-      );
+    } else {
+      durRulesReadOk = false;
     }
   }
 
-  return jsonResponse(
-    {
-      drug: enriched.drug,
-      contraindicationPairs: Array.from(pairMap.values()),
-    },
-    200,
-  );
+  const payload = {
+    drug: enriched.drug,
+    contraindicationPairs: Array.from(pairMap.values()),
+  };
+  if (durRulesReadOk && !enriched.drug.itemSeq.startsWith("ocr_") && !enriched.hadMfdsFailure) {
+    putEdgeCache(ctx, cacheKey, payload, ENRICH_CACHE_TTL_SECONDS);
+  }
+  return jsonResponse(payload, 200);
 }
 
 interface ConsumedQuota {
@@ -1334,18 +1419,21 @@ interface QuotaConsumeResult {
   store: "d1" | "memory";
 }
 
-async function runD1Read<T>(op: string, fn: () => Promise<T>): Promise<T | null> {
+async function runD1ReadSafe<T>(
+  op: string,
+  fn: () => Promise<T>,
+): Promise<{ ok: true; value: T } | { ok: false }> {
   try {
-    return await fn();
+    return { ok: true, value: await fn() };
   } catch (err) {
     console.error(
       JSON.stringify({
         event: "d1_read_skipped",
         op,
-        error: err instanceof Error ? err.message : String(err),
+        error: redactMfdsError(err instanceof Error ? err.message : String(err)),
       }),
     );
-    return null;
+    return { ok: false };
   }
 }
 
@@ -1582,7 +1670,7 @@ async function extractPrescriptionWithGemini(
       : "";
 
   const prompt =
-    "1) 이 사진이 실제로 글자가 읽히는 한국 약국 약봉투·처방전 사진인지 is_pharmacy_bag(boolean)로 판별하세요. 빈 이미지·흐린 사진·약봉투가 아닌 사진이면 반드시 false로 하고 drugs를 빈 배열로 반환하세요.\n" +
+    "1) 이 사진이 한국 약국 약봉투·처방전(흐리거나 일부만 보여도 약봉투·처방전으로 판단되면 포함)인지 is_pharmacy_bag(boolean)로 판별하세요. 빈 화면·풍경·음식·인물·일반 영수증 등 명백히 약봉투가 아닌 사진일 때만 false로 하고 drugs를 빈 배열로 반환하세요. 약봉투이지만 흐려서 글자가 안 읽히면 is_pharmacy_bag는 true로 두고 drugs만 빈 배열로 반환하세요.\n" +
     "2) 사진에서 실제로 눈에 보이는 인쇄 글자만 추측 없이 visible_text에 그대로 전사하세요.\n" +
     `3) 조제된 의약품 목록을 drugs 배열에 추출하세요. 각 항목은 printed_name(약품명 줄에 인쇄된 제품명과 용량만 적고 아랫줄의 성분명·성분함량이나 수량 '1정/1캡슐'은 이어 붙이지 마세요), evidence_line(해당 약 이름이 적힌 visible_text의 원본 한 줄 그대로), bag_guidance(해당 약 옆이나 아래에 인쇄된 효능·복약안내 문구 그대로, 없으면 빈 문자열 ""), daily_count(해당 약 행에 적힌 1일 복용 횟수 ${MIN_DAILY_COUNT}~${MAX_DAILY_COUNT}, 안 보이면 0), total_days(해당 약 행에 적힌 총 투약 일수 ${MIN_TOTAL_DAYS}~${MAX_TOTAL_DAYS}, '4주분'이면 28 환산, 안 보이면 0), source_section(PRESCRIBED_LIST | CAUTION_NOTE | INGREDIENT_DESC | OTHER), is_uncertain(흐리거나 추측이 섞였으면 true)을 채우세요.\n` +
     `4) 1일 복용 횟수(daily_count, ${MIN_DAILY_COUNT}~${MAX_DAILY_COUNT}, 안 보이면 ${DEFAULT_DAILY_COUNT}), 총 투약 일수(total_days, ${MIN_TOTAL_DAYS}~${MAX_TOTAL_DAYS}, '4주분'이면 28처럼 일수로 환산, 안 보이면 ${DEFAULT_TOTAL_DAYS}), 복용 시점(meal_relation, 안 보이면 '식후 30분')을 추출하세요.` +
@@ -2215,16 +2303,21 @@ async function tryRecoverSingleCharOcrTypo(
   return null;
 }
 
+interface MfdsSearchResult {
+  items: DrugSummaryDto[];
+  failed: boolean;
+}
+
 async function searchMfdsPillsByName(
   serviceKey: string,
   query: string,
   limit: number,
-): Promise<DrugSummaryDto[]> {
+): Promise<MfdsSearchResult> {
   const svcKey = encodeServiceKey(serviceKey);
   const url =
     `https://apis.data.go.kr/1471000/MdcinGrnIdntfcInfoService03/getMdcinGrnIdntfcInfoList03` +
     `?serviceKey=${svcKey}&pageNo=1&numOfRows=${limit}&item_name=${encodeURIComponent(query)}&type=json`;
-  const { items } = await fetchMfdsItems(url, 5000, "pill_search");
+  const { items, failed } = await fetchMfdsItems(url, 5000, "pill_search");
   const out: DrugSummaryDto[] = [];
   for (const item of items) {
     const itemSeq = str(item.ITEM_SEQ);
@@ -2247,19 +2340,19 @@ async function searchMfdsPillsByName(
       catalogRevision: str(item.CHANGE_DATE) || null,
     });
   }
-  return out;
+  return { items: out, failed };
 }
 
 async function searchMfdsEasyDrugsByName(
   serviceKey: string,
   query: string,
   limit: number,
-): Promise<DrugSummaryDto[]> {
+): Promise<MfdsSearchResult> {
   const svcKey = encodeServiceKey(serviceKey);
   const url =
     `https://apis.data.go.kr/1471000/DrbEasyDrugInfoService/getDrbEasyDrugList` +
     `?serviceKey=${svcKey}&itemName=${encodeURIComponent(query)}&pageNo=1&numOfRows=${limit}&type=json`;
-  const { items } = await fetchMfdsItems(url, 5000, "easy_drug_search");
+  const { items, failed } = await fetchMfdsItems(url, 5000, "easy_drug_search");
   const out: DrugSummaryDto[] = [];
   for (const item of items) {
     const itemSeq = str(item.itemSeq) || str(item.ITEM_SEQ);
@@ -2281,19 +2374,19 @@ async function searchMfdsEasyDrugsByName(
       catalogRevision: str(item.updateDe) || str(item.UPDATE_DE) || null,
     });
   }
-  return out;
+  return { items: out, failed };
 }
 
 async function searchMfdsDurDrugsByName(
   serviceKey: string,
   query: string,
   limit: number,
-): Promise<DrugSummaryDto[]> {
+): Promise<MfdsSearchResult> {
   const svcKey = encodeServiceKey(serviceKey);
   const url =
     `https://apis.data.go.kr/1471000/DURPrdlstInfoService03/getDurPrdlstInfoList03` +
     `?serviceKey=${svcKey}&itemName=${encodeURIComponent(query)}&pageNo=1&numOfRows=${limit}&type=json`;
-  const { items } = await fetchMfdsItems(url, 5000, "dur_search");
+  const { items, failed } = await fetchMfdsItems(url, 5000, "dur_search");
   const out: DrugSummaryDto[] = [];
   for (const item of items) {
     const itemSeq = str(item.ITEM_SEQ);
@@ -2317,19 +2410,19 @@ async function searchMfdsDurDrugsByName(
       catalogRevision: str(item.CHANGE_DATE) || null,
     });
   }
-  return out;
+  return { items: out, failed };
 }
 
 async function searchMfdsProductPermitByName(
   serviceKey: string,
   query: string,
   limit: number,
-): Promise<DrugSummaryDto[]> {
+): Promise<MfdsSearchResult> {
   const svcKey = encodeServiceKey(serviceKey);
   const url =
     `https://apis.data.go.kr/1471000/DrugPrdtPrmsnInfoService08/getDrugPrdtPrmsnInq08` +
     `?serviceKey=${svcKey}&item_name=${encodeURIComponent(query)}&pageNo=1&numOfRows=${limit}&type=json`;
-  const { items } = await fetchMfdsItems(url, 5000, "permit_search");
+  const { items, failed } = await fetchMfdsItems(url, 5000, "permit_search");
   const out: DrugSummaryDto[] = [];
   for (const item of items) {
     const cancelDate = str(item.CANCEL_DATE);
@@ -2361,7 +2454,7 @@ async function searchMfdsProductPermitByName(
       catalogRevision: str(item.ITEM_PERMIT_DATE) || null,
     });
   }
-  return out;
+  return { items: out, failed };
 }
 
 function mergeDrugResultsByItemSeq(candidates: DrugSummaryDto[]): DrugSummaryDto[] {
@@ -2402,12 +2495,12 @@ async function searchMfdsHealthFoodsByName(
   serviceKey: string,
   query: string,
   limit: number,
-): Promise<DrugSummaryDto[]> {
+): Promise<MfdsSearchResult> {
   const svcKey = encodeServiceKey(serviceKey);
   const url =
     `https://apis.data.go.kr/1471000/HtfsInfoService03/getHtfsList01` +
     `?serviceKey=${svcKey}&Prduct=${encodeURIComponent(query)}&pageNo=1&numOfRows=${limit}&type=json`;
-  const { items } = await fetchMfdsItems(url, 5000, "htfs_search");
+  const { items, failed } = await fetchMfdsItems(url, 5000, "htfs_search");
   const out: DrugSummaryDto[] = [];
   for (const item of items) {
     const reportNo = str(item.STTEMNT_NO) || str(item.PRDLST_REPORT_NO);
@@ -2436,7 +2529,7 @@ async function searchMfdsHealthFoodsByName(
       catalogRevision: str(item.REGIST_DT) || str(item.PRMS_DT) || null,
     });
   }
-  return out;
+  return { items: out, failed };
 }
 
 async function fetchMfdsItems(
@@ -2579,6 +2672,7 @@ async function handleOcrCorrectionReport(
   request: Request,
   env: WorkerEnv,
   ctx: ExecutionContext,
+  deviceId: string,
 ): Promise<Response> {
   const contentLength = Number(request.headers.get("content-length") ?? "0");
   if (contentLength > MAX_SMALL_JSON_CHARS) {
@@ -2601,12 +2695,15 @@ async function handleOcrCorrectionReport(
     rawName?: unknown;
     matchedItemSeq?: unknown;
     matchedName?: unknown;
+    correctionToken?: unknown;
   };
-  const rawName = typeof body.rawName === "string" ? body.rawName.trim().slice(0, 80) : "";
+  const rawName = typeof body.rawName === "string" ? body.rawName.normalize("NFC").trim().slice(0, 80) : "";
   const matchedItemSeq =
     typeof body.matchedItemSeq === "string" ? body.matchedItemSeq.trim().slice(0, 40) : "";
   const matchedName =
-    typeof body.matchedName === "string" ? body.matchedName.trim().slice(0, 80) : "";
+    typeof body.matchedName === "string" ? body.matchedName.normalize("NFC").trim().slice(0, 80) : "";
+  const correctionToken =
+    typeof body.correctionToken === "string" ? body.correctionToken.trim() : "";
 
   if (
     rawName.length < 2 ||
@@ -2617,8 +2714,19 @@ async function handleOcrCorrectionReport(
   ) {
     return jsonResponse({ error: "invalid_correction" }, 400);
   }
-  if (rawName === matchedName) {
+  if (rawName === matchedName || isLikelyPiiOrNonDrugName(rawName)) {
     return jsonResponse({ ok: true, ignored: true }, 200);
+  }
+
+  const deviceIdHash = await sha256Hex(QUOTA_HASH_SALT + deviceId);
+  const tokenOk = await verifyCorrectionToken(
+    env.CORRECTION_SIGNING_SECRET,
+    deviceIdHash,
+    correctionToken,
+    rawName,
+  );
+  if (!tokenOk) {
+    return jsonResponse({ error: "invalid_correction_token" }, 401);
   }
 
   const ipRaw = request.headers.get("CF-Connecting-IP")?.trim() || "unknown-ip";
@@ -2637,6 +2745,32 @@ async function handleOcrCorrectionReport(
     return jsonResponse({ error: "daily_quota_exceeded" }, 429);
   }
 
+  // Verify matchedItemSeq against authoritative D1 tables and store canonical official item_name
+  const verifiedRes = await runD1ReadSafe("verify_correction_item_seq", async () => {
+    const masterRow = await env.PILL_LIGHT_DB.prepare(
+      "SELECT item_name FROM drug_master WHERE item_seq = ?1 LIMIT 1",
+    )
+      .bind(matchedItemSeq)
+      .first<{ item_name: string }>();
+    if (masterRow?.item_name) return masterRow.item_name;
+    const drugRow = await env.PILL_LIGHT_DB.prepare(
+      "SELECT item_name FROM drugs WHERE item_seq = ?1 LIMIT 1",
+    )
+      .bind(matchedItemSeq)
+      .first<{ item_name: string }>();
+    return drugRow?.item_name ?? null;
+  });
+  if (!verifiedRes.ok) {
+    return jsonResponse({ error: "service_unavailable" }, 503);
+  }
+  const canonicalMatchedName = verifiedRes.value?.normalize("NFC").trim().slice(0, 120) ?? "";
+  if (!canonicalMatchedName) {
+    return jsonResponse({ error: "invalid_correction" }, 400);
+  }
+  if (rawName === canonicalMatchedName) {
+    return jsonResponse({ ok: true, ignored: true }, 200);
+  }
+
   console.log(
     JSON.stringify({
       event: "ocr_user_correction",
@@ -2647,7 +2781,13 @@ async function handleOcrCorrectionReport(
 
   runBackgroundD1Write(ctx, "record_user_ocr_correction", () =>
     recordOcrCorrectionsToD1(env.PILL_LIGHT_DB, [
-      { rawName, matchedItemSeq, matchedName, visualCost: 0, source: "user_manual" },
+      {
+        rawName,
+        matchedItemSeq,
+        matchedName: canonicalMatchedName,
+        visualCost: 0,
+        source: "user_manual",
+      },
     ]),
   );
 
@@ -2798,8 +2938,23 @@ function hasSupportedImageMagicPrefix(base64: string): boolean {
   return base64.startsWith("/9j/") || base64.startsWith("iVBOR") || base64.startsWith("UklGR");
 }
 
-function escapeLikePattern(raw: string): string {
-  return raw.replace(/[\\%_]/g, "\\$&");
+function requireValidDeviceId(
+  request: Request,
+): { ok: true; deviceId: string } | { ok: false; response: Response } {
+  const devRaw = request.headers.get("X-Device-Id")?.trim() || "";
+  if (!DEVICE_ID_REGEX.test(devRaw)) {
+    return {
+      ok: false,
+      response: jsonResponse(
+        {
+          error: "missing_device_id",
+          message: "앱 인증 정보가 올바르지 않아요. 앱을 다시 실행해 주세요.",
+        },
+        401,
+      ),
+    };
+  }
+  return { ok: true, deviceId: devRaw };
 }
 
 function buildFallbackDrug(rawName: string): DrugSummaryDto {
@@ -3666,7 +3821,8 @@ function jsonResponse(body: unknown, status: number): Response {
     status,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
-      "Cache-Control": "no-store",
+      "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff",
     },
   });
 }

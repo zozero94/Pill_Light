@@ -44,6 +44,8 @@ type MockD1Options = {
   failQuota?: boolean;
   failBatch?: boolean;
   failDurInfo?: boolean;
+  failDurRules?: boolean;
+  failDrugsSearch?: boolean;
 };
 
 function createMockCtx() {
@@ -73,6 +75,7 @@ function createMockD1(options: MockD1Options = {}) {
   const correctionWrites: unknown[][] = [];
   const durRuleWrites: unknown[][] = [];
   const durRuleDeletes: unknown[][] = [];
+  const executedSqls: string[] = [];
 
   const makeStmt = (sql: string, bound: unknown[] = []) => ({
     sql,
@@ -80,6 +83,7 @@ function createMockD1(options: MockD1Options = {}) {
       return makeStmt(sql, args);
     },
     async first<T = Record<string, unknown>>(): Promise<T | null> {
+      executedSqls.push(sql);
       if (sql.includes("FROM scan_quotas") || sql.includes("INSERT INTO scan_quotas")) {
         if (options.failQuota) {
           throw new Error("D1_ERROR: free tier daily row write limit exceeded");
@@ -94,6 +98,10 @@ function createMockD1(options: MockD1Options = {}) {
         const next = (options.quotaCount ?? quotas.get(k) ?? 0) + 1;
         quotas.set(k, next);
         return (next <= limit ? { count: next } : null) as T | null;
+      }
+      if (sql.includes("FROM drug_master") && sql.includes("WHERE item_seq = ?1")) {
+        const seq = String(bound[0] ?? "");
+        return (drugMaster.find((r) => r.item_seq === seq) ?? null) as T | null;
       }
       if (sql.includes("FROM drugs") && sql.includes("WHERE item_seq = ?1")) {
         const seq = String(bound[0] ?? "");
@@ -114,6 +122,7 @@ function createMockD1(options: MockD1Options = {}) {
       return null;
     },
     async all<T = Record<string, unknown>>(): Promise<{ results: T[] }> {
+      executedSqls.push(sql);
       if (sql.includes("FROM sync_state")) {
         const keys = new Set(bound.map(String));
         return { results: syncState.filter((r) => keys.has(r.sync_key)) as T[] };
@@ -128,16 +137,26 @@ function createMockD1(options: MockD1Options = {}) {
         return { results: drugMaster.filter((r) => r.item_name >= start && r.item_name < end) as T[] };
       }
       if (sql.includes("FROM drugs")) {
+        if (options.failDrugsSearch) {
+          throw new Error("D1_ERROR: transient drugs search failure");
+        }
         const start = String(bound[0] ?? "");
         const end = String(bound[1] ?? "\uffff");
+        const isChoseongOnlyQuery = sql.includes("choseong >= ?1") && !sql.includes("item_name >= ?1");
+        const isNameOnlyQuery = sql.includes("item_name >= ?1") && !sql.includes("choseong >= ?1");
         const matched = drugs.filter((d) => {
           const nameHit = d.item_name >= start && d.item_name < end;
           const choHit = (d.choseong ?? "") >= start && (d.choseong ?? "") < end;
+          if (isChoseongOnlyQuery) return choHit;
+          if (isNameOnlyQuery) return nameHit;
           return nameHit || choHit;
         });
         return { results: matched as T[] };
       }
       if (sql.includes("FROM dur_rules")) {
+        if (options.failDurRules) {
+          throw new Error("D1_ERROR: transient dur_rules failure");
+        }
         const codes = new Set(bound.map(String));
         const matched = durRules.filter(
           (r) => codes.has(r.ingr_code_a) || codes.has(r.ingr_code_b),
@@ -182,14 +201,18 @@ function createMockD1(options: MockD1Options = {}) {
     correctionWrites,
     durRuleWrites,
     durRuleDeletes,
+    executedSqls,
   };
 }
+
+const TEST_DEVICE_HEADER = { "X-Device-Id": "device_test_1234" };
 
 function createEnv(db: D1Database) {
   return {
     PILL_LIGHT_DB: db,
     GEMINI_API_KEY: "test-gemini-key",
     MFDS_SERVICE_KEY: "test-mfds-key",
+    CORRECTION_SIGNING_SECRET: "test-correction-signing-secret-32b",
   } as unknown as Parameters<typeof worker.fetch>[1];
 }
 
@@ -203,11 +226,19 @@ test("GET /v1/drugs/search returns empty array for short queries without hitting
     throw new Error("unexpected fetch");
   };
   try {
-    const emptyRes = await worker.fetch(new Request("https://edge.test/v1/drugs/search?q="), createEnv(db), ctx);
+    const emptyRes = await worker.fetch(
+      new Request("https://edge.test/v1/drugs/search?q=", { headers: TEST_DEVICE_HEADER }),
+      createEnv(db),
+      ctx,
+    );
     assert.equal(emptyRes.status, 200);
     assert.deepEqual(await emptyRes.json(), { items: [] });
 
-    const oneCharRes = await worker.fetch(new Request("https://edge.test/v1/drugs/search?q=타"), createEnv(db), ctx);
+    const oneCharRes = await worker.fetch(
+      new Request("https://edge.test/v1/drugs/search?q=타", { headers: TEST_DEVICE_HEADER }),
+      createEnv(db),
+      ctx,
+    );
     assert.equal(oneCharRes.status, 200);
     assert.deepEqual(await oneCharRes.json(), { items: [] });
     assert.equal(fetchCalls, 0);
@@ -258,7 +289,9 @@ test("GET /v1/drugs/search serves cached D1 prefix matches without external MFDS
   };
   try {
     const res = await worker.fetch(
-      new Request("https://edge.test/v1/drugs/search?q=%ED%83%80%EC%9D%B4"),
+      new Request("https://edge.test/v1/drugs/search?q=%ED%83%80%EC%9D%B4", {
+        headers: TEST_DEVICE_HEADER,
+      }),
       createEnv(db),
       ctx,
     );
@@ -297,7 +330,7 @@ test("POST /v1/drugs/enrich validates input, serves D1 fast-path, and enforces q
   const shortRes = await worker.fetch(
     new Request("https://edge.test/v1/drugs/enrich", {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", ...TEST_DEVICE_HEADER },
       body: JSON.stringify({ itemSeq: "202100001", name: "타" }),
     }),
     createEnv(db),
@@ -308,7 +341,7 @@ test("POST /v1/drugs/enrich validates input, serves D1 fast-path, and enforces q
   const fastRes = await worker.fetch(
     new Request("https://edge.test/v1/drugs/enrich", {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", ...TEST_DEVICE_HEADER },
       body: JSON.stringify({ itemSeq: "202100001", name: "타이레놀정" }),
     }),
     createEnv(db),
@@ -327,7 +360,7 @@ test("POST /v1/drugs/enrich validates input, serves D1 fast-path, and enforces q
   const quotaRes = await worker.fetch(
     new Request("https://edge.test/v1/drugs/enrich", {
       method: "POST",
-      headers: { "content-type": "application/json", "CF-Connecting-IP": "1.2.3.4" },
+      headers: { "content-type": "application/json", "CF-Connecting-IP": "1.2.3.4", ...TEST_DEVICE_HEADER },
       body: JSON.stringify({ itemSeq: "missing", name: "미등록약정" }),
     }),
     createEnv(quotaBlocked.db),
@@ -343,6 +376,7 @@ test("POST /v1/bag/parse validates payload and enforces daily scan quota", async
   const badJson = await worker.fetch(
     new Request("https://edge.test/v1/bag/parse", {
       method: "POST",
+      headers: TEST_DEVICE_HEADER,
       body: "{bad",
     }),
     createEnv(db),
@@ -353,6 +387,7 @@ test("POST /v1/bag/parse validates payload and enforces daily scan quota", async
   const missingImg = await worker.fetch(
     new Request("https://edge.test/v1/bag/parse", {
       method: "POST",
+      headers: TEST_DEVICE_HEADER,
       body: JSON.stringify({ imageBase64: "short" }),
     }),
     createEnv(db),
@@ -379,6 +414,7 @@ test("POST /v1/bag/parse validates payload and enforces daily scan quota", async
 });
 
 test("POST /v1/bag/parse merges duplicate itemSeq, prefers oral dosage, and survives prototype-key names", async () => {
+  const nowIso = new Date().toISOString();
   const { db } = createMockD1({
     drugs: [
       {
@@ -392,7 +428,7 @@ test("POST /v1/bag/parse merges duplicate itemSeq, prefers oral dosage, and surv
         pill_image_url: "https://nedrug.mfds.go.kr/pelubi.jpg",
         is_extended_release: 0,
         catalog_revision: "20261201",
-        updated_at: "2026-12-01T00:00:00Z",
+        updated_at: nowIso,
         choseong: "ㅍㄹㅂㅈ",
       },
       {
@@ -406,7 +442,7 @@ test("POST /v1/bag/parse merges duplicate itemSeq, prefers oral dosage, and surv
         pill_image_url: null,
         is_extended_release: 0,
         catalog_revision: "20261201",
-        updated_at: "2026-12-01T00:00:00Z",
+        updated_at: nowIso,
         choseong: "ㄴㅎㅇㅇㄴㅈㅇㅇ",
       },
     ],
@@ -583,6 +619,7 @@ test("POST /v1/ocr/corrections rejects invalid payloads and ignores identical na
   const badRes = await worker.fetch(
     new Request("https://edge.test/v1/ocr/corrections", {
       method: "POST",
+      headers: TEST_DEVICE_HEADER,
       body: JSON.stringify({ rawName: "엘단", matchedItemSeq: "ocr_1", matchedName: "엘탄정" }),
     }),
     createEnv(db),
@@ -593,6 +630,7 @@ test("POST /v1/ocr/corrections rejects invalid payloads and ignores identical na
   const ignoredRes = await worker.fetch(
     new Request("https://edge.test/v1/ocr/corrections", {
       method: "POST",
+      headers: TEST_DEVICE_HEADER,
       body: JSON.stringify({ rawName: "엘탄정", matchedItemSeq: "202100001", matchedName: "엘탄정" }),
     }),
     createEnv(db),
@@ -675,7 +713,7 @@ test("POST /v1/drugs/enrich resolves multi-ingredient DUR rules from D1 with zer
     const res = await worker.fetch(
       new Request("https://edge.test/v1/drugs/enrich", {
         method: "POST",
-        headers: { "content-type": "application/json", "CF-Connecting-IP": "1.2.3.4" },
+        headers: { "content-type": "application/json", "CF-Connecting-IP": "1.2.3.4", ...TEST_DEVICE_HEADER },
         body: JSON.stringify({ itemSeq: "201905956", name: "트루셋정40/5/12.5밀리그램" }),
       }),
       createEnv(db),
@@ -715,7 +753,7 @@ test("POST /v1/drugs/enrich never calls retired getUsjntTabooInfoList03 on unmat
     const res = await worker.fetch(
       new Request("https://edge.test/v1/drugs/enrich", {
         method: "POST",
-        headers: { "content-type": "application/json", "CF-Connecting-IP": "1.2.3.4" },
+        headers: { "content-type": "application/json", "CF-Connecting-IP": "1.2.3.4", ...TEST_DEVICE_HEADER },
         body: JSON.stringify({ itemSeq: "999999999", name: "미등재테스트정" }),
       }),
       createEnv(db),
@@ -838,7 +876,7 @@ test("POST /v1/drugs/enrich never emits DUR_NONE when drug_dur_info D1 read fail
     const res = await worker.fetch(
       new Request("https://edge.test/v1/drugs/enrich", {
         method: "POST",
-        headers: { "content-type": "application/json", "CF-Connecting-IP": "1.2.3.4" },
+        headers: { "content-type": "application/json", "CF-Connecting-IP": "1.2.3.4", ...TEST_DEVICE_HEADER },
         body: JSON.stringify({ itemSeq: "202099999", name: "테스트정10밀리그램" }),
       }),
       createEnv(db),
@@ -1257,7 +1295,7 @@ test("GET /v1/drugs/search uses in-memory quota with zero D1 scan_quotas writes 
   try {
     const cacheHitRes = await worker.fetch(
       new Request("https://edge.test/v1/drugs/search?q=%EC%95%84%EC%8A%A4%ED%94%BC", {
-        headers: { "CF-Connecting-IP": "10.20.30.40" },
+        headers: { "CF-Connecting-IP": "10.20.30.40", ...TEST_DEVICE_HEADER },
       }),
       createEnv(db),
       ctx,
@@ -1269,7 +1307,7 @@ test("GET /v1/drugs/search uses in-memory quota with zero D1 scan_quotas writes 
 
     const upstreamRes = await worker.fetch(
       new Request("https://edge.test/v1/drugs/search?q=%EC%97%86%EB%8A%94%EC%95%BD%EC%9D%B4%EB%A6%84", {
-        headers: { "CF-Connecting-IP": "10.20.30.40" },
+        headers: { "CF-Connecting-IP": "10.20.30.40", ...TEST_DEVICE_HEADER },
       }),
       createEnv(db),
       ctx,
@@ -1378,5 +1416,886 @@ test("POST /v1/bag/parse skips missing_image logging in unmatched_drugs while ke
     assert.ok(unmatchedWrites.some((args) => args[0] === "미매칭테스트정" && args[2] === "mfds_no_match"));
   } finally {
     globalThis.fetch = origFetch;
+  }
+});
+
+test("All /v1/* endpoints reject missing or malformed X-Device-Id with 401 while /health stays 200", async () => {
+  const { db } = createMockD1();
+  const { ctx } = createMockCtx();
+
+  const healthRes = await worker.fetch(new Request("https://edge.test/health"), createEnv(db), ctx);
+  assert.equal(healthRes.status, 200);
+
+  const cases: Array<() => Request> = [
+    () => new Request("https://edge.test/v1/drugs/search?q=타이"),
+    () => new Request("https://edge.test/v1/drugs/search?q=타이", { headers: { "X-Device-Id": "short" } }),
+    () =>
+      new Request("https://edge.test/v1/drugs/enrich", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ itemSeq: "202100001", name: "타이레놀정" }),
+      }),
+    () =>
+      new Request("https://edge.test/v1/bag/parse", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ imageBase64: `/9j/${"A".repeat(60)}`, mimeType: "image/jpeg" }),
+      }),
+    () =>
+      new Request("https://edge.test/v1/ocr/corrections", {
+        method: "POST",
+        headers: { "content-type": "application/json", "X-Device-Id": "bad id!!" },
+        body: JSON.stringify({
+          rawName: "오독정",
+          matchedItemSeq: "202100001",
+          matchedName: "정상정",
+          correctionToken: "a.b",
+        }),
+      }),
+  ];
+
+  for (const buildReq of cases) {
+    const res = await worker.fetch(buildReq(), createEnv(db), ctx);
+    assert.equal(res.status, 401, `expected 401 for ${buildReq().url}`);
+  }
+});
+
+test("POST /v1/bag/parse skips Pass 2 when is_pharmacy_bag is false, retries when true with 0 drugs", async () => {
+  const fakeJpegBase64 = `/9j/${"A".repeat(60)}`;
+  const origFetch = globalThis.fetch;
+
+  try {
+    // Case 1: is_pharmacy_bag = false -> strictly 1 Gemini call
+    const { db: db1 } = createMockD1();
+    const { ctx: ctx1, flush: flush1 } = createMockCtx();
+    let calls1 = 0;
+    globalThis.fetch = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("generativelanguage.googleapis.com")) {
+        calls1 += 1;
+        return new Response(
+          JSON.stringify({
+            steps: [
+              {
+                type: "model_output",
+                content: [
+                  {
+                    type: "text",
+                    text: JSON.stringify({
+                      is_pharmacy_bag: false,
+                      visible_text: "",
+                      drugs: [],
+                      daily_count: 3,
+                      total_days: 3,
+                      meal_relation: "식후 30분",
+                    }),
+                  },
+                ],
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ body: { items: [] } }), { status: 200 });
+    };
+
+    const res1 = await worker.fetch(
+      new Request("https://edge.test/v1/bag/parse", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "CF-Connecting-IP": "11.11.11.11",
+          "X-Device-Id": "device_nonbag_1",
+        },
+        body: JSON.stringify({ imageBase64: fakeJpegBase64, mimeType: "image/jpeg" }),
+      }),
+      createEnv(db1),
+      ctx1,
+    );
+    await flush1();
+    assert.equal(res1.status, 422);
+    assert.equal(calls1, 1);
+
+    // Case 2: is_pharmacy_bag = true with 0 drugs -> escalates to Pass 2
+    const { db: db2 } = createMockD1();
+    const { ctx: ctx2, flush: flush2 } = createMockCtx();
+    let calls2 = 0;
+    globalThis.fetch = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("generativelanguage.googleapis.com")) {
+        calls2 += 1;
+        return new Response(
+          JSON.stringify({
+            steps: [
+              {
+                type: "model_output",
+                content: [
+                  {
+                    type: "text",
+                    text: JSON.stringify({
+                      is_pharmacy_bag: true,
+                      visible_text: "흐린 약봉투 텍스트",
+                      drugs: [],
+                      daily_count: 3,
+                      total_days: 3,
+                      meal_relation: "식후 30분",
+                    }),
+                  },
+                ],
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ body: { items: [] } }), { status: 200 });
+    };
+
+    const res2 = await worker.fetch(
+      new Request("https://edge.test/v1/bag/parse", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "CF-Connecting-IP": "11.11.11.12",
+          "X-Device-Id": "device_blurrybag_2",
+        },
+        body: JSON.stringify({ imageBase64: fakeJpegBase64, mimeType: "image/jpeg" }),
+      }),
+      createEnv(db2),
+      ctx2,
+    );
+    await flush2();
+    assert.equal(res2.status, 422);
+    assert.equal(calls2, 2);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("POST /v1/bag/parse issues device-bound HMAC correctionToken and /v1/ocr/corrections validates DB item_seq", async () => {
+  const { db, correctionWrites } = createMockD1({
+    drugMaster: [
+      {
+        item_seq: "202100001",
+        item_name: "공식정상테스트정500mg",
+        stem: "공식정상테스트",
+        stem_len: 7,
+        form_cat: "TABLET",
+        is_er: 0,
+        dosage_key: "500",
+        ingr_name: "아세트아미노펜",
+        drug_class: "해열진통",
+        pill_image_url: null,
+        permit_date: "20260309",
+      },
+    ],
+    syncState: [
+      { sync_key: "dur_master_ready", cursor_page: 1 },
+      { sync_key: "efcy_master_ready", cursor_page: 1 },
+    ],
+  });
+  const { ctx, flush } = createMockCtx();
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes("generativelanguage.googleapis.com")) {
+      return new Response(
+        JSON.stringify({
+          steps: [
+            {
+              type: "model_output",
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify({
+                    is_pharmacy_bag: true,
+                    visible_text: "오독테스트정 1 3 3\n김수정\n홍길동 님",
+                    drugs: [
+                      {
+                        printed_name: "오독테스트정",
+                        evidence_line: "오독테스트정 1 3 3",
+                        bag_guidance: "",
+                        daily_count: 3,
+                        total_days: 3,
+                        source_section: "PRESCRIBED_LIST",
+                        is_uncertain: false,
+                      },
+                      {
+                        printed_name: "김수정",
+                        evidence_line: "김수정",
+                        bag_guidance: "",
+                        daily_count: 1,
+                        total_days: 1,
+                        source_section: "PRESCRIBED_LIST",
+                        is_uncertain: false,
+                      },
+                    ],
+                    daily_count: 3,
+                    total_days: 3,
+                    meal_relation: "식후 30분",
+                  }),
+                },
+              ],
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    return new Response(JSON.stringify({ body: { items: [] } }), { status: 200 });
+  };
+  try {
+    const parseDeviceHeaders = { "X-Device-Id": "device_corr_token_1" };
+    const parseRes = await worker.fetch(
+      new Request("https://edge.test/v1/bag/parse", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "CF-Connecting-IP": "22.22.22.22",
+          ...parseDeviceHeaders,
+        },
+        body: JSON.stringify({ imageBase64: `/9j/${"A".repeat(60)}`, mimeType: "image/jpeg" }),
+      }),
+      createEnv(db),
+      ctx,
+    );
+    await flush();
+    assert.equal(parseRes.status, 200);
+    const parseBody = (await parseRes.json()) as { correctionToken?: string };
+    assert.ok(parseBody.correctionToken && parseBody.correctionToken.includes("."));
+
+    // NDJSON stream result event also propagates correctionToken
+    const ndjsonRes = await worker.fetch(
+      new Request("https://edge.test/v1/bag/parse", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/x-ndjson",
+          "CF-Connecting-IP": "22.22.22.22",
+          ...parseDeviceHeaders,
+        },
+        body: JSON.stringify({ imageBase64: `/9j/${"A".repeat(60)}`, mimeType: "image/jpeg" }),
+      }),
+      createEnv(db),
+      ctx,
+    );
+    const ndjsonText = await ndjsonRes.text();
+    await flush();
+    const resultEvent = ndjsonText
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as { type: string; data?: { correctionToken?: string } })
+      .find((e) => e.type === "result");
+    assert.ok(resultEvent?.data?.correctionToken?.includes("."));
+
+    // Cross-device replay -> 401
+    const crossDeviceRes = await worker.fetch(
+      new Request("https://edge.test/v1/ocr/corrections", {
+        method: "POST",
+        headers: { "content-type": "application/json", "X-Device-Id": "device_other_9999" },
+        body: JSON.stringify({
+          rawName: "오독테스트정",
+          matchedItemSeq: "202100001",
+          matchedName: "정상테스트정",
+          correctionToken: parseBody.correctionToken,
+        }),
+      }),
+      createEnv(db),
+      ctx,
+    );
+    assert.equal(crossDeviceRes.status, 401);
+
+    // Missing token -> 401
+    const missingRes = await worker.fetch(
+      new Request("https://edge.test/v1/ocr/corrections", {
+        method: "POST",
+        headers: { "content-type": "application/json", ...parseDeviceHeaders },
+        body: JSON.stringify({
+          rawName: "오독테스트정",
+          matchedItemSeq: "202100001",
+          matchedName: "정상테스트정",
+        }),
+      }),
+      createEnv(db),
+      ctx,
+    );
+    assert.equal(missingRes.status, 401);
+
+    // Tampered token -> 401
+    const tamperedRes = await worker.fetch(
+      new Request("https://edge.test/v1/ocr/corrections", {
+        method: "POST",
+        headers: { "content-type": "application/json", ...parseDeviceHeaders },
+        body: JSON.stringify({
+          rawName: "오독테스트정",
+          matchedItemSeq: "202100001",
+          matchedName: "정상테스트정",
+          correctionToken: `${parseBody.correctionToken}x`,
+        }),
+      }),
+      createEnv(db),
+      ctx,
+    );
+    assert.equal(tamperedRes.status, 401);
+
+    // Wrong rawName not present in token -> 401
+    const wrongNameRes = await worker.fetch(
+      new Request("https://edge.test/v1/ocr/corrections", {
+        method: "POST",
+        headers: { "content-type": "application/json", ...parseDeviceHeaders },
+        body: JSON.stringify({
+          rawName: "주입가짜정",
+          matchedItemSeq: "202100001",
+          matchedName: "정상테스트정",
+          correctionToken: parseBody.correctionToken,
+        }),
+      }),
+      createEnv(db),
+      ctx,
+    );
+    assert.equal(wrongNameRes.status, 401);
+
+    // PII rawName (Korean name ending in 정) -> ignored with 200 and 0 writes
+    const piiRes = await worker.fetch(
+      new Request("https://edge.test/v1/ocr/corrections", {
+        method: "POST",
+        headers: { "content-type": "application/json", ...parseDeviceHeaders },
+        body: JSON.stringify({
+          rawName: "김수정",
+          matchedItemSeq: "202100001",
+          matchedName: "공식정상테스트정500mg",
+          correctionToken: parseBody.correctionToken,
+        }),
+      }),
+      createEnv(db),
+      ctx,
+    );
+    assert.equal(piiRes.status, 200);
+    assert.equal(correctionWrites.length, 0);
+
+    // Unknown matchedItemSeq not in D1 -> 400
+    const unknownSeqRes = await worker.fetch(
+      new Request("https://edge.test/v1/ocr/corrections", {
+        method: "POST",
+        headers: { "content-type": "application/json", ...parseDeviceHeaders },
+        body: JSON.stringify({
+          rawName: "오독테스트정",
+          matchedItemSeq: "999999999",
+          matchedName: "임의가짜약",
+          correctionToken: parseBody.correctionToken,
+        }),
+      }),
+      createEnv(db),
+      ctx,
+    );
+    assert.equal(unknownSeqRes.status, 400);
+    assert.equal(correctionWrites.length, 0);
+
+    // Valid token + matching device + valid item_seq -> 200 and stores canonical D1 item_name
+    const okRes = await worker.fetch(
+      new Request("https://edge.test/v1/ocr/corrections", {
+        method: "POST",
+        headers: { "content-type": "application/json", ...parseDeviceHeaders },
+        body: JSON.stringify({
+          rawName: "오독테스트정",
+          matchedItemSeq: "202100001",
+          matchedName: "변조된이름정",
+          correctionToken: parseBody.correctionToken,
+        }),
+      }),
+      createEnv(db),
+      ctx,
+    );
+    await flush();
+    assert.equal(okRes.status, 200);
+    assert.equal(correctionWrites.length, 1);
+    assert.equal(correctionWrites[0]?.[2], "공식정상테스트정500mg");
+
+    // Short secret (< 32 chars) still returns 200 on /v1/bag/parse without correctionToken
+    const shortSecretEnv = {
+      ...createEnv(db),
+      CORRECTION_SIGNING_SECRET: "short-secret-16",
+    } as unknown as Parameters<typeof worker.fetch>[1];
+    const shortRes = await worker.fetch(
+      new Request("https://edge.test/v1/bag/parse", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "CF-Connecting-IP": "22.22.22.23",
+          "X-Device-Id": "device_short_sec_1",
+        },
+        body: JSON.stringify({ imageBase64: `/9j/${"A".repeat(60)}`, mimeType: "image/jpeg" }),
+      }),
+      shortSecretEnv,
+      ctx,
+    );
+    await flush();
+    assert.equal(shortRes.status, 200);
+    const shortBody = (await shortRes.json()) as { correctionToken?: string };
+    assert.equal(shortBody.correctionToken, undefined);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("POST /v1/bag/parse filters PII and non-drug names from unmatched_drugs", async () => {
+  const { db, unmatchedWrites } = createMockD1({
+    syncState: [
+      { sync_key: "dur_master_ready", cursor_page: 1 },
+      { sync_key: "efcy_master_ready", cursor_page: 1 },
+    ],
+  });
+  const { ctx, flush } = createMockCtx();
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes("generativelanguage.googleapis.com")) {
+      return new Response(
+        JSON.stringify({
+          steps: [
+            {
+              type: "model_output",
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify({
+                    is_pharmacy_bag: true,
+                    visible_text: "홍길동\n010-1234-5678\n서울내과의원\n미매칭테스트정 1 2 5",
+                    drugs: [
+                      { printed_name: "홍길동", evidence_line: "홍길동", bag_guidance: "", daily_count: 1, total_days: 1, source_section: "PRESCRIBED_LIST", is_uncertain: false },
+                      { printed_name: "010-1234-5678", evidence_line: "010-1234-5678", bag_guidance: "", daily_count: 1, total_days: 1, source_section: "PRESCRIBED_LIST", is_uncertain: false },
+                      { printed_name: "서울내과의원", evidence_line: "서울내과의원", bag_guidance: "", daily_count: 1, total_days: 1, source_section: "PRESCRIBED_LIST", is_uncertain: false },
+                      { printed_name: "미매칭테스트정", evidence_line: "미매칭테스트정 1 2 5", bag_guidance: "", daily_count: 2, total_days: 5, source_section: "PRESCRIBED_LIST", is_uncertain: false },
+                    ],
+                    daily_count: 2,
+                    total_days: 5,
+                    meal_relation: "식후 30분",
+                  }),
+                },
+              ],
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    return new Response(JSON.stringify({ body: { items: [] } }), { status: 200 });
+  };
+  try {
+    const res = await worker.fetch(
+      new Request("https://edge.test/v1/bag/parse", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "CF-Connecting-IP": "33.33.33.33",
+          "X-Device-Id": "device_pii_filter_1",
+        },
+        body: JSON.stringify({ imageBase64: `/9j/${"A".repeat(60)}`, mimeType: "image/jpeg" }),
+      }),
+      createEnv(db),
+      ctx,
+    );
+    await flush();
+    assert.equal(res.status, 200);
+    const savedNames = unmatchedWrites.map((args) => args[0]);
+    assert.deepEqual(savedNames, ["미매칭테스트정"]);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("GET /v1/drugs/search avoids LIKE full scan and serves /search and /enrich from Edge Cache", async () => {
+  const nowIso = new Date().toISOString();
+  const { db, executedSqls } = createMockD1({
+    drugs: [
+      {
+        item_seq: "202100001",
+        item_name: "타이레놀정500밀리그램",
+        ingr_code: "D000123",
+        ingr_name: "아세트아미노펜",
+        efficacy_group: "해열진통",
+        one_line_efficacy: "두통·발열 완화",
+        caution_tag: null,
+        pill_image_url: null,
+        is_extended_release: 0,
+        catalog_revision: "20260309",
+        updated_at: nowIso,
+        choseong: "ㅌㅇㄹㄴㅈ",
+      },
+    ],
+  });
+  const cacheStore = new Map<string, Response>();
+  const origCaches = (globalThis as { caches?: unknown }).caches;
+  (globalThis as { caches?: unknown }).caches = {
+    default: {
+      async match(req: Request) {
+        const hit = cacheStore.get(req.url);
+        return hit ? hit.clone() : undefined;
+      },
+      async put(req: Request, res: Response) {
+        cacheStore.set(req.url, res.clone());
+      },
+    },
+  };
+  const origFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  globalThis.fetch = async () => {
+    fetchCalls += 1;
+    return new Response(JSON.stringify({ body: { items: [] } }), { status: 200 });
+  };
+  const { ctx, flush } = createMockCtx();
+  try {
+    // Search miss -> queries D1 (no LIKE), populates Edge Cache
+    const search1 = await worker.fetch(
+      new Request("https://edge.test/v1/drugs/search?q=%ED%83%80%EC%9D%B4", {
+        headers: { "X-Device-Id": "device_cache_a1", "CF-Connecting-IP": "44.44.44.1" },
+      }),
+      createEnv(db),
+      ctx,
+    );
+    await flush();
+    assert.equal(search1.status, 200);
+    assert.equal(search1.headers.get("Cache-Control"), "private, no-store");
+    assert.ok(
+      Array.from(cacheStore.keys()).every(
+        (k) => k.startsWith("https://edge.test/__edge_cache/v1/drugs/search") && !k.includes("cache.pilllight.internal"),
+      ),
+      "cache key must stay on same origin under /__edge_cache/v1/",
+    );
+    assert.ok(
+      executedSqls.every((s) => {
+        const whereClause = s.split(/\bWHERE\b/i)[1]?.split(/\bORDER BY\b|\bLIMIT\b/i)[0] ?? "";
+        return !/\bLIKE\b/i.test(whereClause);
+      }),
+      "drugs search must not run WHERE ... LIKE full-table scan",
+    );
+    assert.ok(
+      executedSqls.some((s) => s.includes("FROM drugs") && s.includes("item_name >= ?1") && !/\bOR\b/i.test(s)),
+      "text search must query single item_name range without OR scan",
+    );
+
+    const sqlCountAfterSearch1 = executedSqls.length;
+    const fetchCountAfterSearch1 = fetchCalls;
+
+    // Search hit from different device -> 0 D1 reads, 0 MFDS calls, private no-store header
+    const search2 = await worker.fetch(
+      new Request("https://edge.test/v1/drugs/search?q=%ED%83%80%EC%9D%B4", {
+        headers: { "X-Device-Id": "device_cache_b2", "CF-Connecting-IP": "44.44.44.2" },
+      }),
+      createEnv(db),
+      ctx,
+    );
+    await flush();
+    assert.equal(search2.status, 200);
+    assert.equal(search2.headers.get("Cache-Control"), "private, no-store");
+    assert.equal(search2.headers.get("X-Edge-Cache"), "HIT");
+    assert.equal(executedSqls.length, sqlCountAfterSearch1);
+    assert.equal(fetchCalls, fetchCountAfterSearch1);
+
+    // Choseong-only search (including spaced choseong) queries choseong column without OR
+    const choSearch = await worker.fetch(
+      new Request("https://edge.test/v1/drugs/search?q=%E3%85%8C%E3%85%87%20%E3%84%B9%E3%84%B4", {
+        headers: { "X-Device-Id": "device_cache_c3", "CF-Connecting-IP": "44.44.44.3" },
+      }),
+      createEnv(db),
+      ctx,
+    );
+    await flush();
+    assert.equal(choSearch.status, 200);
+    assert.ok(
+      executedSqls.some((s) => s.includes("FROM drugs") && s.includes("choseong >= ?1") && !/\bOR\b/i.test(s)),
+      "choseong-only search must query single choseong range without OR scan",
+    );
+
+    // Enrich miss -> populates Edge Cache
+    const enrich1 = await worker.fetch(
+      new Request("https://edge.test/v1/drugs/enrich", {
+        method: "POST",
+        headers: { "content-type": "application/json", "X-Device-Id": "device_cache_a1" },
+        body: JSON.stringify({ itemSeq: "202100001", name: "타이레놀정" }),
+      }),
+      createEnv(db),
+      ctx,
+    );
+    await flush();
+    assert.equal(enrich1.status, 200);
+    assert.equal(enrich1.headers.get("Cache-Control"), "private, no-store");
+    const sqlCountAfterEnrich1 = executedSqls.length;
+
+    // Enrich hit from different device -> 0 D1 reads
+    const enrich2 = await worker.fetch(
+      new Request("https://edge.test/v1/drugs/enrich", {
+        method: "POST",
+        headers: { "content-type": "application/json", "X-Device-Id": "device_cache_b2" },
+        body: JSON.stringify({ itemSeq: "202100001", name: "타이레놀정" }),
+      }),
+      createEnv(db),
+      ctx,
+    );
+    await flush();
+    assert.equal(enrich2.status, 200);
+    assert.equal(enrich2.headers.get("X-Edge-Cache"), "HIT");
+    assert.equal(enrich2.headers.get("Cache-Control"), "private, no-store");
+    assert.equal(executedSqls.length, sqlCountAfterEnrich1);
+  } finally {
+    globalThis.fetch = origFetch;
+    if (origCaches === undefined) {
+      delete (globalThis as { caches?: unknown }).caches;
+    } else {
+      (globalThis as { caches?: unknown }).caches = origCaches;
+    }
+  }
+});
+
+test("Edge Cache never caches D1 failures on /enrich or /search, and caches medicines even if HTFS times out", async () => {
+  const nowIso = new Date().toISOString();
+  const fiveMedicines: FakeDrugRow[] = [1, 2, 3, 4, 5].map((i) => ({
+    item_seq: `20220000${i}`,
+    item_name: `캐시검증정${i}00mg`,
+    ingr_code: `D00100${i}`,
+    ingr_name: "테스트성분",
+    efficacy_group: "해열진통",
+    one_line_efficacy: "완화",
+    caution_tag: null,
+    pill_image_url: null,
+    is_extended_release: 0,
+    catalog_revision: "20260309",
+    updated_at: nowIso,
+    choseong: "ㅋㅅㄱㅈㅈ",
+  }));
+
+  const cacheStore = new Map<string, Response>();
+  const origCaches = (globalThis as { caches?: unknown }).caches;
+  (globalThis as { caches?: unknown }).caches = {
+    default: {
+      async match(req: Request) {
+        const hit = cacheStore.get(req.url);
+        return hit ? hit.clone() : undefined;
+      },
+      async put(req: Request, res: Response) {
+        cacheStore.set(req.url, res.clone());
+      },
+    },
+  };
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes("HtfsInfoService03")) {
+      return new Response("gateway timeout", { status: 504 });
+    }
+    return new Response(JSON.stringify({ body: { items: [] } }), { status: 200 });
+  };
+  const { ctx, flush } = createMockCtx();
+  try {
+    // 1. /enrich fast-path with dur_rules failure must NOT cache
+    const durFailDb = createMockD1({ drugs: fiveMedicines, failDurRules: true });
+    const enrichFail = await worker.fetch(
+      new Request("https://edge.test/v1/drugs/enrich", {
+        method: "POST",
+        headers: { "content-type": "application/json", "X-Device-Id": "device_dur_fail_1" },
+        body: JSON.stringify({ itemSeq: "202200001", name: "캐시검증정100mg" }),
+      }),
+      createEnv(durFailDb.db),
+      ctx,
+    );
+    await flush();
+    assert.equal(enrichFail.status, 200);
+    assert.equal(cacheStore.size, 0);
+
+    // 2. /enrich fast-path with mismatched name skips fast-path (does not return wrong cached drug)
+    const mismatchDb = createMockD1({ drugs: fiveMedicines });
+    const mismatchRes = await worker.fetch(
+      new Request("https://edge.test/v1/drugs/enrich", {
+        method: "POST",
+        headers: { "content-type": "application/json", "X-Device-Id": "device_mismatch_1" },
+        body: JSON.stringify({ itemSeq: "202200001", name: "전혀다른약정" }),
+      }),
+      createEnv(mismatchDb.db),
+      ctx,
+    );
+    await flush();
+    assert.equal(mismatchRes.status, 200);
+    const mismatchBody = (await mismatchRes.json()) as { drug: { name: string } };
+    assert.notEqual(mismatchBody.drug.name, "캐시검증정100mg");
+    cacheStore.clear();
+
+    // 3. /search with D1 failure must NOT cache
+    const searchFailDb = createMockD1({ failDrugsSearch: true });
+    const searchFailRes = await worker.fetch(
+      new Request("https://edge.test/v1/drugs/search?q=%EC%BA%90%EC%8B%9C%EA%B2%80%EC%A6%9D", {
+        headers: { "X-Device-Id": "device_srch_fail_1", "CF-Connecting-IP": "55.55.55.1" },
+      }),
+      createEnv(searchFailDb.db),
+      ctx,
+    );
+    await flush();
+    assert.equal(searchFailRes.status, 200);
+    assert.equal(cacheStore.size, 0);
+
+    // 4. /search with 5 healthy medicines must NOT cache when HTFS times out (prevents hiding supplements for 6h)
+    const okDb = createMockD1({ drugs: fiveMedicines });
+    const searchHtfsFailRes = await worker.fetch(
+      new Request("https://edge.test/v1/drugs/search?q=%EC%BA%90%EC%8B%9C%EA%B2%80%EC%A6%9D", {
+        headers: { "X-Device-Id": "device_srch_ok_1", "CF-Connecting-IP": "55.55.55.2" },
+      }),
+      createEnv(okDb.db),
+      ctx,
+    );
+    await flush();
+    assert.equal(searchHtfsFailRes.status, 200);
+    assert.equal(cacheStore.size, 0);
+
+    // 5. /search with 5 healthy medicines and healthy HTFS empty response DOES cache
+    globalThis.fetch = async () => new Response(JSON.stringify({ body: { items: [] } }), { status: 200 });
+    const searchOkRes = await worker.fetch(
+      new Request("https://edge.test/v1/drugs/search?q=%EC%BA%90%EC%8B%9C%EA%B2%80%EC%A6%9D", {
+        headers: { "X-Device-Id": "device_srch_ok_2", "CF-Connecting-IP": "55.55.55.3" },
+      }),
+      createEnv(okDb.db),
+      ctx,
+    );
+    await flush();
+    assert.equal(searchOkRes.status, 200);
+    assert.equal(cacheStore.size, 1);
+  } finally {
+    globalThis.fetch = origFetch;
+    if (origCaches === undefined) {
+      delete (globalThis as { caches?: unknown }).caches;
+    } else {
+      (globalThis as { caches?: unknown }).caches = origCaches;
+    }
+  }
+});
+
+test("POST /v1/bag/parse rejects invalid X-Device-Id before parsing body and escalates blurry bags only", async () => {
+  const { db } = createMockD1();
+  const { ctx, flush } = createMockCtx();
+
+  // Invalid X-Device-Id + invalid JSON must return 401 (auth gate runs before body parsing)
+  const unauthRes = await worker.fetch(
+    new Request("https://edge.test/v1/bag/parse", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{bad",
+    }),
+    createEnv(db),
+    ctx,
+  );
+  assert.equal(unauthRes.status, 401);
+
+  const origFetch = globalThis.fetch;
+  let geminiCalls = 0;
+  let firstIsBag = true;
+  globalThis.fetch = async (input) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes("generativelanguage.googleapis.com")) {
+      geminiCalls += 1;
+      const payload =
+        geminiCalls === 1
+          ? { is_pharmacy_bag: firstIsBag, visible_text: "", drugs: [], daily_count: 3, total_days: 3, meal_relation: "식후 30분" }
+          : {
+              is_pharmacy_bag: true,
+              visible_text: "블러리복구정 1 3 3",
+              drugs: [
+                {
+                  printed_name: "블러리복구정",
+                  evidence_line: "블러리복구정 1 3 3",
+                  bag_guidance: "",
+                  daily_count: 3,
+                  total_days: 3,
+                  source_section: "PRESCRIBED_LIST",
+                  is_uncertain: false,
+                },
+              ],
+              daily_count: 3,
+              total_days: 3,
+              meal_relation: "식후 30분",
+            };
+      return new Response(
+        JSON.stringify({
+          steps: [{ type: "model_output", content: [{ type: "text", text: JSON.stringify(payload) }] }],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    return new Response(JSON.stringify({ body: { items: [] } }), { status: 200 });
+  };
+  try {
+    // Blurry pharmacy bag (is_pharmacy_bag: true, 0 drugs) -> MUST escalate to Pass 2
+    firstIsBag = true;
+    geminiCalls = 0;
+    const blurryRes = await worker.fetch(
+      new Request("https://edge.test/v1/bag/parse", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "CF-Connecting-IP": "66.66.66.1",
+          "X-Device-Id": "device_blurry_bag_1",
+        },
+        body: JSON.stringify({ imageBase64: `/9j/${"A".repeat(60)}`, mimeType: "image/jpeg" }),
+      }),
+      createEnv(db),
+      ctx,
+    );
+    await flush();
+    assert.equal(blurryRes.status, 200);
+    assert.equal(geminiCalls, 2);
+
+    // Non-bag image (is_pharmacy_bag: false) -> MUST NOT escalate to Pass 2
+    firstIsBag = false;
+    geminiCalls = 0;
+    const nonBagRes = await worker.fetch(
+      new Request("https://edge.test/v1/bag/parse", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "CF-Connecting-IP": "66.66.66.2",
+          "X-Device-Id": "device_non_bag_1",
+        },
+        body: JSON.stringify({ imageBase64: `/9j/${"A".repeat(60)}`, mimeType: "image/jpeg" }),
+      }),
+      createEnv(db),
+      ctx,
+    );
+    await flush();
+    assert.equal(nonBagRes.status, 422);
+    assert.equal(geminiCalls, 1);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("isLikelyPiiOrNonDrugName blocks Korean names ending in 정/주/산, masked RRNs, addresses, emails", async () => {
+  const { isLikelyPiiOrNonDrugName } = await import("../src/verifier.ts");
+  for (const blocked of [
+    "김수정",
+    "박미정",
+    "이현주",
+    "김태산",
+    "홍길동",
+    "홍 길 동",
+    "홍길동 님",
+    "김철수(여)",
+    "900101-1******",
+    "900101-*******",
+    "900101",
+    "홍길동 900101",
+    "010-1234-5678",
+    "강남대로 123",
+    "test@example.com",
+    "김약사",
+    "조제약사",
+  ]) {
+    assert.equal(isLikelyPiiOrNonDrugName(blocked), true, `expected PII blocked: ${blocked}`);
+  }
+  for (const allowed of [
+    "미매칭테스트정",
+    "타이레놀500mg",
+    "엘탄서방정",
+    "아목시실린캡슐",
+    "뉴히알유니점안액0.15%",
+  ]) {
+    assert.equal(isLikelyPiiOrNonDrugName(allowed), false, `expected drug allowed: ${allowed}`);
   }
 });
