@@ -17,11 +17,19 @@ class YakSignalSplashLottieTest {
         val file = candidates.firstOrNull { it.exists() }
             ?: error("Could not locate yak_signal_splash.json from ${File(".").absolutePath}")
 
-        val composition = LottieComposition.parse(file.readText())
+        val raw = file.readText()
+        val composition = LottieComposition.parse(raw)
         assertTrue(composition.durationFrames > 0f, "Expected positive durationFrames")
         assertEquals(0f, composition.startFrame)
         assertEquals(132f, composition.endFrame)
         assertEquals(500f, composition.width)
         assertEquals(500f, composition.height)
+
+        listOf("UpperSpecular", "UpperSpecularCrisp", "BottomRim", "FullGlassSheen").forEach { removed ->
+            assertTrue("\"$removed\"" !in raw, "Expected $removed to be removed")
+        }
+        listOf("CenterSeamGlow", "OuterGlassRim", "RedSpec", "YellowSpec", "GreenSpec").forEach { kept ->
+            assertTrue("\"$kept\"" in raw, "Expected $kept to remain")
+        }
     }
 }
