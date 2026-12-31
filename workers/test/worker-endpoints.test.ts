@@ -2594,3 +2594,251 @@ test("GET /v1/drugs/search uses FTS5 for ingredient/typo queries and short-cache
     (globalThis as { caches?: unknown }).caches = origCaches;
   }
 });
+
+test("handleBagParse escalates ambiguous typo match with candidate hints and skips live MFDS when dur_master_ready", async () => {
+  const { db } = createMockD1({
+    syncState: [{ sync_key: "dur_master_ready", cursor_page: 1 }],
+    drugs: [
+      {
+        item_seq: "201908064",
+        item_name: "싱클레어정10밀리그램(몬테루카스트나트륨)",
+        choseong: "ㅅㅋㄹㅇㅈ10ㅁㄹㄱㄹ(ㅁㅌㄹㅋㅅㅌㄴㅌㄹ)",
+        ingr_code: "D000905",
+        ingr_name: "몬테루카스트나트륨",
+        efficacy_group: "알레르기성 비염",
+        one_line_efficacy: "기타의 알레르기용약",
+        caution_tag: null,
+        pill_image_url: "https://example.test/sinclair.jpg",
+        is_extended_release: 0,
+        catalog_revision: "20190806",
+        updated_at: new Date().toISOString(),
+      },
+    ],
+    drugMaster: [
+      {
+        item_seq: "200009063",
+        item_name: "싱귤레어정10밀리그램(몬테루카스트나트륨)",
+        stem: "싱귤레어",
+        stem_len: 4,
+        form_cat: "TABLET",
+        is_er: 0,
+        dosage_key: "10",
+        ingr_name: "Montelukast Sodium",
+        drug_class: "기타의 알레르기용약",
+        pill_image_url: "https://example.test/singulair.jpg",
+        permit_date: "20001129",
+      },
+      {
+        item_seq: "201908064",
+        item_name: "싱클레어정10밀리그램(몬테루카스트나트륨)",
+        stem: "싱클레어",
+        stem_len: 4,
+        form_cat: "TABLET",
+        is_er: 0,
+        dosage_key: "10",
+        ingr_name: "Montelukast Sodium",
+        drug_class: "기타의 알레르기용약",
+        pill_image_url: "https://example.test/sinclair.jpg",
+        permit_date: "20190806",
+      },
+    ],
+  });
+  const { ctx, flush } = createMockCtx();
+  const geminiPrompts: string[] = [];
+  let mfdsCallCount = 0;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes("generativelanguage.googleapis.com")) {
+      const reqBody = JSON.parse(String(init?.body ?? "{}")) as {
+        input?: Array<{ type?: string; text?: string }>;
+      };
+      const promptText = reqBody.input?.find((p) => p.type === "text")?.text ?? "";
+      geminiPrompts.push(promptText);
+      const isPass2 = geminiPrompts.length >= 2;
+      const drugName = isPass2 ? "싱귤레어정10밀리그램" : "싱글레어정10밀리그램";
+      const payload = {
+        is_pharmacy_bag: true,
+        visible_text: `${drugName} 1 1 30`,
+        drugs: [
+          {
+            printed_name: drugName,
+            evidence_line: `${drugName} 1 1 30`,
+            bag_guidance: "",
+            daily_count: 1,
+            total_days: 30,
+            source_section: "PRESCRIBED_LIST",
+            is_uncertain: false,
+          },
+        ],
+        daily_count: 1,
+        total_days: 30,
+        meal_relation: "취침전",
+      };
+      return new Response(
+        JSON.stringify({
+          steps: [{ type: "model_output", content: [{ type: "text", text: JSON.stringify(payload) }] }],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    mfdsCallCount += 1;
+    return new Response(JSON.stringify({ body: { items: [] } }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  };
+  try {
+    const res = await worker.fetch(
+      new Request("https://edge.test/v1/bag/parse", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "CF-Connecting-IP": "1.2.3.5",
+          "X-Device-Id": "device-pass2-ambig",
+        },
+        body: JSON.stringify({
+          imageBase64: `/9j/${"A".repeat(60)}`,
+          mimeType: "image/jpeg",
+        }),
+      }),
+      createEnv(db),
+      ctx,
+    );
+    await flush();
+    assert.equal(res.status, 200);
+    assert.equal(mfdsCallCount, 0);
+    assert.equal(geminiPrompts.length, 2);
+    assert.ok(geminiPrompts[1].includes("싱클레어정10밀리그램"));
+    assert.ok(geminiPrompts[1].includes("싱귤레어정10밀리그램"));
+    assert.ok(geminiPrompts[1].includes("경합 후보"));
+    const body = (await res.json()) as { drugs: Array<{ itemSeq: string; name: string }> };
+    assert.equal(body.drugs.length, 1);
+    assert.equal(body.drugs[0].itemSeq, "200009063");
+    assert.equal(body.drugs[0].name, "싱귤레어정10밀리그램(몬테루카스트나트륨)");
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("handleBagParse blocks partial drugs cache hijack on shared-prefix2 ambiguous typo match", async () => {
+  const { db } = createMockD1({
+    drugs: [
+      {
+        item_seq: "202000101",
+        item_name: "테라펜정10밀리그램(성분가)",
+        choseong: "ㅌㄹㅍㅈ10ㅁㄹㄱㄹ(ㅅㅂㄱ)",
+        ingr_code: "D001111",
+        ingr_name: "성분가",
+        efficacy_group: "해열진통",
+        one_line_efficacy: "해열진통소염제",
+        caution_tag: null,
+        pill_image_url: "https://example.test/terapen.jpg",
+        is_extended_release: 0,
+        catalog_revision: "20200101",
+        updated_at: new Date().toISOString(),
+      },
+    ],
+    drugMaster: [
+      {
+        item_seq: "202000101",
+        item_name: "테라펜정10밀리그램(성분가)",
+        stem: "테라펜",
+        stem_len: 3,
+        form_cat: "TABLET",
+        is_er: 0,
+        dosage_key: "10",
+        ingr_name: "성분가",
+        drug_class: "해열진통소염제",
+        pill_image_url: "https://example.test/terapen.jpg",
+        permit_date: "20200101",
+      },
+      {
+        item_seq: "202000102",
+        item_name: "테라멘정10밀리그램(성분가)",
+        stem: "테라멘",
+        stem_len: 3,
+        form_cat: "TABLET",
+        is_er: 0,
+        dosage_key: "10",
+        ingr_name: "성분가",
+        drug_class: "해열진통소염제",
+        pill_image_url: "https://example.test/teramen.jpg",
+        permit_date: "20200102",
+      },
+    ],
+  });
+  const { ctx, flush } = createMockCtx();
+  const geminiPrompts: string[] = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes("generativelanguage.googleapis.com")) {
+      const reqBody = JSON.parse(String(init?.body ?? "{}")) as {
+        input?: Array<{ type?: string; text?: string }>;
+      };
+      const promptText = reqBody.input?.find((p) => p.type === "text")?.text ?? "";
+      geminiPrompts.push(promptText);
+      const isPass2 = geminiPrompts.length >= 2;
+      const drugName = isPass2 ? "테라멘정10밀리그램" : "테라벤정10밀리그램";
+      const payload = {
+        is_pharmacy_bag: true,
+        visible_text: `${drugName} 1 1 3`,
+        drugs: [
+          {
+            printed_name: drugName,
+            evidence_line: `${drugName} 1 1 3`,
+            bag_guidance: "",
+            daily_count: 1,
+            total_days: 3,
+            source_section: "PRESCRIBED_LIST",
+            is_uncertain: false,
+          },
+        ],
+        daily_count: 1,
+        total_days: 3,
+        meal_relation: "식후 30분",
+      };
+      return new Response(
+        JSON.stringify({
+          steps: [{ type: "model_output", content: [{ type: "text", text: JSON.stringify(payload) }] }],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    return new Response(JSON.stringify({ body: { items: [] } }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  };
+  try {
+    const res = await worker.fetch(
+      new Request("https://edge.test/v1/bag/parse", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "CF-Connecting-IP": "1.2.3.6",
+          "X-Device-Id": "device-pass2-prefix2-hijack",
+        },
+        body: JSON.stringify({
+          imageBase64: `/9j/${"A".repeat(60)}`,
+          mimeType: "image/jpeg",
+        }),
+      }),
+      createEnv(db),
+      ctx,
+    );
+    await flush();
+    assert.equal(res.status, 200);
+    assert.equal(geminiPrompts.length, 2);
+    assert.ok(geminiPrompts[1].includes("테라펜정10밀리그램"));
+    assert.ok(geminiPrompts[1].includes("테라멘정10밀리그램"));
+    assert.ok(geminiPrompts[1].includes("경합 후보"));
+    const body = (await res.json()) as { drugs: Array<{ itemSeq: string; name: string }> };
+    assert.equal(body.drugs.length, 1);
+    assert.equal(body.drugs[0].itemSeq, "202000102");
+    assert.equal(body.drugs[0].name, "테라멘정10밀리그램(성분가)");
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

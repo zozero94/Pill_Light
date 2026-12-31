@@ -625,6 +625,11 @@ const VISUAL_JAMO_PAIRS_055: ReadonlySet<string> = new Set([
   "ㅕ|ㅓ", "ㅓ|ㅕ",
   "ㅑ|ㅏ", "ㅏ|ㅑ",
   "ㅡ|ㅜ", "ㅜ|ㅡ",
+  "ㅡ|ㅗ", "ㅗ|ㅡ",
+  "ㅡ|ㅠ", "ㅠ|ㅡ",
+  "ㅡ|ㅛ", "ㅛ|ㅡ",
+  "ㅜ|ㅠ", "ㅠ|ㅜ",
+  "ㅗ|ㅛ", "ㅛ|ㅗ",
   "ㅁ|ㅇ", "ㅇ|ㅁ",
   "ㄱ|ㄴ", "ㄴ|ㄱ",
 ]);
@@ -687,6 +692,65 @@ export interface MasterTypoCandidate {
   formCat?: string;
   isEr?: number;
   dosageKey?: string;
+  ingrName?: string;
+}
+
+const NON_INGREDIENT_BRACKET_TAG_REGEX =
+  /^(?:비급여|급여|전액|보험|비보험|전문|일반|원외|원내|조제|대체|대체조제|향정|마약|오리지널|제네릭|일회용|무방부제|취침전|식후|식전)$/;
+
+function collectHangulIngredientKeys(tokens: string[]): string[] {
+  const keys = new Set<string>();
+  for (const token of tokens) {
+    const trimmed = token.trim();
+    if (!trimmed || NON_INGREDIENT_BRACKET_TAG_REGEX.test(trimmed)) continue;
+    const parsed = extractIngredientLookupKeys(trimmed.slice(0, 30));
+    for (const k of [...parsed.exact, ...parsed.base]) {
+      if (/[가-힣]/.test(k) && Array.from(k).length >= 2) {
+        keys.add(k);
+      }
+    }
+  }
+  return Array.from(keys);
+}
+
+function extractScannedBracketIngredientKeys(rawName: string): string[] {
+  const stripped = stripLeadingReimbursementPrefix(rawName);
+  const tokens = extractBracketIngredientTokens(stripped)
+    .filter((t) => !NON_INGREDIENT_BRACKET_TAG_REGEX.test(t.trim()))
+    .slice(0, 6);
+  return collectHangulIngredientKeys(tokens);
+}
+
+function hasCompatibleBracketIngredient(
+  scannedKeys: string[],
+  candName: string,
+  candIngrName?: string,
+): boolean {
+  if (scannedKeys.length === 0) return true;
+  const candTokens = extractBracketIngredientTokens(candName).filter(
+    (t) => !NON_INGREDIENT_BRACKET_TAG_REGEX.test(t.trim()),
+  );
+  if (candIngrName && /[가-힣]{2,}/.test(candIngrName)) {
+    candTokens.push(candIngrName);
+  }
+  if (candTokens.length === 0) return true;
+
+  const candKeys = collectHangulIngredientKeys(candTokens);
+  if (candKeys.length === 0) return true;
+
+  for (const a of scannedKeys) {
+    for (const b of candKeys) {
+      if (
+        a === b ||
+        (a.length >= 4 &&
+          b.length >= 4 &&
+          (a.includes(b) || b.includes(a) || (Math.abs(a.length - b.length) <= 1 && editDistance(a, b) <= 1)))
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 function isExactDosageMatch(scannedNums: string[], candNums: string[]): boolean {
@@ -773,6 +837,11 @@ export interface MasterTypoMatchMeta<T extends MasterTypoCandidate> {
   rawJamoDist: number;
 }
 
+export type MasterTypoResolution<T extends MasterTypoCandidate> =
+  | { status: "matched"; match: MasterTypoMatchMeta<T> }
+  | { status: "ambiguous"; candidates: T[] }
+  | { status: "none" };
+
 export function pickBestMasterTypoMatch<T extends MasterTypoCandidate>(
   scannedRawName: string,
   candidates: T[],
@@ -784,12 +853,20 @@ export function pickBestMasterTypoMatchWithMeta<T extends MasterTypoCandidate>(
   scannedRawName: string,
   candidates: T[],
 ): MasterTypoMatchMeta<T> | null {
+  const res = resolveMasterTypoMatch(scannedRawName, candidates);
+  return res.status === "matched" ? res.match : null;
+}
+
+export function resolveMasterTypoMatch<T extends MasterTypoCandidate>(
+  scannedRawName: string,
+  candidates: T[],
+): MasterTypoResolution<T> {
   const scannedStem = extractCoreProductStem(scannedRawName);
   const scannedStemLen = Array.from(scannedStem).length;
-  if (scannedStemLen < 2) return null;
+  if (scannedStemLen < 2) return { status: "none" };
 
   const scannedForm = extractDosageFormCategory(scannedRawName);
-  if (scannedForm === null) return null;
+  if (scannedForm === null) return { status: "none" };
 
   const scannedRelease = extractReleaseModifier(scannedRawName);
   const scannedIsEr = scannedRelease === "ER";
@@ -797,6 +874,8 @@ export function pickBestMasterTypoMatchWithMeta<T extends MasterTypoCandidate>(
   const scannedUnit = extractPrimaryDosageUnit(scannedRawName);
   const scannedVowels = extractHangulJungseongSkeleton(scannedStem);
   const scannedChoseong = extractChoseong(scannedStem);
+  const scannedJamo = Array.from(decomposeHangulJamo(scannedStem));
+  const scannedIngrKeys = extractScannedBracketIngredientKeys(scannedRawName);
 
   interface ScoredCandidate {
     candidate: T;
@@ -845,7 +924,7 @@ export function pickBestMasterTypoMatchWithMeta<T extends MasterTypoCandidate>(
       candStemLen === scannedStemLen && scannedVowels === extractHangulJungseongSkeleton(candStem);
     const sameChoseong =
       candStemLen === scannedStemLen && scannedChoseong === extractChoseong(candStem);
-    const dist = computeVisualJamoDistance(scannedStem, candStem);
+    const dist = computeVisualJamoDistance(scannedStem, candStem, scannedJamo, prelimSylDist);
     const accepted = isTypoDistanceAccepted(
       scannedStemLen,
       candStemLen,
@@ -859,6 +938,7 @@ export function pickBestMasterTypoMatchWithMeta<T extends MasterTypoCandidate>(
     );
 
     if (!accepted) continue;
+    if (!hasCompatibleBracketIngredient(scannedIngrKeys, candName, cand.ingrName)) continue;
 
     const dosageBonus = dosageExact ? 1 : 0;
 
@@ -887,15 +967,24 @@ export function pickBestMasterTypoMatchWithMeta<T extends MasterTypoCandidate>(
     return b.dosageBonus - a.dosageBonus;
   });
 
-  if (ranked.length === 0) return null;
+  if (ranked.length === 0) return { status: "none" };
   if (ranked.length === 1 || ranked[1].visualCost - ranked[0].visualCost >= 0.45) {
     return {
-      candidate: ranked[0].candidate,
-      visualCost: ranked[0].visualCost,
-      rawJamoDist: ranked[0].rawJamoDist,
+      status: "matched",
+      match: {
+        candidate: ranked[0].candidate,
+        visualCost: ranked[0].visualCost,
+        rawJamoDist: ranked[0].rawJamoDist,
+      },
     };
   }
-  return null;
+  return {
+    status: "ambiguous",
+    candidates: ranked
+      .filter((r) => r.visualCost - ranked[0].visualCost < 0.45)
+      .slice(0, 3)
+      .map((r) => r.candidate),
+  };
 }
 
 function editDistance(a: string, b: string): number {
@@ -966,7 +1055,11 @@ export function isSingleCharOcrTypoCandidate(scannedRawName: string, candidateIt
 
   if (editDistance(scannedStem, candStem) !== 1) return false;
   const jamoDist = editDistance(decomposeHangulJamo(scannedStem), decomposeHangulJamo(candStem));
-  return jamoDist <= 2;
+  if (jamoDist > 2) return false;
+  return hasCompatibleBracketIngredient(
+    extractScannedBracketIngredientKeys(scannedRawName),
+    candidateItemName,
+  );
 }
 
 export function sanitizeDrugName(raw: string): string {

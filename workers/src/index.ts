@@ -40,8 +40,8 @@ import {
   MIN_TOTAL_DAYS,
   normalizeDrugClassLabel,
   parsePrimaryMaterialName,
-  pickBestMasterTypoMatchWithMeta,
   prefixRangeBounds,
+  resolveMasterTypoMatch,
   resolveRepresentativeBagDosage,
   sanitizeEfficacyGroup,
   splitDurIngredientCodes,
@@ -86,6 +86,7 @@ export class GeminiRegionProxy extends DurableObject<WorkerEnv> {
     tier: GeminiOcrTier = "fast",
     budgetMs: number = GEMINI_TOTAL_BUDGET_MS,
     retryFocusNames?: string[],
+    retryCandidateHints?: RetryCandidateHint[],
   ): Promise<{ model: string; result: GeminiExtractedPrescription } | null> {
     const outcome = await extractPrescriptionWithGemini(
       this.env.GEMINI_API_KEY,
@@ -94,6 +95,7 @@ export class GeminiRegionProxy extends DurableObject<WorkerEnv> {
       tier,
       budgetMs,
       retryFocusNames,
+      retryCandidateHints,
     );
     return outcome.extracted;
   }
@@ -777,7 +779,7 @@ async function executeBagParsePipeline(params: {
   let enrichedResults = await mapWithConcurrency(
     uniqueNames,
     3,
-    (name) => resolveAndEnrichDrug(name, env, typoBudget, false, durReadyFlags),
+    (name) => resolveAndEnrichDrug(name, env, typoBudget, false, durReadyFlags, true),
   );
   enrichMs += Date.now() - enrichPass1StartedAt;
 
@@ -795,6 +797,14 @@ async function executeBagParsePipeline(params: {
     const unmatchedFocusNames = enrichedResults
       .map((r, idx) => (r.drug.itemSeq.startsWith("ocr_") ? (uniqueNames[idx] ?? "") : ""))
       .filter((name) => name.length > 0);
+    const unmatchedCandidateHints: RetryCandidateHint[] = [];
+    for (let idx = 0; idx < enrichedResults.length; idx += 1) {
+      const r = enrichedResults[idx];
+      const rawName = uniqueNames[idx] ?? "";
+      if (r.drug.itemSeq.startsWith("ocr_") && rawName && r.ambiguousCandidates.length > 0) {
+        unmatchedCandidateHints.push({ rawName, candidates: r.ambiguousCandidates });
+      }
+    }
     const escalationTrigger = pass1UnmatchedCount > 0 ? "unmatched_drug" : "dropped_ungrounded";
     const pass2Budget = Math.min(15_000, 30_000 - (Date.now() - startedAt));
     if (!consumeSubrequestBudget(typoBudget, 2)) {
@@ -810,6 +820,7 @@ async function executeBagParsePipeline(params: {
         "accurate",
         pass2Budget,
         unmatchedFocusNames,
+        unmatchedCandidateHints,
       );
       geminiPass2Ms += Date.now() - pass2StartedAt;
       if (pass2Route.extracted) {
@@ -822,8 +833,8 @@ async function executeBagParsePipeline(params: {
             const r = enrichedResults[i];
             const rawKey = (uniqueNames[i] ?? "").replace(/\s+/g, "").toUpperCase();
             if (r.drug.itemSeq.startsWith("ocr_")) {
-              // Only cache permanent unmatched misses; transient MFDS failures must retry in Pass 2.
-              if (!r.hadMfdsFailure && rawKey && !failedByRawName.has(rawKey)) failedByRawName.set(rawKey, r);
+              // Only cache permanent unmatched misses; transient MFDS failures or Pass 1 skipped lookups must retry in Pass 2.
+              if (!r.hadMfdsFailure && !r.skippedLiveMfds && rawKey && !failedByRawName.has(rawKey)) failedByRawName.set(rawKey, r);
               continue;
             }
             const rawStem = extractCoreProductStem(uniqueNames[i] ?? "");
@@ -1745,20 +1756,53 @@ async function rollbackQuota(
   }
 }
 
+interface RetryCandidateHint {
+  rawName: string;
+  candidates: string[];
+}
+
+function sanitizeRetryFocusText(raw: string): string {
+  return raw
+    .normalize("NFC")
+    .replace(/[\r\n\t"'`\\<>]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 40);
+}
+
 function sanitizeRetryFocusNames(names: string[] | undefined): string[] {
   if (!names || names.length === 0) return [];
   const seen = new Set<string>();
   const out: string[] = [];
   for (const raw of names) {
-    const cleaned = raw
-      .normalize("NFC")
-      .replace(/[\r\n\t"'`\\<>]/g, " ")
-      .replace(/\s+/g, " ")
-      .trim()
-      .slice(0, 40);
+    const cleaned = sanitizeRetryFocusText(raw);
     if (cleaned.length < 2 || seen.has(cleaned)) continue;
     seen.add(cleaned);
     out.push(cleaned);
+    if (out.length >= 4) break;
+  }
+  return out;
+}
+
+function sanitizeRetryCandidateHints(hints: RetryCandidateHint[] | undefined): RetryCandidateHint[] {
+  if (!hints || hints.length === 0) return [];
+  const seenRaw = new Set<string>();
+  const out: RetryCandidateHint[] = [];
+  for (const hint of hints) {
+    const rawName = sanitizeRetryFocusText(hint.rawName);
+    if (rawName.length < 2 || seenRaw.has(rawName)) continue;
+    const seenCand = new Set<string>();
+    const candidates: string[] = [];
+    for (const rawCand of hint.candidates) {
+      const cand = sanitizeRetryFocusText(rawCand);
+      if (cand.length < 2 || seenCand.has(cand)) continue;
+      seenCand.add(cand);
+      candidates.push(cand);
+      if (candidates.length >= 3) break;
+    }
+    if (candidates.length === 0) continue;
+    seenRaw.add(rawName);
+    out.push({ rawName, candidates });
     if (out.length >= 4) break;
   }
   return out;
@@ -1773,6 +1817,7 @@ async function extractWithGeoRouting(
   tier: GeminiOcrTier = "fast",
   budgetMs: number = GEMINI_TOTAL_BUDGET_MS,
   retryFocusNames?: string[],
+  retryCandidateHints?: RetryCandidateHint[],
 ): Promise<{
   extracted: { model: string; result: GeminiExtractedPrescription } | null;
   colo: string;
@@ -1789,7 +1834,7 @@ async function extractWithGeoRouting(
         locationHint: "wnam",
         retry: { maxRetries: 0, timeoutMs: Math.min(24_000, budgetMs + 4_000) },
       });
-      return await stub.extractBag(cleanBase64, mimeType, tier, budgetMs, retryFocusNames);
+      return await stub.extractBag(cleanBase64, mimeType, tier, budgetMs, retryFocusNames, retryCandidateHints);
     } catch (err) {
       console.error(
         JSON.stringify({
@@ -1816,6 +1861,7 @@ async function extractWithGeoRouting(
     tier,
     budgetMs,
     retryFocusNames,
+    retryCandidateHints,
   );
   if (direct.extracted) {
     return { extracted: direct.extracted, colo, usedProxy: false, lastHttpStatus: 200 };
@@ -1849,6 +1895,7 @@ async function extractPrescriptionWithGemini(
   tier: GeminiOcrTier = "fast",
   totalBudgetMs: number = GEMINI_TOTAL_BUDGET_MS,
   retryFocusNames?: string[],
+  retryCandidateHints?: RetryCandidateHint[],
 ): Promise<{
   extracted: { model: string; result: GeminiExtractedPrescription } | null;
   lastHttpStatus: number;
@@ -1856,14 +1903,19 @@ async function extractPrescriptionWithGemini(
 }> {
   const systemInstruction =
     "당신은 한국 약봉투 OCR 검증기입니다. 사진에 실제로 인쇄된 글자만 읽고 절대 추측하거나 없는 상표명을 지어내지 마세요. " +
-    "비슷하게 생긴 한글 자모(예: 정/전, 엘/앨/렐, 탄/단/란/만, 렌/론/란, ㅍ/ㅋ, ㄹ/ㅌ, ㅁ/ㅂ, ㅅ/ㅈ)는 약품명 문맥과 글자 획을 자세히 확대해 확인하고 정확히 전사하세요. " +
+    "비슷하게 생긴 한글 자모(예: 정/전, 엘/앨/렐, 글/귤/클, 탄/단/란/만, 렌/론/란, ㅡ/ㅜ/ㅠ/ㅗ, ㅍ/ㅋ, ㄹ/ㅌ, ㅁ/ㅂ, ㅅ/ㅈ)는 약품명 문맥과 글자 획을 자세히 확대해 확인하고 정확히 전사하세요. " +
     "특히 복약 주의사항 문구(예: '타이레놀 등 타 진통제와 중복 복용 금지', '아스피린 복용 환자 주의')에 예시로 적힌 약이나 성분 설명은 조제 약품이 아니므로 반드시 CAUTION_NOTE 또는 INGREDIENT_DESC로 분류하세요. " +
     "사진에 성분명(예: 아세트아미노펜)만 적혀 있을 때 임의의 유명 상표명(예: 타이레놀)으로 바꾸지 마세요.";
 
   const sanitizedFocusNames = sanitizeRetryFocusNames(retryFocusNames);
+  const sanitizedCandidateHints = sanitizeRetryCandidateHints(retryCandidateHints);
+  const candidateHintInstruction =
+    sanitizedCandidateHints.length > 0
+      ? ` 특히 다음 경합 후보가 있을 때는 사진 속 실제 글자 획과 대조해 일치하는 이름을 정확히 전사하세요(사진에 후보 중 어느 것도 없으면 억지로 고르지 마세요): ${JSON.stringify(sanitizedCandidateHints)}.`
+      : "";
   const retryFocusInstruction =
     sanitizedFocusNames.length > 0
-      ? `\n5) [2차 집중 재판독] 아래 JSON 목록의 문자열은 1차 OCR에서 식약처 목록과 일치하지 않은 오독 의심 항목입니다: ${JSON.stringify(sanitizedFocusNames)}. 그대로 따라 적지 말고 사진에서 해당 줄의 실제 초성·중성·받침과 용량 숫자를 다시 확대해 판독하세요. 실제로 그 이름 그대로 인쇄돼 있다면 억지로 추측해 다른 약으로 바꾸지 마세요.`
+      ? `\n5) [2차 집중 재판독] 아래 JSON 목록의 문자열은 1차 OCR에서 식약처 목록과 일치하지 않은 오독 의심 항목입니다: ${JSON.stringify(sanitizedFocusNames)}. 그대로 따라 적지 말고 사진에서 해당 줄의 실제 초성·중성·받침과 용량 숫자를 다시 확대해 판독하세요. 실제로 그 이름 그대로 인쇄돼 있다면 억지로 추측해 다른 약으로 바꾸지 마세요.${candidateHintInstruction}`
       : "";
 
   const prompt =
@@ -2079,6 +2131,7 @@ async function resolveAndEnrichDrug(
   typoBudget: TypoBudget = { remaining: 1 },
   isRetryAfterRecovery: boolean = false,
   preloadedDurFlags?: DurReadyFlags,
+  skipLiveMfdsOnAmbiguous: boolean = false,
 ): Promise<{
   drug: DrugSummaryDto;
   brandMismatchBlocked: boolean;
@@ -2086,6 +2139,8 @@ async function resolveAndEnrichDrug(
   hadMfdsFailure: boolean;
   isNonPill: boolean;
   typoCorrection: OcrCorrectionEntry | null;
+  ambiguousCandidates: string[];
+  skippedLiveMfds?: boolean;
 }> {
   const baseQuery = stripDosageSuffix(rawName);
   const baseBounds = prefixRangeBounds(baseQuery);
@@ -2130,6 +2185,7 @@ async function resolveAndEnrichDrug(
       hadMfdsFailure: false,
       isNonPill: isNonPillDosageForm(cached.item_name),
       typoCorrection: null,
+      ambiguousCandidates: [],
     };
   }
 
@@ -2137,10 +2193,11 @@ async function resolveAndEnrichDrug(
   let masterRecovered = false;
   let masterVisualCost = 0;
   let effectiveRawName = rawName;
+  let ambiguousCandidates: string[] = [];
   if (!isRetryAfterRecovery) {
     try {
       const masterMatch = await resolveCanonicalFromDrugMaster(env.PILL_LIGHT_DB, rawName);
-      if (masterMatch) {
+      if (masterMatch.status === "matched") {
         masterRow = masterMatch.row;
         masterRecovered = masterMatch.recovered;
         masterVisualCost = masterMatch.visualCost;
@@ -2155,6 +2212,8 @@ async function resolveAndEnrichDrug(
             }),
           );
         }
+      } else if (masterMatch.status === "ambiguous") {
+        ambiguousCandidates = masterMatch.ambiguousNames;
       }
     } catch (err) {
       console.error(
@@ -2194,6 +2253,24 @@ async function resolveAndEnrichDrug(
             visualCost: masterVisualCost,
           }
         : null,
+      ambiguousCandidates: [],
+    };
+  }
+
+  if (
+    skipLiveMfdsOnAmbiguous &&
+    ambiguousCandidates.length > 0 &&
+    (preloadedDurFlags?.durMasterReady ?? false)
+  ) {
+    return {
+      drug: buildFallbackDrug(rawName),
+      brandMismatchBlocked: false,
+      shouldCache: false,
+      hadMfdsFailure: false,
+      isNonPill: isNonPillDosageForm(rawName),
+      typoCorrection: null,
+      ambiguousCandidates,
+      skippedLiveMfds: true,
     };
   }
 
@@ -2205,6 +2282,7 @@ async function resolveAndEnrichDrug(
       hadMfdsFailure: false,
       isNonPill: isNonPillDosageForm(rawName),
       typoCorrection: null,
+      ambiguousCandidates,
     };
   }
 
@@ -2282,9 +2360,15 @@ async function resolveAndEnrichDrug(
     "";
 
   if (!itemSeq) {
-    if (!isRetryAfterRecovery && typoBudget.remaining > 0 && !hadMfdsFailure && extractCoreProductStem(rawName).length >= 3) {
+    if (
+      ambiguousCandidates.length === 0 &&
+      !isRetryAfterRecovery &&
+      typoBudget.remaining > 0 &&
+      !hadMfdsFailure &&
+      extractCoreProductStem(rawName).length >= 3
+    ) {
       typoBudget.remaining -= 1;
-      const recoveredName = await tryRecoverSingleCharOcrTypo(rawName, env, svcKey);
+      const recoveredName = await tryRecoverSingleCharOcrTypo(rawName, env, svcKey, typoBudget);
       if (recoveredName) {
         console.log(
           JSON.stringify({
@@ -2305,6 +2389,7 @@ async function resolveAndEnrichDrug(
       hadMfdsFailure,
       isNonPill: isNonPillDosageForm(rawName),
       typoCorrection: null,
+      ambiguousCandidates,
     };
   }
 
@@ -2393,6 +2478,7 @@ async function resolveAndEnrichDrug(
           visualCost: masterVisualCost,
         }
       : null,
+    ambiguousCandidates: [],
   };
 }
 
@@ -2400,6 +2486,7 @@ async function tryRecoverSingleCharOcrTypo(
   rawName: string,
   env: WorkerEnv,
   svcKey: string,
+  typoBudget: TypoBudget,
 ): Promise<string | null> {
   const scannedStem = extractCoreProductStem(rawName);
   if (scannedStem.length < 3) return null;
@@ -2444,6 +2531,10 @@ async function tryRecoverSingleCharOcrTypo(
   }
 
   // 2) Parallel MFDS permit lookup with expanded numOfRows=50 (3-char + 2-char + optional ingredient)
+  const neededSubrequests = 1 + (prefix3 ? 1 : 0) + (parenIngr.length >= 3 ? 1 : 0);
+  if (!consumeSubrequestBudget(typoBudget, neededSubrequests)) {
+    return null;
+  }
   const requests: Array<Promise<MfdsFetchResult>> = [
     fetchMfdsItems(
       `https://apis.data.go.kr/1471000/DrugPrdtPrmsnInfoService08/getDrugPrdtPrmsnInq08?serviceKey=${svcKey}&pageNo=1&numOfRows=50&item_name=${encodeURIComponent(prefix2)}&type=json`,
@@ -3285,10 +3376,14 @@ function masterRowToDrugDto(row: DrugMasterRow): DrugSummaryDto {
 async function resolveCanonicalFromDrugMaster(
   db: D1Database,
   rawName: string,
-): Promise<{ row: DrugMasterRow; recovered: boolean; visualCost: number } | null> {
+): Promise<
+  | { status: "matched"; row: DrugMasterRow; recovered: boolean; visualCost: number }
+  | { status: "ambiguous"; ambiguousNames: string[] }
+  | { status: "none" }
+> {
   const stem = extractCoreProductStem(rawName);
   const stemLen = Array.from(stem).length;
-  if (stemLen < 2) return null;
+  if (stemLen < 2) return { status: "none" };
 
   const stemBounds = prefixRangeBounds(stem);
   const exactStatements: D1PreparedStatement[] = [
@@ -3345,11 +3440,11 @@ async function resolveCanonicalFromDrugMaster(
       return s;
     };
     const best = exactCandidates.sort((a, b) => score(b) - score(a))[0];
-    return { row: best, recovered: false, visualCost: 0 };
+    return { status: "matched", row: best, recovered: false, visualCost: 0 };
   }
 
   const formCat = extractDosageFormCategory(rawName);
-  if (!formCat) return null;
+  if (!formCat) return { status: "none" };
   const isEr = extractReleaseModifier(rawName) === "ER" ? 1 : 0;
   const vowels = extractHangulJungseongSkeleton(stem);
   const dosageKey = extractDosageNumbers(rawName).join("/");
@@ -3432,12 +3527,31 @@ async function resolveCanonicalFromDrugMaster(
     formCat: row.form_cat,
     isEr: row.is_er,
     dosageKey: row.dosage_key,
+    ingrName: row.ingr_name,
   }));
 
-  const winner = pickBestMasterTypoMatchWithMeta(rawName, typoCandidates);
-  return winner
-    ? { row: winner.candidate.row, recovered: winner.rawJamoDist > 0, visualCost: winner.visualCost }
-    : null;
+  const resolution = resolveMasterTypoMatch(rawName, typoCandidates);
+  if (resolution.status === "matched") {
+    return {
+      status: "matched",
+      row: resolution.match.candidate.row,
+      recovered: resolution.match.rawJamoDist > 0,
+      visualCost: resolution.match.visualCost,
+    };
+  }
+  if (resolution.status === "ambiguous") {
+    const seen = new Set<string>();
+    const ambiguousNames: string[] = [];
+    for (const c of resolution.candidates) {
+      const displayName = extractProductPrefixBeforeBracket(c.itemName).trim();
+      if (!displayName || seen.has(displayName)) continue;
+      seen.add(displayName);
+      ambiguousNames.push(displayName);
+      if (ambiguousNames.length >= 3) break;
+    }
+    return ambiguousNames.length > 0 ? { status: "ambiguous", ambiguousNames } : { status: "none" };
+  }
+  return { status: "none" };
 }
 
 async function searchDrugMasterRows(

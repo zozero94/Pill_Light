@@ -21,6 +21,7 @@ import {
   pickBestMasterTypoMatch,
   pickBestMasterTypoMatchWithMeta,
   prefixRangeBounds,
+  resolveMasterTypoMatch,
   resolveRepresentativeBagDosage,
   sanitizeDrugName,
   sanitizeEfficacyGroup,
@@ -1173,4 +1174,91 @@ test("buildDurContraindicationSnapshot retains supplemental doxycycline + isotre
   assert.equal(rule.codeA, "D000503");
   assert.equal(rule.codeB, "D000758");
   assert.ok(rule.reason.includes("두개내 고혈압"));
+});
+
+test("horizontal vowel symmetry treats 싱글레어정 as ambiguous between 싱클레어정 and 싱귤레어정", () => {
+  const singulair = {
+    itemSeq: "200009063",
+    itemName: "싱귤레어정10밀리그램(몬테루카스트나트륨)",
+    ...buildMasterIndexFields("싱귤레어정10밀리그램(몬테루카스트나트륨)"),
+    ingrName: "Montelukast Sodium",
+  };
+  const sinclair = {
+    itemSeq: "201908064",
+    itemName: "싱클레어정10밀리그램(몬테루카스트나트륨)",
+    ...buildMasterIndexFields("싱클레어정10밀리그램(몬테루카스트나트륨)"),
+    ingrName: "Montelukast Sodium",
+  };
+
+  assert.equal(pickBestMasterTypoMatch("싱글레어정10밀리그램", [sinclair, singulair]), null);
+
+  const ambiguous = resolveMasterTypoMatch("싱글레어정10밀리그램", [sinclair, singulair]);
+  assert.equal(ambiguous.status, "ambiguous");
+  if (ambiguous.status === "ambiguous") {
+    const seqs = ambiguous.candidates.map((c) => c.itemSeq).sort();
+    assert.deepEqual(seqs, ["200009063", "201908064"]);
+  }
+
+  const single = resolveMasterTypoMatch("싱글레어정10밀리그램", [singulair]);
+  assert.equal(single.status, "matched");
+  if (single.status === "matched") {
+    assert.equal(single.match.candidate.itemSeq, "200009063");
+  }
+});
+
+test("bracket ingredient guard filters mismatched Hangul ingredients while allowing admin tags", () => {
+  const acyclovir = {
+    itemSeq: "201800308",
+    itemName: "아클레어정10밀리그램(아시클로버)",
+    ...buildMasterIndexFields("아클레어정10밀리그램(아시클로버)"),
+    ingrName: "아시클로버",
+  };
+  const montelukast = {
+    itemSeq: "200009063",
+    itemName: "아귤레어정10밀리그램(몬테루카스트나트륨)",
+    ...buildMasterIndexFields("아귤레어정10밀리그램(몬테루카스트나트륨)"),
+    ingrName: "몬테루카스트나트륨",
+  };
+
+  const filtered = resolveMasterTypoMatch("아글레어정10밀리그램(몬테루카스트)", [acyclovir, montelukast]);
+  assert.equal(filtered.status, "matched");
+  if (filtered.status === "matched") {
+    assert.equal(filtered.match.candidate.itemSeq, "200009063");
+  }
+
+  // Administrative bracket tag (비급여) and leading reimbursement prefix (전액) must not reject valid candidates
+  const withAdminTag = resolveMasterTypoMatch("아글레어정10밀리그램(비급여)", [acyclovir]);
+  assert.equal(withAdminTag.status, "matched");
+  if (withAdminTag.status === "matched") {
+    assert.equal(withAdminTag.match.candidate.itemSeq, "201800308");
+  }
+
+  const withLeadingReimbursement = resolveMasterTypoMatch("(전액)아글레어정10밀리그램", [acyclovir]);
+  assert.equal(withLeadingReimbursement.status, "matched");
+  if (withLeadingReimbursement.status === "matched") {
+    assert.equal(withLeadingReimbursement.match.candidate.itemSeq, "201800308");
+  }
+
+  // Candidate with non-ingredient bracket (일회용) and English-only ingrName must not be falsely rejected
+  const disposableCand = {
+    itemSeq: "202000001",
+    itemName: "아클레어정10밀리그램(일회용)",
+    ...buildMasterIndexFields("아클레어정10밀리그램(일회용)"),
+    ingrName: "Acyclovir",
+  };
+  const withDisposableCand = resolveMasterTypoMatch("아글레어정10밀리그램(아시클로버)", [disposableCand]);
+  assert.equal(withDisposableCand.status, "matched");
+  if (withDisposableCand.status === "matched") {
+    assert.equal(withDisposableCand.match.candidate.itemSeq, "202000001");
+  }
+
+  // isSingleCharOcrTypoCandidate enforces the same bracket ingredient compatibility check
+  assert.equal(
+    isSingleCharOcrTypoCandidate("아글레어정10밀리그램(몬테루카스트)", "아클레어정10밀리그램(아시클로버)"),
+    false,
+  );
+  assert.equal(
+    isSingleCharOcrTypoCandidate("아글레어정10밀리그램(아시클로버)", "아클레어정10밀리그램(아시클로버)"),
+    true,
+  );
 });
