@@ -27,7 +27,7 @@ import zero.pilllight.data.source.entity.DurContraindicationRuleEntity
         BagFolderEntity::class,
         DurContraindicationRuleEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = true,
 )
 @ConstructedBy(PillLightDatabaseConstructor::class)
@@ -97,6 +97,21 @@ val MIGRATION_6_7 = object : Migration(6, 7) {
     }
 }
 
+val MIGRATION_7_8 = object : Migration(7, 8) {
+    override fun migrate(connection: SQLiteConnection) {
+        // Purge legacy composite-bystander D000147 (acetaminophen) false-positive rules
+        // and strip stray wrapping quotes from upstream MFDS contraindication reasons.
+        connection.execSQL(
+            "DELETE FROM dur_contraindication_rule WHERE codeA = 'D000147' OR codeB = 'D000147'",
+        )
+        connection.execSQL(
+            "UPDATE dur_contraindication_rule " +
+                "SET reason = TRIM(reason, ' \"''“”‘’') " +
+                "WHERE reason LIKE '\"%' OR reason LIKE '%\"' OR reason LIKE '“%' OR reason LIKE '%”'",
+        )
+    }
+}
+
 @Suppress("NO_ACTUAL_FOR_EXPECT")
 expect object PillLightDatabaseConstructor : RoomDatabaseConstructor<PillLightDatabase> {
     override fun initialize(): PillLightDatabase
@@ -107,7 +122,7 @@ expect fun getDatabaseBuilder(): RoomDatabase.Builder<PillLightDatabase>
 fun getRoomDatabase(
     builder: RoomDatabase.Builder<PillLightDatabase>,
 ): PillLightDatabase = builder
-    .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+    .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
     .fallbackToDestructiveMigration(dropAllTables = true)
     .setDriver(BundledSQLiteDriver())
     .setQueryCoroutineContext(Dispatchers.IO)

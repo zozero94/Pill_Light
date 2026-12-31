@@ -43,6 +43,7 @@ import zero.pilllight.data.source.MIGRATION_3_4
 import zero.pilllight.data.source.MIGRATION_4_5
 import zero.pilllight.data.source.MIGRATION_5_6
 import zero.pilllight.data.source.MIGRATION_6_7
+import zero.pilllight.data.source.MIGRATION_7_8
 import zero.pilllight.data.source.PillLightDatabase
 import zero.pilllight.data.source.dao.DurRuleDao
 import zero.pilllight.data.source.entity.DurContraindicationRuleEntity
@@ -79,7 +80,7 @@ class RealSqliteMedicationDaoTest {
         val context = RuntimeEnvironment.getApplication()
         db = Room.inMemoryDatabaseBuilder(context, PillLightDatabase::class.java)
             .allowMainThreadQueries()
-            .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+            .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
             .build()
         repo = RoomMedicationRepository(db.medicationDao())
     }
@@ -376,7 +377,7 @@ class RealSqliteMedicationDaoTest {
             // Reopen with Room v6 + MIGRATION_3_4 -> MIGRATION_4_5 -> MIGRATION_5_6 (validates full schema hash + preserved row)
             val migratedDb = Room.databaseBuilder(context, PillLightDatabase::class.java, tempFile.absolutePath)
                 .allowMainThreadQueries()
-                .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                 .build()
             try {
                 val migratedRepo = RoomMedicationRepository(migratedDb.medicationDao())
@@ -425,7 +426,7 @@ class RealSqliteMedicationDaoTest {
 
             val migratedDb = Room.databaseBuilder(context, PillLightDatabase::class.java, tempFile.absolutePath)
                 .allowMainThreadQueries()
-                .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                 .build()
             try {
                 val migratedRepo = RoomMedicationRepository(migratedDb.medicationDao())
@@ -524,7 +525,7 @@ class RealSqliteMedicationDaoTest {
 
             val migratedDb = Room.databaseBuilder(context, PillLightDatabase::class.java, tempFile.absolutePath)
                 .allowMainThreadQueries()
-                .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                 .build()
             try {
                 val migratedRepo = RoomMedicationRepository(migratedDb.medicationDao())
@@ -543,6 +544,65 @@ class RealSqliteMedicationDaoTest {
                 assertEquals(updated, migratedRepo.getAlarmPreferences())
                 assertEquals(12, migratedRepo.getStreakDays())
                 assertEquals(AppThemeMode.DARK, migratedRepo.getThemeMode())
+            } finally {
+                migratedDb.close()
+            }
+        } finally {
+            tempFile.delete()
+            File("${tempFile.absolutePath}-wal").delete()
+            File("${tempFile.absolutePath}-shm").delete()
+        }
+    }
+
+    @Test
+    fun migration7To8DeletesD000147RulesAndTrimsQuotes() = runTest {
+        val context = RuntimeEnvironment.getApplication()
+        val tempFile = File.createTempFile("pilllight_mig_7_8_", ".db", context.cacheDir)
+        try {
+            SQLiteDatabase.openOrCreateDatabase(tempFile, null).use { rawDb ->
+                rawDb.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `active_medication` (`id` TEXT NOT NULL, `itemSeq` TEXT NOT NULL, `name` TEXT NOT NULL, `ingredientCode` TEXT NOT NULL, `ingredientName` TEXT NOT NULL, `efficacyGroup` TEXT NOT NULL, `oneLineEfficacy` TEXT NOT NULL, `cautionTag` TEXT, `isExtendedRelease` INTEGER NOT NULL, `pillImageUrl` TEXT, `catalogRevision` TEXT, `drugClass` TEXT NOT NULL, `remainingDoses` INTEGER NOT NULL, `totalDoses` INTEGER NOT NULL, `dailyCount` INTEGER NOT NULL, `nextAlarmEpochMinute` INTEGER NOT NULL, `syncedAtEpochMinute` INTEGER NOT NULL, `prescriptionId` TEXT NOT NULL, `mealRelation` TEXT NOT NULL, `bagTitle` TEXT NOT NULL, `cardGroupId` TEXT NOT NULL, `folderId` TEXT, `originalFolderId` TEXT, `sortOrder` INTEGER NOT NULL, `alarmEnabled` INTEGER NOT NULL, `lastTakenAtEpochMinute` INTEGER, `completedAtEpochMinute` INTEGER, `scheduleSpecJson` TEXT NOT NULL, PRIMARY KEY(`id`))",
+                )
+                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_active_medication_nextAlarmEpochMinute` ON `active_medication` (`nextAlarmEpochMinute`)")
+                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_active_medication_prescriptionId` ON `active_medication` (`prescriptionId`)")
+                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_active_medication_cardGroupId` ON `active_medication` (`cardGroupId`)")
+                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_active_medication_folderId` ON `active_medication` (`folderId`)")
+                rawDb.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `dose_schedule` (`id` TEXT NOT NULL, `prescriptionId` TEXT NOT NULL, `doseNumber` INTEGER NOT NULL, `totalDoses` INTEGER NOT NULL, `dailyCount` INTEGER NOT NULL, `mealRelation` TEXT NOT NULL, `scheduledEpochMinute` INTEGER NOT NULL, `status` TEXT NOT NULL, `takenAtEpochMinute` INTEGER, PRIMARY KEY(`id`))",
+                )
+                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_dose_schedule_scheduledEpochMinute` ON `dose_schedule` (`scheduledEpochMinute`)")
+                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_dose_schedule_status_scheduledEpochMinute` ON `dose_schedule` (`status`, `scheduledEpochMinute`)")
+                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_dose_schedule_prescriptionId_status_scheduledEpochMinute` ON `dose_schedule` (`prescriptionId`, `status`, `scheduledEpochMinute`)")
+                rawDb.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `app_meta` (`key` TEXT NOT NULL, `streakDays` INTEGER NOT NULL, `themeMode` TEXT NOT NULL, `alarmMode` TEXT NOT NULL, `alarmRingBehavior` TEXT NOT NULL, `alarmSoundType` TEXT NOT NULL, `alarmSoundValue` TEXT NOT NULL, `alarmSoundTitle` TEXT NOT NULL, `alarmSnoozeMinutes` INTEGER NOT NULL, `alarmVibrateEnabled` INTEGER NOT NULL, `alarmStrongBypassSilent` INTEGER NOT NULL, `alarmShowDrugNamesOnLockScreen` INTEGER NOT NULL, PRIMARY KEY(`key`))",
+                )
+                rawDb.execSQL("CREATE TABLE IF NOT EXISTS `bag_folder` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `sortOrder` INTEGER NOT NULL, `createdAtEpochMinute` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                rawDb.execSQL("CREATE TABLE IF NOT EXISTS `dur_contraindication_rule` (`codeA` TEXT NOT NULL, `codeB` TEXT NOT NULL, `reason` TEXT NOT NULL, `updatedAtEpochSeconds` INTEGER NOT NULL, PRIMARY KEY(`codeA`, `codeB`))")
+                rawDb.execSQL("CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY, identity_hash TEXT)")
+                rawDb.execSQL("INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES(42, 'f05fe69b3ed5f8cd1725e124b02803bc')")
+                rawDb.execSQL(
+                    "INSERT INTO dur_contraindication_rule (codeA, codeB, reason, updatedAtEpochSeconds) VALUES " +
+                        "('D000147', 'D000515', '복합제 오탐', 100), " +
+                        "('D000001', 'D000147', '역순 복합제 오탐', 100), " +
+                        "('D000297', 'D000769', '\"병용 시 혈중농도 상승\"', 100), " +
+                        "('D000259', 'D000515', '“중증 이상반응”', 100), " +
+                        "('D000035', 'D000139', '세로토닌 증후군', 100)",
+                )
+                rawDb.version = 7
+            }
+
+            val migratedDb = Room.databaseBuilder(context, PillLightDatabase::class.java, tempFile.absolutePath)
+                .allowMainThreadQueries()
+                .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
+                .build()
+            try {
+                val rules = migratedDb.durRuleDao().getAll()
+                assertEquals(3, rules.size)
+                assertTrue(rules.none { it.codeA == "D000147" || it.codeB == "D000147" })
+                val byPair = rules.associateBy { it.codeA to it.codeB }
+                assertEquals("병용 시 혈중농도 상승", byPair["D000297" to "D000769"]?.reason)
+                assertEquals("중증 이상반응", byPair["D000259" to "D000515"]?.reason)
+                assertEquals("세로토닌 증후군", byPair["D000035" to "D000139"]?.reason)
             } finally {
                 migratedDb.close()
             }
@@ -708,7 +768,7 @@ class RealSqliteMedicationDaoTest {
 
             val migratedDb = Room.databaseBuilder(context, PillLightDatabase::class.java, tempFile.absolutePath)
                 .allowMainThreadQueries()
-                .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                 .build()
             try {
                 val migratedRepo = RoomMedicationRepository(migratedDb.medicationDao())
@@ -846,11 +906,16 @@ class RealSqliteMedicationDaoTest {
                 delegate.upsertRule(codeA, codeB, reason)
             }
             override suspend fun deleteAll() = delegate.deleteAll()
+            override suspend fun deleteRulesForCode(code: String) = delegate.deleteRulesForCode(code)
             override suspend fun pruneToLimit(maxRows: Int) = delegate.pruneToLimit(maxRows)
             override suspend fun upsertAll(rules: List<DurContraindicationRuleEntity>) {
                 upsertCalls += rules.size
                 delegate.upsertAll(rules)
             }
+            override suspend fun replaceRulesForCodes(
+                codes: List<String>,
+                rules: List<DurContraindicationRuleEntity>,
+            ) = delegate.replaceRulesForCodes(codes, rules)
         }
         // Pre-seed DB row BEFORE constructing fresh RoomDrugCatalogLocalDataSource (not yet hydrated)
         delegate.upsertRule("D000010", "D000020", "기존DB사유")

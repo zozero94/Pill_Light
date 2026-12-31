@@ -12,12 +12,12 @@ import zero.pilllight.data.source.entity.DurContraindicationRuleEntity
 
 internal object SeededDrugCatalogData {
     val drugs: List<DrugSummary> = listOf(
-        DrugSummary(ItemSeq("202100001"), "타이레놀정 500mg", IngredientCode("INGR_ACET"), "아세트아미노펜", "해열진통", "두통·발열 완화", "술 피하기"),
-        DrugSummary(ItemSeq("202100002"), "타이레놀8시간이알서방정", IngredientCode("INGR_ACET"), "아세트아미노펜", "해열진통", "8시간 지속 통증 완화", "쪼개 먹기 금지", isExtendedRelease = true),
-        DrugSummary(ItemSeq("202100003"), "어린이타이레놀현탁액", IngredientCode("INGR_ACET"), "아세트아미노펜", "해열진통", "어린이 해열·진통 시럽", "정량 계량"),
-        DrugSummary(ItemSeq("202100004"), "록소프로펜나트륨정 60mg", IngredientCode("INGR_LOXO"), "록소프로펜", "소염진통", "소염·진통 완화", "술 피하기"),
+        DrugSummary(ItemSeq("202100001"), "타이레놀정 500mg", IngredientCode("INGR_ACET"), "아세트아미노펜", "아닐리드계 해열진통제", "두통·발열 완화", "술 피하기"),
+        DrugSummary(ItemSeq("202100002"), "타이레놀8시간이알서방정", IngredientCode("INGR_ACET"), "아세트아미노펜", "아닐리드계 해열진통제", "8시간 지속 통증 완화", "쪼개 먹기 금지", isExtendedRelease = true),
+        DrugSummary(ItemSeq("202100003"), "어린이타이레놀현탁액", IngredientCode("INGR_ACET"), "아세트아미노펜", "아닐리드계 해열진통제", "어린이 해열·진통 시럽", "정량 계량"),
+        DrugSummary(ItemSeq("202100004"), "록소프로펜나트륨정 60mg", IngredientCode("INGR_LOXO"), "록소프로펜", "비스테로이드성 소염제", "소염·진통 완화", "술 피하기"),
         DrugSummary(ItemSeq("202100005"), "레바미피드정 100mg", IngredientCode("INGR_REBA"), "레바미피드", "위장보호", "위 점막 보호", "식후 30분"),
-        DrugSummary(ItemSeq("202100006"), "이부프로펜정 400mg", IngredientCode("INGR_IBUP"), "이부프로펜", "소염진통", "염증·통증 완화", "식후 복용"),
+        DrugSummary(ItemSeq("202100006"), "이부프로펜정 400mg", IngredientCode("INGR_IBUP"), "이부프로펜", "비스테로이드성 소염제", "염증·통증 완화", "식후 복용"),
         DrugSummary(ItemSeq("202100007"), "아스피린프로텍트정 100mg", IngredientCode("INGR_ASPI"), "아스피린", "항혈전", "혈전 생성 예방", "출혈 주의"),
         DrugSummary(ItemSeq("202100008"), "코대원정", IngredientCode("INGR_ACET"), "아세트아미노펜", "감기·진해", "기침·가래·발열 완화", "졸음 주의"),
         DrugSummary(ItemSeq("202100009"), "오메가3", IngredientCode("INGR_OMEGA3"), "오메가3", "영양제", "혈행 개선 보조"),
@@ -142,6 +142,13 @@ interface DrugCatalogLocalDataSource {
         pairs: Set<Pair<IngredientCode, IngredientCode>>,
         reasons: Map<Pair<IngredientCode, IngredientCode>, String> = emptyMap(),
     )
+    suspend fun reconcileContraindicationRulesForCodes(
+        queriedCodes: Set<IngredientCode>,
+        pairs: Set<Pair<IngredientCode, IngredientCode>>,
+        reasons: Map<Pair<IngredientCode, IngredientCode>, String> = emptyMap(),
+    ) {
+        saveContraindicationRules(pairs, reasons)
+    }
     suspend fun clearContraindicationRules() = Unit
 }
 
@@ -197,6 +204,34 @@ class InMemoryDrugCatalogLocalDataSource(
                     reasons = durReasons.toMap(),
                 )
             }
+        }
+    }
+
+    override suspend fun reconcileContraindicationRulesForCodes(
+        queriedCodes: Set<IngredientCode>,
+        pairs: Set<Pair<IngredientCode, IngredientCode>>,
+        reasons: Map<Pair<IngredientCode, IngredientCode>, String>,
+    ) {
+        val cleanCodes = queriedCodes.map { IngredientCode(it.value.trim()) }.filter { it.value.isNotEmpty() }.toSet()
+        if (cleanCodes.isEmpty()) {
+            saveContraindicationRules(pairs, reasons)
+            return
+        }
+        val normalized = normalizeContraindicationRules(pairs, reasons)
+        durMutex.withLock {
+            durPairs.removeAll { it.first in cleanCodes || it.second in cleanCodes }
+            durReasons.keys.removeAll { it.first in cleanCodes || it.second in cleanCodes }
+            for (rule in normalized) {
+                val key = rule.codeA to rule.codeB
+                durPairs.add(key)
+                if (rule.reason.isNotEmpty()) {
+                    durReasons[key] = rule.reason
+                }
+            }
+            snapshot = DurRuleSnapshot(
+                pairs = seededPairs + durPairs,
+                reasons = durReasons.toMap(),
+            )
         }
     }
 
@@ -317,6 +352,61 @@ class RoomDrugCatalogLocalDataSource(
             }
 
             for (entity in changedEntities) {
+                val key = IngredientCode(entity.codeA) to IngredientCode(entity.codeB)
+                persistedPairs.add(key)
+                if (entity.reason.isNotEmpty()) {
+                    persistedReasons[key] = entity.reason
+                }
+            }
+            publishSnapshotLocked()
+        }
+    }
+
+    override suspend fun reconcileContraindicationRulesForCodes(
+        queriedCodes: Set<IngredientCode>,
+        pairs: Set<Pair<IngredientCode, IngredientCode>>,
+        reasons: Map<Pair<IngredientCode, IngredientCode>, String>,
+    ) {
+        val cleanCodes = queriedCodes.map { it.value.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (cleanCodes.isEmpty()) {
+            saveContraindicationRules(pairs, reasons)
+            return
+        }
+        val cleanCodeSet = cleanCodes.map(::IngredientCode).toSet()
+        val normalized = normalizeContraindicationRules(pairs, reasons)
+        val entities = normalized.map { rule ->
+            DurContraindicationRuleEntity(
+                codeA = rule.codeA.value,
+                codeB = rule.codeB.value,
+                reason = rule.reason,
+            )
+        }
+
+        durMutex.withLock {
+            ensureHydratedLocked()
+            val removedKeys = persistedPairs.filter { it.first in cleanCodeSet || it.second in cleanCodeSet }
+            val nextPairs = normalized.map { it.codeA to it.codeB }.toSet()
+            val hasRemoval = removedKeys.any { it !in nextPairs }
+            val hasAdditionOrReasonChange = normalized.any { rule ->
+                val key = rule.codeA to rule.codeB
+                key !in persistedPairs || (rule.reason.isNotEmpty() && persistedReasons[key] != rule.reason)
+            }
+            if (!hasRemoval && !hasAdditionOrReasonChange) return
+
+            try {
+                durRuleDao.replaceRulesForCodes(cleanCodes, entities)
+                if (persistedPairs.size + entities.size > DurRuleDao.MAX_STORED_DUR_RULES) {
+                    durRuleDao.pruneToLimit(DurRuleDao.MAX_STORED_DUR_RULES)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                // Keep session mirror reconciled so live checks stay consistent on transient DB errors.
+            }
+
+            persistedPairs.removeAll { it.first in cleanCodeSet || it.second in cleanCodeSet }
+            persistedReasons.keys.removeAll { it.first in cleanCodeSet || it.second in cleanCodeSet }
+            for (entity in entities) {
                 val key = IngredientCode(entity.codeA) to IngredientCode(entity.codeB)
                 persistedPairs.add(key)
                 if (entity.reason.isNotEmpty()) {

@@ -35,8 +35,28 @@ interface DurRuleDao {
     )
     suspend fun pruneToLimit(maxRows: Int = MAX_STORED_DUR_RULES)
 
+    @Query("DELETE FROM dur_contraindication_rule WHERE codeA = :code OR codeB = :code")
+    suspend fun deleteRulesForCode(code: String)
+
     @Transaction
     suspend fun upsertAll(rules: List<DurContraindicationRuleEntity>) {
+        for (rule in rules) {
+            upsertRule(
+                codeA = rule.codeA,
+                codeB = rule.codeB,
+                reason = rule.reason,
+            )
+        }
+    }
+
+    @Transaction
+    suspend fun replaceRulesForCodes(
+        codes: List<String>,
+        rules: List<DurContraindicationRuleEntity>,
+    ) {
+        for (code in codes) {
+            deleteRulesForCode(code)
+        }
         for (rule in rules) {
             upsertRule(
                 codeA = rule.codeA,

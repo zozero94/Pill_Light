@@ -43,6 +43,13 @@ interface DrugCatalogRepository {
         pairs: Set<Pair<IngredientCode, IngredientCode>>,
         reasons: Map<Pair<IngredientCode, IngredientCode>, String> = emptyMap(),
     ) = Unit
+    suspend fun reconcileContraindicationPairsForCodes(
+        queriedCodes: Set<IngredientCode>,
+        pairs: Set<Pair<IngredientCode, IngredientCode>>,
+        reasons: Map<Pair<IngredientCode, IngredientCode>, String> = emptyMap(),
+    ) {
+        recordContraindicationPairs(pairs, reasons)
+    }
 }
 
 interface MedicationRepository {

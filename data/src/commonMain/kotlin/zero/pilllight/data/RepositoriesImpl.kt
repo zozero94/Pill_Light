@@ -99,7 +99,8 @@ class HybridDrugCatalogRepository(
         if (!drug.isMfdsVerified) {
             return drug
         }
-        localDataSource.getCachedEnrichedDrug(drug.itemSeq)?.let { return it }
+        val cached = localDataSource.getCachedEnrichedDrug(drug.itemSeq)
+        if (cached != null) return cached
 
         val enriched = withTimeoutOrNull(ENRICH_TIMEOUT) {
             remoteDataSource.enrichDrug(itemSeq = drug.itemSeq, name = drug.name)
@@ -108,11 +109,26 @@ class HybridDrugCatalogRepository(
         if (!nextDrug.isMfdsVerified) {
             return drug
         }
-        if (enriched.contraindicationRules.isNotEmpty()) {
-            val (pairs, reasons) = toNormalizedPairAndReasonMaps(enriched.contraindicationRules)
-            if (pairs.isNotEmpty()) {
-                recordContraindicationPairs(pairs, reasons)
-            }
+        val isUnresolvedMfdsFallback = nextDrug.ingredientCode.value.startsWith("MFDS_")
+        if (isUnresolvedMfdsFallback) {
+            return nextDrug.copy(
+                ingredientName = nextDrug.ingredientName.ifBlank { drug.ingredientName },
+                efficacyGroup = nextDrug.efficacyGroup.ifBlank { drug.efficacyGroup },
+                drugClass = nextDrug.drugClass.ifBlank { drug.drugClass },
+                oneLineEfficacy = if (drug.oneLineEfficacy.isNotBlank() && nextDrug.oneLineEfficacy.startsWith("처방약 (")) {
+                    drug.oneLineEfficacy
+                } else {
+                    nextDrug.oneLineEfficacy
+                },
+                pillImageUrl = nextDrug.pillImageUrl ?: drug.pillImageUrl,
+            )
+        }
+        val verifiedCodes = extractVerifiedDurIngredientCodes(nextDrug.ingredientCode)
+        val (pairs, reasons) = toNormalizedPairAndReasonMaps(enriched.contraindicationRules)
+        if (verifiedCodes.isNotEmpty() && enriched.contraindicationRules.size < 500) {
+            reconcileContraindicationPairsForCodes(verifiedCodes, pairs, reasons)
+        } else if (pairs.isNotEmpty()) {
+            recordContraindicationPairs(pairs, reasons)
         }
         localDataSource.cacheEnrichedDrug(requestedItemSeq = drug.itemSeq, enrichedDrug = nextDrug)
         return nextDrug
@@ -124,6 +140,28 @@ class HybridDrugCatalogRepository(
     ) {
         localDataSource.saveContraindicationRules(pairs = pairs, reasons = reasons)
     }
+
+    override suspend fun reconcileContraindicationPairsForCodes(
+        queriedCodes: Set<IngredientCode>,
+        pairs: Set<Pair<IngredientCode, IngredientCode>>,
+        reasons: Map<Pair<IngredientCode, IngredientCode>, String>,
+    ) {
+        localDataSource.reconcileContraindicationRulesForCodes(
+            queriedCodes = queriedCodes,
+            pairs = pairs,
+            reasons = reasons,
+        )
+    }
+}
+
+private fun extractVerifiedDurIngredientCodes(rawCode: IngredientCode): Set<IngredientCode> {
+    val syntheticPrefixes = listOf("MFDS_", "OCR_", "DUR_NONE_", "HTFS_", "MANUAL_")
+    return rawCode.value
+        .split('|', ',', ';')
+        .map(String::trim)
+        .filter { code -> code.isNotEmpty() && syntheticPrefixes.none { code.startsWith(it, ignoreCase = true) } }
+        .map(::IngredientCode)
+        .toSet()
 }
 
 private fun toNormalizedPairAndReasonMaps(
@@ -1196,6 +1234,6 @@ object NoOpAlarmSoundPreviewPlayer : AlarmSoundPreviewPlayer {
     override fun stopPreview() = Unit
 }
 
-private val ENRICH_TIMEOUT: Duration = 4.seconds
+private val ENRICH_TIMEOUT: Duration = 6.seconds
 private val CORRECTION_REPORT_TIMEOUT: Duration = 3.seconds
 private const val MAX_CACHED_CORRECTION_TOKENS = 32
