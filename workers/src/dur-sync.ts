@@ -2,6 +2,7 @@ import {
   extractBracketIngredientTokens,
   extractIngredientLookupKeys,
   isExportOnlyDrugName,
+  isTopicalExcludedForSystemicDur,
   isVerifiedDurIngredientCode,
   sanitizeEfficacyGroup,
   splitDurIngredientCodes,
@@ -35,6 +36,43 @@ export interface DurContraindicationSnapshot {
 }
 
 const LEGACY_FALLBACK_REASON = "병용금기 조합으로 함께 복용하면 안 돼요";
+
+// Clinical contraindications kept even when upstream MFDS marks a row DEL_YN="삭제"
+// or omits a clinically established pair (e.g. isotretinoin + doxycycline, escitalopram + selegiline).
+const SUPPLEMENTAL_CLINICAL_RULES: ReadonlyArray<DurContraindicationRule> = [
+  {
+    codeA: "D000503",
+    codeB: "D000758",
+    reason: "두개내 고혈압(가성뇌종양) 위험",
+  },
+  {
+    codeA: "D000035",
+    codeB: "D000139",
+    reason: "세로토닌 증후군(중추 흥분, 고열, 빈맥, 경련 등) 발생 위험",
+  },
+];
+
+// Ingredients that have no single-ingredient contraindications in MFDS and only appear
+// inside MIX_TYPE="복합" rows as innocent co-formulated bystanders (e.g. tramadol/acetaminophen).
+const NON_TABOO_COMPOSITE_BYSTANDER_CODES = new Set<string>(["D000147"]);
+
+export const STALE_CLEANUP_MIN_ROWS = 10_000;
+const UTC_ISO_8601_REGEX = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
+
+export function buildStaleCleanupStatements(nowIso: string, mergedRowCount: number): string[] {
+  if (!Number.isFinite(mergedRowCount) || mergedRowCount < STALE_CLEANUP_MIN_ROWS) {
+    throw new Error(
+      `Refusing stale drug_dur_info cleanup: mergedRowCount=${mergedRowCount} < ${STALE_CLEANUP_MIN_ROWS}`,
+    );
+  }
+  if (!UTC_ISO_8601_REGEX.test(nowIso)) {
+    throw new Error(`Refusing stale drug_dur_info cleanup: invalid UTC ISO-8601 nowIso=${nowIso}`);
+  }
+  return [
+    `DELETE FROM drug_dur_info WHERE updated_at < '${nowIso}';`,
+    "DELETE FROM drugs WHERE (ingr_code >= 'MFDS_' AND ingr_code < 'MFDS`') OR (ingr_code >= 'DUR_NONE_' AND ingr_code < 'DUR_NONE`') OR ingr_code LIKE '%|%' OR efficacy_group IS NULL OR efficacy_group = '' OR (ingr_code LIKE 'D%' AND NOT EXISTS (SELECT 1 FROM drug_dur_info d WHERE d.item_seq = drugs.item_seq AND d.ingr_codes = drugs.ingr_code AND (d.efficacy_group = '' OR d.efficacy_group = COALESCE(drugs.efficacy_group, ''))));",
+  ];
+}
 
 function trimStr(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
@@ -125,6 +163,7 @@ export function aggregateEfcyItems(
     if (!itemSeq || isExportOnlyDrugName(itemName)) continue;
 
     const rawCode = trimStr(item.INGR_CODE);
+    if (isTopicalExcludedForSystemicDur(itemName, rawCode)) continue;
     const korName = trimStr(item.INGR_NAME);
     const effGroup = sanitizeEfficacyGroup(
       trimStr(item.SERS_NAME) || trimStr(item.EFFECT_NAME) || trimStr(item.GROUP_NAME),
@@ -158,11 +197,25 @@ function addDictEntry(map: Map<string, Set<string>>, key: string, code: string):
 }
 
 export function normalizeContraindicationReason(raw: string): string {
-  const trimmed = raw.trim();
+  const trimmed = raw
+    .trim()
+    .replace(/^["'“”‘’]+|["'“”‘’]+$/g, "")
+    .trim();
   if (!trimmed || trimmed === LEGACY_FALLBACK_REASON || trimmed.includes("함께 복용하면 안 돼요")) {
     return "";
   }
   return trimmed;
+}
+
+function extractMixCodes(raw: string): string[] {
+  if (!raw) return [];
+  const matches = raw.match(/D\d{6}/g);
+  return matches ?? [];
+}
+
+function canonicalPairKey(codeA: string, codeB: string): [string, string, string] {
+  const [minCode, maxCode] = codeA <= codeB ? [codeA, codeB] : [codeB, codeA];
+  return [minCode, maxCode, `${minCode}|${maxCode}`];
 }
 
 export function buildDurContraindicationSnapshot(
@@ -170,43 +223,136 @@ export function buildDurContraindicationSnapshot(
   buildDicts: boolean,
 ): DurContraindicationSnapshot {
   const rules = new Map<string, DurContraindicationRule>();
+  const singleSingleKeys = new Set<string>();
   const exactDict = new Map<string, Set<string>>();
   const baseDict = new Map<string, Set<string>>();
   const korNameByCode = new Map<string, string>();
 
-  const registerIngredient = (code: string, kor: string, eng: string, ori: string, mix: string): void => {
+  const isSingleComponentField = (field: string): boolean => {
+    const parts = field
+      .split(/[·/+;|]+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 2);
+    return parts.length === 1;
+  };
+
+  const registerIngredient = (code: string, kor: string, eng: string): void => {
     if (!buildDicts || !isVerifiedDurIngredientCode(code)) return;
-    if (kor && !korNameByCode.has(code)) korNameByCode.set(code, kor);
-    for (const field of [eng, kor, ori, mix]) {
-      if (!field) continue;
+    if (kor && isSingleComponentField(kor)) {
+      const prevKor = korNameByCode.get(code);
+      if (!prevKor || kor.length < prevKor.length) {
+        korNameByCode.set(code, kor);
+      }
+    } else if (kor && !korNameByCode.has(code)) {
+      korNameByCode.set(code, kor);
+    }
+    // Never index composite ORI/MIX fields or multi-ingredient strings into single-code lookup dicts;
+    // otherwise co-formulated ingredients pollute unrelated single-ingredient drugs.
+    for (const field of [eng, kor]) {
+      if (!field || !isSingleComponentField(field)) continue;
       const keys = extractIngredientLookupKeys(field);
       for (const k of keys.exact) addDictEntry(exactDict, k, code);
       for (const k of keys.base) addDictEntry(baseDict, k, code);
     }
   };
 
+  interface CompositeCandidate {
+    codeA: string;
+    codeB: string;
+    minCode: string;
+    maxCode: string;
+    pairKey: string;
+    mixTypeA: string;
+    mixTypeB: string;
+    mixA: string;
+    mixB: string;
+    reason: string;
+  }
+
+  const compositeRows: CompositeCandidate[] = [];
+
+  // Pass 1: Register dictionaries and single-single contraindication rules first.
   for (const item of items) {
     if (trimStr(item.DEL_YN) === "삭제") continue;
     const codeA = trimStr(item.INGR_CODE);
     const codeB = trimStr(item.MIXTURE_INGR_CODE);
     const reason = normalizeContraindicationReason(trimStr(item.PROHBT_CONTENT));
 
-    registerIngredient(codeA, trimStr(item.INGR_KOR_NAME), trimStr(item.INGR_ENG_NAME), trimStr(item.ORI), trimStr(item.MIX));
-    registerIngredient(
-      codeB,
-      trimStr(item.MIXTURE_INGR_KOR_NAME),
-      trimStr(item.MIXTURE_INGR_ENG_NAME),
-      trimStr(item.MIXTURE_ORI),
-      trimStr(item.MIXTURE_MIX),
-    );
+    registerIngredient(codeA, trimStr(item.INGR_KOR_NAME), trimStr(item.INGR_ENG_NAME));
+    registerIngredient(codeB, trimStr(item.MIXTURE_INGR_KOR_NAME), trimStr(item.MIXTURE_INGR_ENG_NAME));
 
-    if (isVerifiedDurIngredientCode(codeA) && isVerifiedDurIngredientCode(codeB) && codeA !== codeB) {
-      const [minCode, maxCode] = codeA <= codeB ? [codeA, codeB] : [codeB, codeA];
-      const key = `${minCode}|${maxCode}`;
-      const prev = rules.get(key);
+    if (!isVerifiedDurIngredientCode(codeA) || !isVerifiedDurIngredientCode(codeB) || codeA === codeB) {
+      continue;
+    }
+
+    const mixTypeA = trimStr(item.MIX_TYPE);
+    const mixTypeB = trimStr(item.MIXTURE_MIX_TYPE);
+    const [minCode, maxCode, pairKey] = canonicalPairKey(codeA, codeB);
+
+    if (mixTypeA !== "복합" && mixTypeB !== "복합") {
+      singleSingleKeys.add(pairKey);
+      const prev = rules.get(pairKey);
       if (!prev || reason.length > prev.reason.length) {
-        rules.set(key, { codeA: minCode, codeB: maxCode, reason });
+        rules.set(pairKey, { codeA: minCode, codeB: maxCode, reason });
       }
+    } else {
+      compositeRows.push({
+        codeA,
+        codeB,
+        minCode,
+        maxCode,
+        pairKey,
+        mixTypeA,
+        mixTypeB,
+        mixA: trimStr(item.MIX),
+        mixB: trimStr(item.MIXTURE_MIX),
+        reason,
+      });
+    }
+  }
+
+  // Pass 2: Filter out composite rows already covered by a partner ingredient's single-single rule
+  // or innocent bystander codes (e.g. D000147 acetaminophen), while preserving genuine composite-only rules.
+  const partnerCoveredKeys = new Set<string>();
+  for (const row of compositeRows) {
+    const codesA = [row.codeA, ...extractMixCodes(row.mixA)];
+    const codesB = [row.codeB, ...extractMixCodes(row.mixB)];
+    let coveredByPartner = false;
+    for (const ca of codesA) {
+      for (const cb of codesB) {
+        if (ca === cb) continue;
+        const [, , candidateKey] = canonicalPairKey(ca, cb);
+        if (candidateKey !== row.pairKey && singleSingleKeys.has(candidateKey)) {
+          coveredByPartner = true;
+          break;
+        }
+      }
+      if (coveredByPartner) break;
+    }
+    if (coveredByPartner) {
+      partnerCoveredKeys.add(row.pairKey);
+    }
+  }
+
+  for (const row of compositeRows) {
+    if (singleSingleKeys.has(row.pairKey)) continue;
+    if (partnerCoveredKeys.has(row.pairKey)) continue;
+    if (
+      (row.mixTypeA === "복합" && NON_TABOO_COMPOSITE_BYSTANDER_CODES.has(row.codeA)) ||
+      (row.mixTypeB === "복합" && NON_TABOO_COMPOSITE_BYSTANDER_CODES.has(row.codeB))
+    ) {
+      continue;
+    }
+    const prev = rules.get(row.pairKey);
+    if (!prev || row.reason.length > prev.reason.length) {
+      rules.set(row.pairKey, { codeA: row.minCode, codeB: row.maxCode, reason: row.reason });
+    }
+  }
+
+  for (const supp of SUPPLEMENTAL_CLINICAL_RULES) {
+    const [minCode, maxCode, key] = canonicalPairKey(supp.codeA, supp.codeB);
+    if (!rules.has(key)) {
+      rules.set(key, { codeA: minCode, codeB: maxCode, reason: supp.reason });
     }
   }
 
@@ -251,7 +397,9 @@ export function matchMasterRowDurIngredients(
       }
     }
   }
-  const sortedCodes = Array.from(matchedCodes).sort();
+  const sortedCodes = Array.from(matchedCodes)
+    .filter((code) => !isTopicalExcludedForSystemicDur(itemName, code))
+    .sort();
   const korNames = sortedCodes
     .map((c) => korNameByCode.get(c) ?? "")
     .filter(Boolean)

@@ -7,8 +7,9 @@
  *   so native mobile HTTP caches (e.g. iOS NSURLSession URLCache) never pin stale payloads.
  */
 
-export const EDGE_CACHE_SCHEMA_VERSION = "v1";
+export const EDGE_CACHE_SCHEMA_VERSION = "v4";
 export const SEARCH_CACHE_TTL_SECONDS = 21_600;
+export const NEGATIVE_SEARCH_CACHE_TTL_SECONDS = 300;
 export const ENRICH_CACHE_TTL_SECONDS = 21_600;
 
 function getDefaultEdgeCache(): Cache | null {

@@ -1,0 +1,288 @@
+{
+  "description": "약신호등 DUR·성분매핑·검색복구·약봉투OCR 회귀 테스트 케이스. 향후 Google Drive 약봉투 사진이나 제보된 약 조합은 이 파일 각 배열에 항목만 추가하면 자동으로 테스트됩니다.",
+  "ingredientMappingCases": [
+    {
+      "label": "이부펜정400mg (과거 D000147 오염 방어)",
+      "itemName": "이부펜정400mg(이부프로펜)",
+      "ingrName": "Ibuprofen",
+      "expectedCodes": ["D000363"],
+      "forbiddenCodes": ["D000147"],
+      "expectedEfficacyGroup": "비스테로이드성 소염제"
+    },
+    {
+      "label": "디부루펜정400밀리그램 (덱시부프로펜디.씨)",
+      "itemName": "디부루펜정400밀리그램(덱시부프로펜디.씨)",
+      "ingrName": "Dexibuprofen D.C.",
+      "expectedCodes": ["D000086"],
+      "forbiddenCodes": ["D000147"],
+      "expectedEfficacyGroup": "비스테로이드성 소염제"
+    },
+    {
+      "label": "팔팔정50밀리그램 (과거 D000277 오염 방어)",
+      "itemName": "팔팔정50밀리그램(실데나필시트르산염)",
+      "ingrName": "Sildenafil Citrate",
+      "expectedCodes": ["D000246"],
+      "forbiddenCodes": ["D000277"],
+      "expectedEfficacyGroup": ""
+    },
+    {
+      "label": "프리야정50밀리그램 (과거 D000277 오염 방어)",
+      "itemName": "프리야정50밀리그램(실데나필시트르산염)",
+      "ingrName": "Sildenafil Citrate",
+      "expectedCodes": ["D000246"],
+      "forbiddenCodes": ["D000277"],
+      "expectedEfficacyGroup": ""
+    },
+    {
+      "label": "아토젯정10/10밀리그램 (영문 복합 성분)",
+      "itemName": "아토젯정10/10밀리그램",
+      "ingrName": "Atorvastatin Calcium Trihydrate·Ezetimibe",
+      "expectedCodes": ["D000350", "D000455"],
+      "forbiddenCodes": [],
+      "expectedEfficacyGroup": "HMG-CoA 환원효소 저해제"
+    },
+    {
+      "label": "리피토정10밀리그램 (과거 D000718 오염 방어)",
+      "itemName": "리피토정10밀리그램(아토르바스타틴칼슘삼수화물)",
+      "ingrName": "Atorvastatin Calcium Trihydrate",
+      "expectedCodes": ["D000455"],
+      "forbiddenCodes": ["D000718"],
+      "expectedEfficacyGroup": "HMG-CoA 환원효소 저해제"
+    },
+    {
+      "label": "타프리아정 (과거 D000673/D001419 오염 방어)",
+      "itemName": "타프리아정(테노포비르알라페나미드헤미푸마르산염)",
+      "ingrName": "Tenofovir Alafenamide Hemifumarate",
+      "expectedCodes": ["D000281"],
+      "forbiddenCodes": ["D000673", "D001419"],
+      "expectedEfficacyGroup": ""
+    },
+    {
+      "label": "크린조(염화나트륨) (과거 D001723 stale 오염 방어)",
+      "itemName": "크린조(염화나트륨)",
+      "ingrName": "Sodium Chloride",
+      "expectedCodes": [],
+      "forbiddenCodes": ["D001723"],
+      "expectedEfficacyGroup": ""
+    },
+    {
+      "label": "한화리바록사반정20밀리그램 (Micronized 가공 수식어)",
+      "itemName": "한화리바록사반정20밀리그램",
+      "ingrName": "Rivaroxaban Micronized",
+      "expectedCodes": ["D000527"],
+      "forbiddenCodes": [],
+      "expectedEfficacyGroup": ""
+    },
+    {
+      "label": "광동클래리트로마이신건조시럽125mg/5mL (Coated Granules + 전신 시럽 유지)",
+      "itemName": "광동클래리트로마이신건조시럽125mg/5mL",
+      "ingrName": "Clarithromycin Coated Granules",
+      "expectedCodes": ["D000373"],
+      "forbiddenCodes": [],
+      "expectedEfficacyGroup": ""
+    },
+    {
+      "label": "비보존이트라코나졸정 (Solid Dispersions 가공 수식어)",
+      "itemName": "비보존이트라코나졸정",
+      "ingrName": "Itraconazole Solid Dispersions",
+      "expectedCodes": ["D000762"],
+      "forbiddenCodes": [],
+      "expectedEfficacyGroup": ""
+    },
+    {
+      "label": "부광이소맥지속성캡슐 (Sustained-Release Granules / 지속과립)",
+      "itemName": "부광이소맥지속성캡슐(이소소르비드이질산염지속과립)",
+      "ingrName": "Isosorbide Dinitrate Sustained-Release Granules",
+      "expectedCodes": ["D001723"],
+      "forbiddenCodes": [],
+      "expectedEfficacyGroup": ""
+    },
+    {
+      "label": "하나니트로글리세린0.6밀리그람설하정 (Dilute + 괄호 성분)",
+      "itemName": "하나니트로글리세린0.6밀리그람설하정",
+      "ingrName": "Dilute Nitroglycerin (Nitroglycerin 2% In Lactose)",
+      "expectedCodes": ["D000215"],
+      "forbiddenCodes": [],
+      "expectedEfficacyGroup": ""
+    },
+    {
+      "label": "니트로링구알스프레이 (설하 스프레이 전신 유지)",
+      "itemName": "니트로링구알스프레이",
+      "ingrName": "Nitroglycerin",
+      "expectedCodes": ["D000215"],
+      "forbiddenCodes": [],
+      "expectedEfficacyGroup": ""
+    },
+    {
+      "label": "니트로덤패취 (경피 패취 전신 유지)",
+      "itemName": "니트로덤패취5",
+      "ingrName": "Nitroglycerin",
+      "expectedCodes": ["D000215"],
+      "forbiddenCodes": [],
+      "expectedEfficacyGroup": ""
+    },
+    {
+      "label": "국제독시사이클린하이클레이트정 (Hyclate 염)",
+      "itemName": "국제독시사이클린하이클레이트정",
+      "ingrName": "Doxycycline Hyclate Hydrate",
+      "expectedCodes": ["D000503"],
+      "forbiddenCodes": [],
+      "expectedEfficacyGroup": ""
+    },
+    {
+      "label": "이소티논연질캡슐 (이소트레티노인)",
+      "itemName": "이소티논연질캡슐",
+      "ingrName": "Isotretinoin",
+      "expectedCodes": ["D000758"],
+      "forbiddenCodes": [],
+      "expectedEfficacyGroup": ""
+    },
+    {
+      "label": "마오비정 (셀레길린염산염)",
+      "itemName": "마오비정(셀레길린염산염)",
+      "ingrName": "Selegiline Hydrochloride",
+      "expectedCodes": ["D000139"],
+      "forbiddenCodes": [],
+      "expectedEfficacyGroup": ""
+    },
+    {
+      "label": "프릴리지정30밀리그램 (다폭세틴염산염)",
+      "itemName": "프릴리지정30밀리그램(다폭세틴염산염)",
+      "ingrName": "Dapoxetine Hydrochloride",
+      "expectedCodes": ["D000084"],
+      "forbiddenCodes": [],
+      "expectedEfficacyGroup": ""
+    },
+    {
+      "label": "모렘정 (돔페리돈)",
+      "itemName": "모렘정(돔페리돈)",
+      "ingrName": "Domperidone",
+      "expectedCodes": ["D000297"],
+      "forbiddenCodes": [],
+      "expectedEfficacyGroup": ""
+    },
+    {
+      "label": "클래리시드필름코팅정500밀리그램",
+      "itemName": "클래리시드필름코팅정500밀리그램",
+      "ingrName": "Clarithromycin",
+      "expectedCodes": ["D000373"],
+      "forbiddenCodes": [],
+      "expectedEfficacyGroup": ""
+    },
+    {
+      "label": "노비르정 (리토나비르)",
+      "itemName": "노비르정(리토나비르)",
+      "ingrName": "Ritonavir",
+      "expectedCodes": ["D000712"],
+      "forbiddenCodes": [],
+      "expectedEfficacyGroup": ""
+    },
+    {
+      "label": "팍스로비드정 (리토나비르·니르마트렐비르)",
+      "itemName": "팍스로비드정",
+      "ingrName": "Ritonavir·Nirmatrelvir",
+      "expectedCodes": ["D000712", "D001650"],
+      "forbiddenCodes": [],
+      "expectedEfficacyGroup": ""
+    },
+    {
+      "label": "니조랄2%액 (외용 케토코나졸 제외)",
+      "itemName": "니조랄2%액(케토코나졸)",
+      "ingrName": "Ketoconazole",
+      "expectedCodes": [],
+      "forbiddenCodes": ["D000769"],
+      "expectedEfficacyGroup": ""
+    },
+    {
+      "label": "코모졸크림 (외용 케토코나졸 제외)",
+      "itemName": "코모졸크림(케토코나졸)(수출명:NAZOL)",
+      "ingrName": "Ketoconazole",
+      "expectedCodes": [],
+      "forbiddenCodes": ["D000769"],
+      "expectedEfficacyGroup": ""
+    },
+    {
+      "label": "렉사프로정 (에스시탈로프람옥살산염)",
+      "itemName": "렉사프로정10밀리그램(에스시탈로프람옥살산염)",
+      "ingrName": "Escitalopram Oxalate",
+      "expectedCodes": ["D000035"],
+      "forbiddenCodes": [],
+      "expectedEfficacyGroup": ""
+    },
+    {
+      "label": "댄스탑외용액 (외용 케토코나졸 제외)",
+      "itemName": "댄스탑외용액(케토코나졸)",
+      "ingrName": "Ketoconazole",
+      "expectedCodes": [],
+      "forbiddenCodes": ["D000769"],
+      "expectedEfficacyGroup": ""
+    }
+  ],
+  "contraindicationRuleCases": [
+    { "label": "돔페리돈 + 클래리트로마이신", "codeA": "D000297", "codeB": "D000373", "shouldExist": true },
+    { "label": "니트로글리세린 + 실데나필", "codeA": "D000215", "codeB": "D000246", "shouldExist": true },
+    { "label": "독시사이클린 + 이소트레티노인 (DEL_YN 삭제 보강)", "codeA": "D000503", "codeB": "D000758", "shouldExist": true },
+    { "label": "다폭세틴 + 셀레길린", "codeA": "D000084", "codeB": "D000139", "shouldExist": true },
+    { "label": "에스시탈로프람 + 셀레길린 (임상 보강)", "codeA": "D000035", "codeB": "D000139", "shouldExist": true },
+    { "label": "클래리트로마이신 + 에르고타민복합 (복합 전용 보존)", "codeA": "D000373", "codeB": "D000747", "shouldExist": true },
+    { "label": "리바록사반 + 코비시스타트복합 (복합 전용 보존)", "codeA": "D000527", "codeB": "D000673", "shouldExist": true },
+    { "label": "셀레길린 + 트라마돌 (단일-단일 원본 유지)", "codeA": "D000139", "codeB": "D000773", "shouldExist": true },
+    { "label": "이부프로펜 + 메토트렉세이트 (단일-단일 원본 유지)", "codeA": "D000363", "codeB": "D000716", "shouldExist": true },
+    { "label": "셀레길린 + 아세트아미노펜 (복합 무고 코드 오탐 차단)", "codeA": "D000139", "codeB": "D000147", "shouldExist": false },
+    { "label": "아세트아미노펜 + 메토트렉세이트 (복합 무고 코드 오탐 차단)", "codeA": "D000147", "codeB": "D000716", "shouldExist": false },
+    { "label": "아세트아미노펜 + 부토르파놀 (복합 무고 코드 오탐 차단)", "codeA": "D000147", "codeB": "D000331", "shouldExist": false },
+    { "label": "부프레노르핀 + 아세트아미노펜 (복합 무고 코드 오탐 차단)", "codeA": "D000017", "codeB": "D000147", "shouldExist": false },
+    { "label": "아세트아미노펜 + 라사길린 (복합 무고 코드 오탐 차단)", "codeA": "D000147", "codeB": "D000698", "shouldExist": false },
+    { "label": "돔페리돈 + 케토코나졸 (앞 따옴표 제거)", "codeA": "D000297", "codeB": "D000769", "shouldExist": true, "noWrappingQuotes": true },
+    { "label": "D000259 + D000515 (앞뒤 따옴표 제거)", "codeA": "D000259", "codeB": "D000515", "shouldExist": true, "noWrappingQuotes": true }
+  ],
+  "searchRecoveryCases": [
+    { "query": "니트로글레세린", "target": "하나니트로글리세린0.6밀리그람설하정", "shouldMatch": true },
+    { "query": "세레길린", "target": "마오비정(셀레길린염산염)", "shouldMatch": true },
+    { "query": "프리아정", "target": "프리야정50밀리그램(실데나필시트르산염)", "shouldMatch": true },
+    { "query": "아세트아미노펜", "target": "하나니트로글리세린0.6밀리그람설하정", "shouldMatch": false }
+  ],
+  "bagOcrCases": [
+    {
+      "label": "뒤에 성분명이 공백으로 붙은 약봉투 & 주의문구 제외",
+      "input": {
+        "is_pharmacy_bag": true,
+        "visible_text": "조제내역\n펠루비서방정 펠루비프로펜 45mg 1 2 7\n위캡정10밀리그램 펙수프라잔염산염 10mg 1 2 7\n타이레놀 등 타 진통제와 중복 복용 금지",
+        "drugs": [
+          {
+            "printed_name": "펠루비서방정 펠루비프로펜 45mg",
+            "evidence_line": "펠루비서방정 펠루비프로펜 45mg 1 2 7",
+            "bag_guidance": "",
+            "daily_count": 2,
+            "total_days": 7,
+            "source_section": "PRESCRIBED_LIST",
+            "is_uncertain": false
+          },
+          {
+            "printed_name": "위캡정10밀리그램 펙수프라잔염산염 10mg",
+            "evidence_line": "위캡정10밀리그램 펙수프라잔염산염 10mg 1 2 7",
+            "bag_guidance": "",
+            "daily_count": 2,
+            "total_days": 7,
+            "source_section": "PRESCRIBED_LIST",
+            "is_uncertain": false
+          },
+          {
+            "printed_name": "타이레놀",
+            "evidence_line": "타이레놀 등 타 진통제와 중복 복용 금지",
+            "bag_guidance": "",
+            "daily_count": 0,
+            "total_days": 0,
+            "source_section": "PRESCRIBED_LIST",
+            "is_uncertain": false
+          }
+        ],
+        "daily_count": 2,
+        "total_days": 7,
+        "meal_relation": "식후 30분"
+      },
+      "expectedAcceptedNames": ["펠루비서방정 45mg", "위캡정10밀리그램"],
+      "expectedDroppedCautionCount": 1
+    }
+  ]
+}

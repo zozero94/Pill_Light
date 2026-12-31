@@ -108,3 +108,12 @@ CREATE TABLE IF NOT EXISTS drug_dur_info (
   efficacy_group TEXT NOT NULL DEFAULT '',
   updated_at TEXT NOT NULL
 );
+
+CREATE VIRTUAL TABLE IF NOT EXISTS drug_master_fts USING fts5(
+  item_seq UNINDEXED,
+  item_name,
+  ingr_name,
+  ingr_kor_name,
+  choseong,
+  tokenize='trigram'
+);

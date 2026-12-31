@@ -20,8 +20,12 @@ import {
   extractDosageNumbers,
   extractHangulJungseongSkeleton,
   extractIngredientLookupKeys,
+  extractProductPrefixBeforeBracket,
   extractReleaseModifier,
+  escapeFts5Phrase,
+  findBestFuzzySubstringMatch,
   type GeminiExtractedPrescription,
+  inferHighRiskEfficacyGroup,
   isExportOnlyDrugName,
   isLegacyBroadEfficacyGroup,
   isLikelyPiiOrNonDrugName,
@@ -58,6 +62,7 @@ import {
   buildEdgeCacheKey,
   ENRICH_CACHE_TTL_SECONDS,
   matchEdgeCache,
+  NEGATIVE_SEARCH_CACHE_TTL_SECONDS,
   putEdgeCache,
   SEARCH_CACHE_TTL_SECONDS,
 } from "./edge-cache";
@@ -1169,7 +1174,7 @@ async function handleDrugSearch(
         if (isExportOnlyDrugName(mRow.item_name)) continue;
         if (!seenSeq.has(mRow.item_seq)) {
           seenSeq.add(mRow.item_seq);
-          items.push(masterRowToDrugDto(mRow));
+          items.push(masterRowWithDurToDrugDto(mRow));
           if (items.length >= 20) break;
         }
       }
@@ -1184,12 +1189,120 @@ async function handleDrugSearch(
     }
   }
 
+  let preFuzzyMedicineCount = items.filter(
+    (item) => !item.itemSeq.startsWith("HTFS_") && item.efficacyGroup !== "영양제",
+  ).length;
+
+  // FTS5 trigram substring + ingredient search fallback when prefix/stem matches are scarce
+  const ftsPhrase = escapeFts5Phrase(compactQ);
+  if (d1SearchOk && preFuzzyMedicineCount < 5 && !isChoseongOnly && ftsPhrase) {
+    const subRes = await runD1ReadSafe("drug_search_fts_substring", async () => {
+      const res = await env.PILL_LIGHT_DB.prepare(
+        `SELECT m.item_seq, m.item_name, m.stem, m.stem_len, m.form_cat, m.is_er, m.dosage_key,
+                m.ingr_name, m.drug_class, m.pill_image_url, m.permit_date,
+                d.ingr_codes AS dur_ingr_codes, d.ingr_kor_name AS dur_ingr_kor_name, d.efficacy_group AS dur_efficacy_group
+         FROM drug_master_fts f
+         JOIN drug_master m ON m.item_seq = f.item_seq
+         LEFT JOIN drug_dur_info d ON d.item_seq = m.item_seq
+         WHERE drug_master_fts MATCH ?1
+         LIMIT 20`,
+      )
+        .bind(ftsPhrase)
+        .all<DrugMasterWithDurRow>();
+      return res.results ?? [];
+    });
+    if (subRes.ok) {
+      for (const mRow of subRes.value) {
+        if (isExportOnlyDrugName(mRow.item_name)) continue;
+        if (!seenSeq.has(mRow.item_seq)) {
+          seenSeq.add(mRow.item_seq);
+          items.push(masterRowWithDurToDrugDto(mRow));
+          if (items.length >= 20) break;
+        }
+      }
+      preFuzzyMedicineCount = items.filter(
+        (item) => !item.itemSeq.startsWith("HTFS_") && item.efficacyGroup !== "영양제",
+      ).length;
+    } else {
+      d1SearchOk = false;
+    }
+  }
+
+  // 1-char typo / vowel-variant fallback via FTS5 choseong index only when 0 medicines matched
+  const hangulCount = (compactQ.match(/[가-힣]/g) ?? []).length;
+  if (d1SearchOk && preFuzzyMedicineCount === 0 && !isChoseongOnly && hangulCount >= 3 && hangulCount <= 14) {
+    const qChoseong = extractChoseong(compactQ);
+    const fuzzyPhrase = escapeFts5Phrase(qChoseong);
+    if (fuzzyPhrase) {
+      const fuzzyRes = await runD1ReadSafe("drug_search_fts_fuzzy_typo", async () => {
+        const res = await env.PILL_LIGHT_DB.prepare(
+          `SELECT m.item_seq, m.item_name, m.stem, m.stem_len, m.form_cat, m.is_er, m.dosage_key,
+                  m.ingr_name, m.drug_class, m.pill_image_url, m.permit_date,
+                  d.ingr_codes AS dur_ingr_codes, d.ingr_kor_name AS dur_ingr_kor_name, d.efficacy_group AS dur_efficacy_group
+           FROM drug_master_fts f
+           JOIN drug_master m ON m.item_seq = f.item_seq
+           LEFT JOIN drug_dur_info d ON d.item_seq = m.item_seq
+           WHERE drug_master_fts MATCH ?1
+           LIMIT 25`,
+        )
+          .bind(`choseong : ${fuzzyPhrase}`)
+          .all<DrugMasterWithDurRow>();
+        return res.results ?? [];
+      });
+      if (fuzzyRes.ok) {
+        const scored: Array<{ row: DrugMasterWithDurRow; cost: number; jamo: number; start: number }> = [];
+        for (const mRow of fuzzyRes.value) {
+          if (isExportOnlyDrugName(mRow.item_name) || seenSeq.has(mRow.item_seq)) continue;
+          const targets = [
+            extractProductPrefixBeforeBracket(mRow.item_name),
+            ...extractBracketIngredientTokens(mRow.item_name),
+          ];
+          let bestMatch: { visualCost: number; rawJamoDist: number; startIndex: number } | null = null;
+          for (const target of targets) {
+            if (!target) continue;
+            const match = findBestFuzzySubstringMatch(compactQ, target);
+            if (
+              match &&
+              (!bestMatch ||
+                match.visualCost < bestMatch.visualCost ||
+                (match.visualCost === bestMatch.visualCost && match.rawJamoDist < bestMatch.rawJamoDist) ||
+                (match.visualCost === bestMatch.visualCost &&
+                  match.rawJamoDist === bestMatch.rawJamoDist &&
+                  match.startIndex < bestMatch.startIndex))
+            ) {
+              bestMatch = match;
+            }
+          }
+          if (bestMatch) {
+            scored.push({
+              row: mRow,
+              cost: bestMatch.visualCost,
+              jamo: bestMatch.rawJamoDist,
+              start: bestMatch.startIndex,
+            });
+          }
+        }
+        scored.sort((a, b) => a.cost - b.cost || a.jamo - b.jamo || a.start - b.start);
+        for (const entry of scored.slice(0, 10)) {
+          if (!seenSeq.has(entry.row.item_seq)) {
+            seenSeq.add(entry.row.item_seq);
+            items.push(masterRowWithDurToDrugDto(entry.row));
+            if (items.length >= 20) break;
+          }
+        }
+      } else {
+        d1SearchOk = false;
+      }
+    }
+  }
+
   const medicineCount = items.filter(
     (item) => !item.itemSeq.startsWith("HTFS_") && item.efficacyGroup !== "영양제",
   ).length;
   const supplementCount = items.length - medicineCount;
   const needMfdsMedicines = medicineCount < 5;
-  const needMfdsSupplements = supplementCount === 0;
+  const isSupplementQuery = /(비타민|오메가|유산균|프로바이오|루테인|밀크씨슬|마그네슘|칼슘|아연|철분|콜라겐|홍삼|코엔자임|영양제|엽산|프로폴리스|글루코사민|크릴)/.test(effectiveQ);
+  const needMfdsSupplements = supplementCount === 0 && (medicineCount < 5 || isSupplementQuery);
 
   // On-demand MFDS lookup for full Hangul queries when D1 cache + drug_master have few matches
   let medicineMfdsFailed = false;
@@ -1206,15 +1319,17 @@ async function handleDrugSearch(
       console.log(JSON.stringify({ event: "drug_search_upstream_quota_exceeded", store: "memory", kstDate }));
     } else {
       const emptyResult: MfdsSearchResult = { items: [], failed: false };
-      const [pillRes, easyDrugRes, durRes, permitRes, healthFoodRes] =
+      const [pillRes, easyDrugRes, durRes, permitRes, permitIngrRes, healthFoodRes] =
         await Promise.all([
           needMfdsMedicines ? searchMfdsPillsByName(env.MFDS_SERVICE_KEY, effectiveQ, 8) : Promise.resolve(emptyResult),
           needMfdsMedicines ? searchMfdsEasyDrugsByName(env.MFDS_SERVICE_KEY, effectiveQ, 8) : Promise.resolve(emptyResult),
           needMfdsMedicines ? searchMfdsDurDrugsByName(env.MFDS_SERVICE_KEY, effectiveQ, 8) : Promise.resolve(emptyResult),
           needMfdsMedicines ? searchMfdsProductPermitByName(env.MFDS_SERVICE_KEY, effectiveQ, 8) : Promise.resolve(emptyResult),
+          needMfdsMedicines ? searchMfdsProductPermitByIngredient(env.MFDS_SERVICE_KEY, effectiveQ, 8) : Promise.resolve(emptyResult),
           needMfdsSupplements ? searchMfdsHealthFoodsByName(env.MFDS_SERVICE_KEY, effectiveQ, 8) : Promise.resolve(emptyResult),
         ]);
-      medicineMfdsFailed = pillRes.failed || easyDrugRes.failed || durRes.failed || permitRes.failed;
+      medicineMfdsFailed =
+        pillRes.failed || easyDrugRes.failed || durRes.failed || permitRes.failed || permitIngrRes.failed;
       supplementMfdsFailed = healthFoodRes.failed;
       const mfdsHealthFoodItems = healthFoodRes.items;
       const mergedMedicines = mergeDrugResultsByItemSeq([
@@ -1222,6 +1337,7 @@ async function handleDrugSearch(
         ...easyDrugRes.items,
         ...durRes.items,
         ...permitRes.items,
+        ...permitIngrRes.items,
       ]);
       const combinedRemote: DrugSummaryDto[] = [];
       const maxLen = Math.max(mergedMedicines.length, mfdsHealthFoodItems.length);
@@ -1259,11 +1375,11 @@ async function handleDrugSearch(
   const finalItems = items.slice(0, 20);
   const canCacheSearch =
     d1SearchOk &&
-    finalItems.length > 0 &&
     !medicineMfdsFailed &&
     (!needMfdsSupplements || !supplementMfdsFailed);
   if (canCacheSearch) {
-    putEdgeCache(ctx, cacheKey, { items: finalItems }, SEARCH_CACHE_TTL_SECONDS);
+    const cacheTtl = finalItems.length > 0 ? SEARCH_CACHE_TTL_SECONDS : NEGATIVE_SEARCH_CACHE_TTL_SECONDS;
+    putEdgeCache(ctx, cacheKey, { items: finalItems }, cacheTtl);
   }
   return jsonResponse({ items: finalItems }, 200);
 }
@@ -1336,6 +1452,7 @@ async function handleDrugEnrich(
       cached &&
       !isExportOnlyDrugName(cached.item_name) &&
       isVerifiedProductNameMatch(name, cached.item_name) &&
+      areDosagesCompatibleForCache(name, cached.item_name) &&
       isCacheFresh(cached.updated_at) &&
       hasVerifiedDurIngredient(cached.ingr_code) &&
       !isLegacyBroadEfficacyGroup(cached.efficacy_group)
@@ -1354,6 +1471,63 @@ async function handleDrugEnrich(
       }
       return jsonResponse(payload, 200);
     }
+
+    // Direct itemSeq lookup against drug_master + drug_dur_info prevents strength/form hijacking
+    // (e.g. 500mg -> 250mg, 50mg -> 100mg) and avoids ocr_* downgrades.
+    const durReadyFlagsDirect = await loadDurReadyFlags(env.PILL_LIGHT_DB);
+    const directMasterRes = await runD1ReadSafe("enrich_direct_master", () =>
+      env.PILL_LIGHT_DB.prepare(
+        `SELECT item_seq, item_name, stem, stem_len, form_cat, is_er, dosage_key,
+                ingr_name, drug_class, pill_image_url, permit_date
+         FROM drug_master
+         WHERE item_seq = ?1
+         LIMIT 1`,
+      )
+        .bind(itemSeq)
+        .first<DrugMasterRow>(),
+    );
+    const directMaster = directMasterRes.ok ? directMasterRes.value : null;
+    if (
+      directMaster &&
+      !isExportOnlyDrugName(directMaster.item_name) &&
+      isVerifiedProductNameMatch(name, directMaster.item_name) &&
+      areDosagesCompatibleForCache(name, directMaster.item_name)
+    ) {
+      const durInfoRes = await loadDrugDurInfoSafe(env.PILL_LIGHT_DB, directMaster.item_seq);
+      if (durInfoRes.ok && (durReadyFlagsDirect.durMasterReady || !env.MFDS_SERVICE_KEY)) {
+        const drug = buildMasterDrugWithDur(directMaster, durInfoRes.row, durReadyFlagsDirect.durMasterReady);
+        const alreadySyncedInDrugs =
+          cached != null &&
+          cached.ingr_code === drug.ingredientCode &&
+          (cached.efficacy_group ?? "") === drug.efficacyGroup;
+        if (durReadyFlagsDirect.durMasterReady && !alreadySyncedInDrugs) {
+          runBackgroundD1Write(ctx, "upsert_enriched_drug", () =>
+            upsertDrugsToD1(env.PILL_LIGHT_DB, [drug]),
+          );
+        }
+        const codes = splitDurIngredientCodes(drug.ingredientCode);
+        let durRulesReadOk = true;
+        let contraindicationPairs: ContraindicationPairDto[] = [];
+        if (codes.length > 0) {
+          const durRes = await runD1ReadSafe("enrich_direct_dur_rules", () =>
+            fetchCachedContraindications(env.PILL_LIGHT_DB, codes),
+          );
+          if (durRes.ok) {
+            contraindicationPairs = durRes.value;
+          } else {
+            durRulesReadOk = false;
+          }
+        }
+        const payload = {
+          drug,
+          contraindicationPairs,
+        };
+        if (durRulesReadOk) {
+          putEdgeCache(ctx, cacheKey, payload, ENRICH_CACHE_TTL_SECONDS);
+        }
+        return jsonResponse(payload, 200);
+      }
+    }
   }
 
   const enrichQuotaKey = `enrich_ip:${ipHash}`;
@@ -1370,9 +1544,35 @@ async function handleDrugEnrich(
 
   const durReadyFlags = await loadDurReadyFlags(env.PILL_LIGHT_DB);
   const enriched = await resolveAndEnrichDrug(name, env, { remaining: 1 }, false, durReadyFlags);
-  if (enriched.shouldCache) {
+  let resolvedDrug = enriched.drug;
+  let resolvedShouldCache = enriched.shouldCache;
+  const wasUnresolvedFallback = resolvedDrug.itemSeq.startsWith("ocr_");
+  // Never downgrade a known numeric itemSeq from search into an ocr_* fallback when D1/MFDS lookup misses.
+  if (
+    itemSeq &&
+    /^\d{5,}$/.test(itemSeq) &&
+    wasUnresolvedFallback
+  ) {
+    const fallbackDurInfoRes = await loadDrugDurInfoSafe(env.PILL_LIGHT_DB, itemSeq);
+    const fallbackDurInfo = fallbackDurInfoRes.ok ? fallbackDurInfoRes.row : null;
+    const preloadedCodes = splitDurIngredientCodes(fallbackDurInfo?.ingr_codes);
+    const fallbackIngrName = fallbackDurInfo?.ingr_kor_name || resolvedDrug.ingredientName;
+    const fallbackEffGroup =
+      sanitizeEfficacyGroup(fallbackDurInfo?.efficacy_group) ||
+      inferHighRiskEfficacyGroup(fallbackIngrName, name);
+    resolvedDrug = {
+      ...resolvedDrug,
+      itemSeq,
+      name,
+      ingredientCode: preloadedCodes.length > 0 ? preloadedCodes.join("|") : `MFDS_${itemSeq}`,
+      ingredientName: fallbackIngrName,
+      efficacyGroup: fallbackEffGroup,
+    };
+    resolvedShouldCache = false;
+  }
+  if (resolvedShouldCache) {
     runBackgroundD1Write(ctx, "upsert_enriched_drug", () =>
-      upsertDrugsToD1(env.PILL_LIGHT_DB, [enriched.drug]),
+      upsertDrugsToD1(env.PILL_LIGHT_DB, [resolvedDrug]),
     );
   }
   if (enriched.typoCorrection && !isLikelyPiiOrNonDrugName(enriched.typoCorrection.rawName)) {
@@ -1383,27 +1583,24 @@ async function handleDrugEnrich(
   }
 
   let durRulesReadOk = true;
-  const pairMap = new Map<string, ContraindicationPairDto>();
-  const enrichedCodes = splitDurIngredientCodes(enriched.drug.ingredientCode);
+  let contraindicationPairs: ContraindicationPairDto[] = [];
+  const enrichedCodes = splitDurIngredientCodes(resolvedDrug.ingredientCode);
   if (enrichedCodes.length > 0) {
     const durRes = await runD1ReadSafe("enrich_dur_rules", () =>
       fetchCachedContraindications(env.PILL_LIGHT_DB, enrichedCodes),
     );
     if (durRes.ok) {
-      for (const pair of durRes.value) {
-        const normalized = normalizePair(pair);
-        pairMap.set(`${normalized.codeA}|${normalized.codeB}`, normalized);
-      }
+      contraindicationPairs = durRes.value;
     } else {
       durRulesReadOk = false;
     }
   }
 
   const payload = {
-    drug: enriched.drug,
-    contraindicationPairs: Array.from(pairMap.values()),
+    drug: resolvedDrug,
+    contraindicationPairs,
   };
-  if (durRulesReadOk && !enriched.drug.itemSeq.startsWith("ocr_") && !enriched.hadMfdsFailure) {
+  if (durRulesReadOk && !wasUnresolvedFallback && !resolvedDrug.itemSeq.startsWith("ocr_") && !enriched.hadMfdsFailure) {
     putEdgeCache(ctx, cacheKey, payload, ENRICH_CACHE_TTL_SECONDS);
   }
   return jsonResponse(payload, 200);
@@ -1923,7 +2120,8 @@ async function resolveAndEnrichDrug(
     isCacheFresh(cached.updated_at) &&
     hasVerifiedDurIngredient(cached.ingr_code) &&
     !isLegacyBroadEfficacyGroup(cached.efficacy_group) &&
-    isVerifiedProductNameMatch(rawName, cached.item_name)
+    isVerifiedProductNameMatch(rawName, cached.item_name) &&
+    areDosagesCompatibleForCache(rawName, cached.item_name)
   ) {
     return {
       drug: rowToDrugDto(cached),
@@ -1980,23 +2178,8 @@ async function resolveAndEnrichDrug(
   // Fast D1-only path: when DUR master rules are preloaded, the product is in drug_master,
   // and D1 dur_info lookup succeeded cleanly (never turn transient read errors into DUR_NONE_*).
   if (masterRow && durInfoRes.ok && (durReadyFlags.durMasterReady || !env.MFDS_SERVICE_KEY)) {
-    const preloadedCodes = splitDurIngredientCodes(masterDurInfo?.ingr_codes);
-    const resolvedIngrCode =
-      preloadedCodes.length > 0
-        ? preloadedCodes.join("|")
-        : durReadyFlags.durMasterReady
-          ? `DUR_NONE_${masterRow.item_seq}`
-          : `MFDS_${masterRow.item_seq}`;
-    const baseDto = masterRowToDrugDto(masterRow);
-    const effGroup = sanitizeEfficacyGroup(masterDurInfo?.efficacy_group);
     const isNonPill = isNonPillDosageForm(masterRow.item_name);
-    const drug: DrugSummaryDto = {
-      ...baseDto,
-      ingredientCode: resolvedIngrCode,
-      ingredientName: masterDurInfo?.ingr_kor_name || baseDto.ingredientName,
-      efficacyGroup: effGroup,
-      cautionTag: !isNonPill && baseDto.isExtendedRelease ? EXTENDED_RELEASE_CAUTION : null,
-    };
+    const drug = buildMasterDrugWithDur(masterRow, masterDurInfo, durReadyFlags.durMasterReady);
     return {
       drug,
       brandMismatchBlocked: false,
@@ -2152,7 +2335,8 @@ async function resolveAndEnrichDrug(
 
   const efficacyGroup =
     sanitizeEfficacyGroup(str(efcyItem?.SERS_NAME) || str(efcyItem?.GROUP_NAME)) ||
-    sanitizeEfficacyGroup(masterDurInfo?.efficacy_group);
+    sanitizeEfficacyGroup(masterDurInfo?.efficacy_group) ||
+    inferHighRiskEfficacyGroup(ingrName, itemName);
 
   const permitType = str(permitItem?.PRDUCT_TYPE).replace(/^\[\d+\]\s*/, "");
   const drugClass = normalizeDrugClassLabel(
@@ -2418,11 +2602,29 @@ async function searchMfdsProductPermitByName(
   query: string,
   limit: number,
 ): Promise<MfdsSearchResult> {
+  return searchMfdsProductPermitByParam(serviceKey, "item_name", query, limit, "permit_search");
+}
+
+async function searchMfdsProductPermitByIngredient(
+  serviceKey: string,
+  query: string,
+  limit: number,
+): Promise<MfdsSearchResult> {
+  return searchMfdsProductPermitByParam(serviceKey, "item_ingr_name", query, limit, "permit_ingr_search");
+}
+
+async function searchMfdsProductPermitByParam(
+  serviceKey: string,
+  paramName: "item_name" | "item_ingr_name",
+  query: string,
+  limit: number,
+  endpointTag: string,
+): Promise<MfdsSearchResult> {
   const svcKey = encodeServiceKey(serviceKey);
   const url =
     `https://apis.data.go.kr/1471000/DrugPrdtPrmsnInfoService08/getDrugPrdtPrmsnInq08` +
-    `?serviceKey=${svcKey}&item_name=${encodeURIComponent(query)}&pageNo=1&numOfRows=${limit}&type=json`;
-  const { items, failed } = await fetchMfdsItems(url, 5000, "permit_search");
+    `?serviceKey=${svcKey}&${paramName}=${encodeURIComponent(query)}&pageNo=1&numOfRows=${limit}&type=json`;
+  const { items, failed } = await fetchMfdsItems(url, 5000, endpointTag);
   const out: DrugSummaryDto[] = [];
   for (const item of items) {
     const cancelDate = str(item.CANCEL_DATE);
@@ -2440,12 +2642,13 @@ async function searchMfdsProductPermitByName(
       .join("·");
     const prductType = normalizeDrugClassLabel(str(item.PRDUCT_TYPE));
     const spclty = str(item.SPCLTY_PBLC);
+    const resolvedIngr = rawIngr || stripDosageSuffix(itemName);
     out.push({
       itemSeq,
       name: itemName,
       ingredientCode: `MFDS_${itemSeq}`,
-      ingredientName: rawIngr || stripDosageSuffix(itemName),
-      efficacyGroup: "",
+      ingredientName: resolvedIngr,
+      efficacyGroup: inferHighRiskEfficacyGroup(resolvedIngr, itemName),
       drugClass: prductType,
       oneLineEfficacy: prductType || spclty || "식약처 등록 의약품",
       cautionTag: isExtendedRelease ? "쪼개 먹기 금지" : null,
@@ -2977,8 +3180,70 @@ function buildFallbackDrug(rawName: string): DrugSummaryDto {
   };
 }
 
+interface DrugMasterWithDurRow extends DrugMasterRow {
+  dur_ingr_codes?: string | null;
+  dur_ingr_kor_name?: string | null;
+  dur_efficacy_group?: string | null;
+}
+
+function escapeLikePattern(raw: string): string {
+  return raw.replace(/[\\%_]/g, "\\$&");
+}
+
+function areDosagesCompatibleForCache(requestedName: string, cachedName: string): boolean {
+  const reqNums = extractDosageNumbers(requestedName);
+  const cachedNums = extractDosageNumbers(cachedName);
+  if (reqNums.length === 0 || cachedNums.length === 0) return true;
+  return reqNums.length === cachedNums.length && reqNums.every((n, i) => n === cachedNums[i]);
+}
+
+function buildMasterDrugWithDur(
+  masterRow: DrugMasterRow,
+  durInfo: DrugDurInfoRow | null,
+  durMasterReady: boolean,
+): DrugSummaryDto {
+  const preloadedCodes = splitDurIngredientCodes(durInfo?.ingr_codes);
+  const resolvedIngrCode =
+    preloadedCodes.length > 0
+      ? preloadedCodes.join("|")
+      : durMasterReady
+        ? `DUR_NONE_${masterRow.item_seq}`
+        : `MFDS_${masterRow.item_seq}`;
+  const baseDto = masterRowToDrugDto(masterRow);
+  const resolvedIngrName = durInfo?.ingr_kor_name || baseDto.ingredientName;
+  const effGroup =
+    sanitizeEfficacyGroup(durInfo?.efficacy_group) ||
+    inferHighRiskEfficacyGroup(resolvedIngrName, masterRow.item_name);
+  const isNonPill = isNonPillDosageForm(masterRow.item_name);
+  return {
+    ...baseDto,
+    ingredientCode: resolvedIngrCode,
+    ingredientName: resolvedIngrName,
+    efficacyGroup: effGroup,
+    cautionTag: !isNonPill && baseDto.isExtendedRelease ? EXTENDED_RELEASE_CAUTION : null,
+  };
+}
+
+function masterRowWithDurToDrugDto(row: DrugMasterWithDurRow): DrugSummaryDto {
+  const base = masterRowToDrugDto(row);
+  const preloadedCodes = splitDurIngredientCodes(row.dur_ingr_codes);
+  const ingrName = row.dur_ingr_kor_name || base.ingredientName;
+  const effGroup =
+    sanitizeEfficacyGroup(row.dur_efficacy_group) ||
+    inferHighRiskEfficacyGroup(ingrName, row.item_name);
+  return {
+    ...base,
+    ingredientCode: preloadedCodes.length > 0 ? preloadedCodes.join("|") : base.ingredientCode,
+    ingredientName: ingrName,
+    efficacyGroup: effGroup,
+  };
+}
+
 function rowToDrugDto(row: DrugRow): DrugSummaryDto {
-  const effGroup = sanitizeEfficacyGroup(row.efficacy_group);
+  const ingrName = row.ingr_name || row.item_name;
+  const effGroup =
+    sanitizeEfficacyGroup(row.efficacy_group) ||
+    (row.item_seq.startsWith("HTFS_") ? "" : inferHighRiskEfficacyGroup(ingrName, row.item_name));
   const derivedClass =
     effGroup === "영양제"
       ? "영양제"
@@ -2987,7 +3252,7 @@ function rowToDrugDto(row: DrugRow): DrugSummaryDto {
     itemSeq: row.item_seq,
     name: row.item_name,
     ingredientCode: row.ingr_code || `MFDS_${row.item_seq}`,
-    ingredientName: row.ingr_name || row.item_name,
+    ingredientName: ingrName,
     efficacyGroup: effGroup,
     drugClass: derivedClass,
     oneLineEfficacy: row.one_line_efficacy || DEFAULT_EFFICACY_FALLBACK,
@@ -3001,12 +3266,13 @@ function rowToDrugDto(row: DrugRow): DrugSummaryDto {
 function masterRowToDrugDto(row: DrugMasterRow): DrugSummaryDto {
   const className = normalizeDrugClassLabel(row.drug_class);
   const isEr = row.is_er === 1;
+  const ingrName = row.ingr_name || stripDosageSuffix(row.item_name);
   return {
     itemSeq: row.item_seq,
     name: row.item_name,
     ingredientCode: `MFDS_${row.item_seq}`,
-    ingredientName: row.ingr_name || stripDosageSuffix(row.item_name),
-    efficacyGroup: "",
+    ingredientName: ingrName,
+    efficacyGroup: inferHighRiskEfficacyGroup(ingrName, row.item_name),
     drugClass: className,
     oneLineEfficacy: className || "식약처 등록 의약품",
     cautionTag: isEr ? "쪼개 먹기 금지" : null,
@@ -3178,7 +3444,7 @@ async function searchDrugMasterRows(
   db: D1Database,
   effectiveQ: string,
   compactQ: string,
-): Promise<DrugMasterRow[]> {
+): Promise<DrugMasterWithDurRow[]> {
   const qBounds = prefixRangeBounds(effectiveQ);
   const stemKey = compactQ.replace(/[^가-힣a-zA-Z0-9]/g, "").toUpperCase();
   const stemBounds = prefixRangeBounds(stemKey);
@@ -3188,50 +3454,53 @@ async function searchDrugMasterRows(
   if (isChoseongOnly) {
     const choRes = await db
       .prepare(
-        `SELECT item_seq, item_name, stem, stem_len, form_cat, is_er, dosage_key,
-                ingr_name, drug_class, pill_image_url, permit_date
-         FROM drug_master
-         WHERE choseong >= ?1 AND choseong < ?2
+        `SELECT m.item_seq, m.item_name, m.stem, m.stem_len, m.form_cat, m.is_er, m.dosage_key,
+                m.ingr_name, m.drug_class, m.pill_image_url, m.permit_date,
+                d.ingr_codes AS dur_ingr_codes, d.ingr_kor_name AS dur_ingr_kor_name, d.efficacy_group AS dur_efficacy_group
+         FROM drug_master m
+         LEFT JOIN drug_dur_info d ON d.item_seq = m.item_seq
+         WHERE m.choseong >= ?1 AND m.choseong < ?2
          LIMIT 20`,
       )
       .bind(qBounds.lower, qBounds.upper)
-      .all<DrugMasterRow>();
+      .all<DrugMasterWithDurRow>();
     return choRes.results ?? [];
   }
 
-  const nameRes = await db
-    .prepare(
-      `SELECT item_seq, item_name, stem, stem_len, form_cat, is_er, dosage_key,
-              ingr_name, drug_class, pill_image_url, permit_date
-       FROM drug_master
-       WHERE item_name >= ?1 AND item_name < ?2
-       LIMIT 20`,
-    )
-    .bind(qBounds.lower, qBounds.upper)
-    .all<DrugMasterRow>();
+  const selectCols = `SELECT m.item_seq, m.item_name, m.stem, m.stem_len, m.form_cat, m.is_er, m.dosage_key,
+                m.ingr_name, m.drug_class, m.pill_image_url, m.permit_date,
+                d.ingr_codes AS dur_ingr_codes, d.ingr_kor_name AS dur_ingr_kor_name, d.efficacy_group AS dur_efficacy_group
+         FROM drug_master m
+         LEFT JOIN drug_dur_info d ON d.item_seq = m.item_seq`;
 
-  const rows: DrugMasterRow[] = [...(nameRes.results ?? [])];
-  if (rows.length < 20 && stemBounds) {
-    const seen = new Set(rows.map((r) => r.item_seq));
-    const stemRes = await db
-      .prepare(
-        `SELECT item_seq, item_name, stem, stem_len, form_cat, is_er, dosage_key,
-                ingr_name, drug_class, pill_image_url, permit_date
-         FROM drug_master
-         WHERE stem >= ?1 AND stem < ?2
-         LIMIT 20`,
-      )
-      .bind(stemBounds.lower, stemBounds.upper)
-      .all<DrugMasterRow>();
-    for (const r of stemRes.results ?? []) {
+  const statements: D1PreparedStatement[] = [
+    db.prepare(`${selectCols} WHERE m.item_name >= ?1 AND m.item_name < ?2 LIMIT 20`).bind(qBounds.lower, qBounds.upper),
+  ];
+  if (stemBounds) {
+    statements.push(
+      db.prepare(`${selectCols} WHERE m.stem >= ?1 AND m.stem < ?2 LIMIT 20`).bind(stemBounds.lower, stemBounds.upper),
+    );
+  }
+  const coreStem = extractCoreProductStem(effectiveQ);
+  const coreStemBounds = coreStem.length >= 2 && coreStem !== stemKey ? prefixRangeBounds(coreStem) : null;
+  if (coreStemBounds) {
+    statements.push(
+      db.prepare(`${selectCols} WHERE m.stem >= ?1 AND m.stem < ?2 LIMIT 20`).bind(coreStemBounds.lower, coreStemBounds.upper),
+    );
+  }
+
+  const batchResults = await db.batch<DrugMasterWithDurRow>(statements);
+  const rows: DrugMasterWithDurRow[] = [];
+  const seen = new Set<string>();
+  for (const res of batchResults) {
+    for (const r of res.results ?? []) {
       if (!seen.has(r.item_seq)) {
         seen.add(r.item_seq);
         rows.push(r);
-        if (rows.length >= 20) break;
+        if (rows.length >= 20) return rows;
       }
     }
   }
-
   return rows;
 }
 

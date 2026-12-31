@@ -1062,3 +1062,115 @@ test("Gate 4 fallback rejects protected modifiers, pure form names, and preserve
   assert.deepEqual(res.acceptedNames, ["위캡정 10mg"]);
   assert.equal(res.droppedUngroundedCount, 4);
 });
+
+test("buildDurContraindicationSnapshot ignores ORI/MIX and multi-ingredient fields to prevent pollution", async () => {
+  const { buildDurContraindicationSnapshot, matchMasterRowDurIngredients } = await import("../src/dur-sync.ts");
+  const snapshot = buildDurContraindicationSnapshot(
+    [
+      {
+        INGR_CODE: "D000147",
+        INGR_KOR_NAME: "아세트아미노펜",
+        INGR_ENG_NAME: "Acetaminophen",
+        ORI: "이부프로펜·아세트아미노펜",
+        MIX: "Ibuprofen / Acetaminophen",
+        MIXTURE_INGR_CODE: "D000124",
+        MIXTURE_INGR_KOR_NAME: "트라마돌",
+        MIXTURE_INGR_ENG_NAME: "Tramadol",
+        PROHBT_CONTENT: "세로토닌 증후군",
+      },
+      {
+        INGR_CODE: "D000277",
+        INGR_KOR_NAME: "클로미프라민",
+        INGR_ENG_NAME: "Clomipramine",
+        ORI: "실데나필·클로미프라민",
+        MIXTURE_INGR_CODE: "D000246",
+        MIXTURE_INGR_KOR_NAME: "실데나필",
+        MIXTURE_INGR_ENG_NAME: "Sildenafil",
+        PROHBT_CONTENT: "병용금기",
+      },
+      {
+        INGR_CODE: "D000363",
+        INGR_KOR_NAME: "이부프로펜",
+        INGR_ENG_NAME: "Ibuprofen",
+        MIXTURE_INGR_CODE: "D000274",
+        MIXTURE_INGR_KOR_NAME: "케토롤락",
+        MIXTURE_INGR_ENG_NAME: "Ketorolac",
+        PROHBT_CONTENT: "위장관 출혈",
+      },
+    ],
+    true,
+  );
+
+  const ibufen = matchMasterRowDurIngredients(
+    "이부펜정400mg(이부프로펜)",
+    "Ibuprofen",
+    snapshot.exactDict,
+    snapshot.baseDict,
+    snapshot.korNameByCode,
+  );
+  assert.deepEqual(ibufen.codes, ["D000363"]);
+  assert.deepEqual(ibufen.korNames, ["이부프로펜"]);
+
+  const palpal = matchMasterRowDurIngredients(
+    "팔팔정50밀리그램(실데나필시트르산염)",
+    "Sildenafil Citrate",
+    snapshot.exactDict,
+    snapshot.baseDict,
+    snapshot.korNameByCode,
+  );
+  assert.deepEqual(palpal.codes, ["D000246"]);
+  assert.deepEqual(palpal.korNames, ["실데나필"]);
+});
+
+test("extractIngredientLookupKeys strips prep modifiers, hyclate salts, and reads parenthetical active ingredients", async () => {
+  const { extractIngredientLookupKeys } = await import("../src/verifier.ts");
+  const nitro = extractIngredientLookupKeys("Dilute Nitroglycerin (Nitroglycerin 2% In Lactose)");
+  assert.ok(nitro.base.includes("nitroglycerin"));
+  assert.ok(!nitro.base.includes("lactose"));
+
+  const doxy = extractIngredientLookupKeys("Doxycycline Hyclate Hydrate");
+  assert.ok(doxy.base.includes("doxycycline"));
+
+  const ator = extractIngredientLookupKeys("Atorvastatin Calcium Trihydrate·Ezetimibe");
+  assert.ok(ator.base.includes("atorvastatin"));
+  assert.ok(ator.base.includes("ezetimibe"));
+});
+
+test("inferHighRiskEfficacyGroup fills NSAIDs/Statins/Acetaminophen and excludes non-pill forms", async () => {
+  const { inferHighRiskEfficacyGroup } = await import("../src/verifier.ts");
+  assert.equal(inferHighRiskEfficacyGroup("덱시부프로펜", "디부루펜정400밀리그램"), "비스테로이드성 소염제");
+  assert.equal(inferHighRiskEfficacyGroup("Atorvastatin Calcium Trihydrate·Ezetimibe", "아토젯정10/10밀리그램"), "HMG-CoA 환원효소 저해제");
+  assert.equal(inferHighRiskEfficacyGroup("아세트아미노펜", "삼남아세트아미노펜정500밀리그람"), "아닐리드계 해열진통제");
+  assert.equal(inferHighRiskEfficacyGroup("케토프로펜", "케토톱플라스타"), "");
+  assert.equal(inferHighRiskEfficacyGroup("이부프로펜", "어린이부루펜시럽"), "");
+});
+
+test("findBestFuzzySubstringMatch recovers 1-char typo and vowel variant inside longer drug names", async () => {
+  const { findBestFuzzySubstringMatch } = await import("../src/verifier.ts");
+  assert.ok(findBestFuzzySubstringMatch("니트로글레세린", "하나니트로글리세린0.6밀리그람설하정"));
+  assert.ok(findBestFuzzySubstringMatch("세레길린", "마오비정(셀레길린염산염)"));
+  assert.ok(findBestFuzzySubstringMatch("프리아정", "프리야정50밀리그램(실데나필시트르산염)"));
+  assert.equal(findBestFuzzySubstringMatch("아세트아미노펜", "하나니트로글리세린0.6밀리그람설하정"), null);
+});
+
+test("buildDurContraindicationSnapshot retains supplemental doxycycline + isotretinoin rule even when DEL_YN is 삭제", async () => {
+  const { buildDurContraindicationSnapshot } = await import("../src/dur-sync.ts");
+  const snapshot = buildDurContraindicationSnapshot(
+    [
+      {
+        INGR_CODE: "D000503",
+        INGR_KOR_NAME: "독시사이클린",
+        MIXTURE_INGR_CODE: "D000758",
+        MIXTURE_INGR_KOR_NAME: "이소트레티노인",
+        DEL_YN: "삭제",
+        PROHBT_CONTENT: "두개내 고혈압",
+      },
+    ],
+    false,
+  );
+  const rule = snapshot.rules.get("D000503|D000758");
+  assert.ok(rule, "expected supplemental rule D000503|D000758 to be retained");
+  assert.equal(rule.codeA, "D000503");
+  assert.equal(rule.codeB, "D000758");
+  assert.ok(rule.reason.includes("두개내 고혈압"));
+});

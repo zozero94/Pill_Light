@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import worker from "../src/index.ts";
+import { EDGE_CACHE_SCHEMA_VERSION } from "../src/edge-cache.ts";
 
 type FakeDrugRow = {
   item_seq: string;
@@ -127,14 +128,55 @@ function createMockD1(options: MockD1Options = {}) {
         const keys = new Set(bound.map(String));
         return { results: syncState.filter((r) => keys.has(r.sync_key)) as T[] };
       }
+      if (sql.includes("FROM drug_master_fts")) {
+        const rawMatch = String(bound[0] ?? "").trim();
+        const isChoseong = rawMatch.startsWith("choseong :");
+        const token = rawMatch.replace(/^choseong\s*:\s*/, "").replace(/^"|"$/g, "");
+        const matched = drugMaster
+          .filter((m) => {
+            const dur = drugDurInfo.find((d) => d.item_seq === m.item_seq);
+            if (isChoseong) return (m.choseong ?? "").includes(token);
+            return (
+              m.item_name.includes(token) ||
+              m.ingr_name.includes(token) ||
+              (dur?.ingr_kor_name ?? "").includes(token)
+            );
+          })
+          .map((m) => {
+            const dur = drugDurInfo.find((d) => d.item_seq === m.item_seq);
+            return {
+              ...m,
+              dur_ingr_codes: dur?.ingr_codes ?? null,
+              dur_ingr_kor_name: dur?.ingr_kor_name ?? null,
+              dur_efficacy_group: dur?.efficacy_group ?? null,
+            };
+          });
+        return { results: matched as T[] };
+      }
       if (sql.includes("FROM drug_master")) {
-        if (sql.includes("WHERE stem = ?1")) {
+        if (sql.includes("WHERE stem = ?1") || sql.includes("WHERE m.stem = ?1")) {
           const stem = String(bound[0] ?? "");
           return { results: drugMaster.filter((r) => r.stem === stem) as T[] };
         }
         const start = String(bound[0] ?? "");
         const end = String(bound[1] ?? "\uffff");
-        return { results: drugMaster.filter((r) => r.item_name >= start && r.item_name < end) as T[] };
+        return {
+          results: drugMaster
+            .filter((r) =>
+              sql.includes("stem >= ?1")
+                ? r.stem >= start && r.stem < end
+                : r.item_name >= start && r.item_name < end,
+            )
+            .map((m) => {
+              const dur = drugDurInfo.find((d) => d.item_seq === m.item_seq);
+              return {
+                ...m,
+                dur_ingr_codes: dur?.ingr_codes ?? null,
+                dur_ingr_kor_name: dur?.ingr_kor_name ?? null,
+                dur_efficacy_group: dur?.efficacy_group ?? null,
+              };
+            }) as T[],
+        };
       }
       if (sql.includes("FROM drugs")) {
         if (options.failDrugsSearch) {
@@ -1959,16 +2001,20 @@ test("GET /v1/drugs/search avoids LIKE full scan and serves /search and /enrich 
     assert.equal(search1.headers.get("Cache-Control"), "private, no-store");
     assert.ok(
       Array.from(cacheStore.keys()).every(
-        (k) => k.startsWith("https://edge.test/__edge_cache/v1/drugs/search") && !k.includes("cache.pilllight.internal"),
+        (k) =>
+          k.startsWith(`https://edge.test/__edge_cache/${EDGE_CACHE_SCHEMA_VERSION}/drugs/search`) &&
+          !k.includes("cache.pilllight.internal"),
       ),
-      "cache key must stay on same origin under /__edge_cache/v1/",
+      `cache key must stay on same origin under /__edge_cache/${EDGE_CACHE_SCHEMA_VERSION}/`,
     );
     assert.ok(
-      executedSqls.every((s) => {
-        const whereClause = s.split(/\bWHERE\b/i)[1]?.split(/\bORDER BY\b|\bLIMIT\b/i)[0] ?? "";
-        return !/\bLIKE\b/i.test(whereClause);
-      }),
-      "drugs search must not run WHERE ... LIKE full-table scan",
+      executedSqls
+        .filter((s) => /\bFROM\s+(drugs|drug_master|drug_dur_info)\b/i.test(s))
+        .every((s) => {
+          const whereClause = s.split(/\bWHERE\b/i)[1]?.split(/\bORDER BY\b|\bLIMIT\b/i)[0] ?? "";
+          return !/\bLIKE\b/i.test(whereClause);
+        }),
+      "search must not run WHERE ... LIKE full-table scan on drugs, drug_master, or drug_dur_info",
     );
     assert.ok(
       executedSqls.some((s) => s.includes("FROM drugs") && s.includes("item_name >= ?1") && !/\bOR\b/i.test(s)),
@@ -2133,11 +2179,24 @@ test("Edge Cache never caches D1 failures on /enrich or /search, and caches medi
     assert.equal(searchFailRes.status, 200);
     assert.equal(cacheStore.size, 0);
 
-    // 4. /search with 5 healthy medicines must NOT cache when HTFS times out (prevents hiding supplements for 6h)
+    // 4. /search with 5 healthy medicines and non-supplement query skips HTFS and caches cleanly
     const okDb = createMockD1({ drugs: fiveMedicines });
-    const searchHtfsFailRes = await worker.fetch(
+    const searchMedicineOnlyRes = await worker.fetch(
       new Request("https://edge.test/v1/drugs/search?q=%EC%BA%90%EC%8B%9C%EA%B2%80%EC%A6%9D", {
         headers: { "X-Device-Id": "device_srch_ok_1", "CF-Connecting-IP": "55.55.55.2" },
+      }),
+      createEnv(okDb.db),
+      ctx,
+    );
+    await flush();
+    assert.equal(searchMedicineOnlyRes.status, 200);
+    assert.equal(cacheStore.size, 1);
+    cacheStore.clear();
+
+    // 5. /search for a supplement query must NOT cache when HTFS times out
+    const searchHtfsFailRes = await worker.fetch(
+      new Request(`https://edge.test/v1/drugs/search?q=${encodeURIComponent("비타민테스트")}`, {
+        headers: { "X-Device-Id": "device_srch_ok_2", "CF-Connecting-IP": "55.55.55.3" },
       }),
       createEnv(okDb.db),
       ctx,
@@ -2146,11 +2205,11 @@ test("Edge Cache never caches D1 failures on /enrich or /search, and caches medi
     assert.equal(searchHtfsFailRes.status, 200);
     assert.equal(cacheStore.size, 0);
 
-    // 5. /search with 5 healthy medicines and healthy HTFS empty response DOES cache
+    // 6. /search with healthy HTFS empty response caches (negative cache 300s)
     globalThis.fetch = async () => new Response(JSON.stringify({ body: { items: [] } }), { status: 200 });
     const searchOkRes = await worker.fetch(
-      new Request("https://edge.test/v1/drugs/search?q=%EC%BA%90%EC%8B%9C%EA%B2%80%EC%A6%9D", {
-        headers: { "X-Device-Id": "device_srch_ok_2", "CF-Connecting-IP": "55.55.55.3" },
+      new Request(`https://edge.test/v1/drugs/search?q=${encodeURIComponent("비타민테스트")}`, {
+        headers: { "X-Device-Id": "device_srch_ok_3", "CF-Connecting-IP": "55.55.55.4" },
       }),
       createEnv(okDb.db),
       ctx,
@@ -2297,5 +2356,241 @@ test("isLikelyPiiOrNonDrugName blocks Korean names ending in 정/주/산, masked
     "뉴히알유니점안액0.15%",
   ]) {
     assert.equal(isLikelyPiiOrNonDrugName(allowed), false, `expected drug allowed: ${allowed}`);
+  }
+});
+
+test("POST /v1/drugs/enrich resolves exact itemSeq from drug_master without strength hijacking", async () => {
+  const { db } = createMockD1({
+    syncState: [{ sync_key: "dur_master_ready", cursor_page: 1, total_count: 1000 }],
+    drugMaster: [
+      {
+        item_seq: "201201693",
+        item_name: "프리야정100밀리그램(실데나필시트르산염)",
+        stem: "프리야",
+        stem_len: 3,
+        form_cat: "TABLET",
+        is_er: 0,
+        dosage_key: "100",
+        ingr_name: "Sildenafil Citrate",
+        drug_class: "기타의 비뇨생식기관 및 항문용약",
+        pill_image_url: null,
+        permit_date: "20120320",
+      },
+      {
+        item_seq: "201307881",
+        item_name: "프리야정50밀리그램(실데나필시트르산염)",
+        stem: "프리야",
+        stem_len: 3,
+        form_cat: "TABLET",
+        is_er: 0,
+        dosage_key: "50",
+        ingr_name: "Sildenafil Citrate",
+        drug_class: "기타의 비뇨생식기관 및 항문용약",
+        pill_image_url: null,
+        permit_date: "20130626",
+      },
+    ],
+    drugDurInfo: [
+      { item_seq: "201307881", ingr_codes: "D000246", ingr_kor_name: "실데나필", efficacy_group: "" },
+      { item_seq: "201201693", ingr_codes: "D000246", ingr_kor_name: "실데나필", efficacy_group: "" },
+    ],
+    durRules: [
+      { ingr_code_a: "D000246", ingr_code_b: "D000498", reason: "저혈압 위험" },
+    ],
+  });
+  const { ctx, flush } = createMockCtx();
+  const res = await worker.fetch(
+    new Request("https://edge.test/v1/drugs/enrich", {
+      method: "POST",
+      headers: { "content-type": "application/json", "X-Device-Id": "device_enrich_seq_1", "CF-Connecting-IP": "77.77.77.1" },
+      body: JSON.stringify({ itemSeq: "201307881", name: "프리야정50밀리그램(실데나필시트르산염)" }),
+    }),
+    createEnv(db),
+    ctx,
+  );
+  await flush();
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as { drug: { itemSeq: string; name: string; ingredientCode: string }; contraindicationPairs: Array<{ codeA: string; codeB: string }> };
+  assert.equal(body.drug.itemSeq, "201307881");
+  assert.equal(body.drug.name, "프리야정50밀리그램(실데나필시트르산염)");
+  assert.equal(body.drug.ingredientCode, "D000246");
+  assert.equal(body.contraindicationPairs.length, 1);
+});
+
+test("POST /v1/drugs/enrich preserves known numeric itemSeq instead of downgrading to ocr_*", async () => {
+  const { db } = createMockD1({});
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ body: { items: [] } }), { status: 200 });
+  const { ctx, flush } = createMockCtx();
+  try {
+    const res = await worker.fetch(
+      new Request("https://edge.test/v1/drugs/enrich", {
+        method: "POST",
+        headers: { "content-type": "application/json", "X-Device-Id": "device_enrich_no_ocr_1", "CF-Connecting-IP": "77.77.77.2" },
+        body: JSON.stringify({ itemSeq: "198500032", name: "휴텍스이부프로펜정" }),
+      }),
+      createEnv(db),
+      ctx,
+    );
+    await flush();
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as { drug: { itemSeq: string; ingredientCode: string; efficacyGroup: string } };
+    assert.equal(body.drug.itemSeq, "198500032");
+    assert.equal(body.drug.ingredientCode, "MFDS_198500032");
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("POST /v1/drugs/enrich directMaster rejects mismatched product name and avoids Edge-caching MFDS_* fallback", async () => {
+  const { db } = createMockD1({
+    syncState: [{ sync_key: "dur_master_ready", cursor_page: 1, total_count: 1000 }],
+    drugMaster: [
+      {
+        item_seq: "202100001",
+        item_name: "전혀다른약정(다른성분)",
+        stem: "전혀다른약",
+        stem_len: 5,
+        form_cat: "TABLET",
+        is_er: 0,
+        dosage_key: "",
+        ingr_name: "OtherIngredient",
+        drug_class: "기타",
+        pill_image_url: null,
+        permit_date: "20210101",
+      },
+    ],
+  });
+  const cacheStore = new Map<string, Response>();
+  const origCaches = (globalThis as { caches?: unknown }).caches;
+  (globalThis as { caches?: unknown }).caches = {
+    default: {
+      async match(req: Request) {
+        const hit = cacheStore.get(req.url);
+        return hit ? hit.clone() : undefined;
+      },
+      async put(req: Request, res: Response) {
+        cacheStore.set(req.url, res.clone());
+      },
+    },
+  };
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ body: { items: [] } }), { status: 200 });
+  const { ctx, flush } = createMockCtx();
+  try {
+    const res = await worker.fetch(
+      new Request("https://edge.test/v1/drugs/enrich", {
+        method: "POST",
+        headers: { "content-type": "application/json", "X-Device-Id": "device_mismatch_1", "CF-Connecting-IP": "88.88.88.1" },
+        body: JSON.stringify({ itemSeq: "202100001", name: "타이레놀정 500mg" }),
+      }),
+      createEnv(db),
+      ctx,
+    );
+    await flush();
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as { drug: { itemSeq: string; name: string; ingredientCode: string } };
+    assert.equal(body.drug.name, "타이레놀정 500mg");
+    assert.equal(body.drug.ingredientCode, "MFDS_202100001");
+    assert.equal(cacheStore.size, 0, "unresolved MFDS_* fallback must not be pinned in Edge Cache");
+  } finally {
+    globalThis.fetch = origFetch;
+    (globalThis as { caches?: unknown }).caches = origCaches;
+  }
+});
+
+test("GET /v1/drugs/search uses FTS5 for ingredient/typo queries and short-caches 0-result responses", async () => {
+  const { db, executedSqls } = createMockD1({
+    drugMaster: [
+      {
+        item_seq: "199702380",
+        item_name: "하나니트로글리세린0.6밀리그람설하정",
+        stem: "하나니트로글리세린",
+        stem_len: 9,
+        form_cat: "TABLET",
+        is_er: 0,
+        dosage_key: "0.6",
+        ingr_name: "Dilute Nitroglycerin",
+        drug_class: "혈관확장제",
+        pill_image_url: null,
+        permit_date: "19970101",
+        choseong: "ㅎㄴㄴㅌㄹㄱㄹㅅㄹ",
+      },
+      {
+        item_seq: "199400001",
+        item_name: "마오비정(셀레길린염산염)",
+        stem: "마오비",
+        stem_len: 3,
+        form_cat: "TABLET",
+        is_er: 0,
+        dosage_key: "",
+        ingr_name: "Selegiline Hydrochloride",
+        drug_class: "기타",
+        pill_image_url: null,
+        permit_date: "19940101",
+        choseong: "ㅁㅇㅂㅈ(ㅅㄹㄱㄹㅇㅅㅇ)",
+      },
+    ],
+    drugDurInfo: [
+      { item_seq: "199702380", ingr_codes: "D000215", ingr_kor_name: "니트로글리세린", efficacy_group: "" },
+      { item_seq: "199400001", ingr_codes: "D000139", ingr_kor_name: "셀레길린", efficacy_group: "" },
+    ],
+  });
+  const cacheStore = new Map<string, { res: Response; cc: string }>();
+  const origCaches = (globalThis as { caches?: unknown }).caches;
+  (globalThis as { caches?: unknown }).caches = {
+    default: {
+      async match(req: Request) {
+        const hit = cacheStore.get(req.url);
+        return hit ? hit.res.clone() : undefined;
+      },
+      async put(req: Request, res: Response) {
+        cacheStore.set(req.url, { res: res.clone(), cc: res.headers.get("Cache-Control") ?? "" });
+      },
+    },
+  };
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ body: { items: [] } }), { status: 200 });
+  const { ctx, flush } = createMockCtx();
+  try {
+    const ingrRes = await worker.fetch(
+      new Request(`https://edge.test/v1/drugs/search?q=${encodeURIComponent("셀레길린")}`, {
+        headers: { "X-Device-Id": "device_fts_1", "CF-Connecting-IP": "99.99.99.1" },
+      }),
+      createEnv(db),
+      ctx,
+    );
+    await flush();
+    const ingrBody = (await ingrRes.json()) as { items: Array<{ itemSeq: string; ingredientCode: string }> };
+    assert.equal(ingrBody.items.some((i) => i.itemSeq === "199400001" && i.ingredientCode === "D000139"), true);
+
+    const typoRes = await worker.fetch(
+      new Request(`https://edge.test/v1/drugs/search?q=${encodeURIComponent("니트로글레세린")}`, {
+        headers: { "X-Device-Id": "device_fts_2", "CF-Connecting-IP": "99.99.99.2" },
+      }),
+      createEnv(db),
+      ctx,
+    );
+    await flush();
+    const typoBody = (await typoRes.json()) as { items: Array<{ itemSeq: string; ingredientCode: string }> };
+    assert.equal(typoBody.items.some((i) => i.itemSeq === "199702380" && i.ingredientCode === "D000215"), true);
+    assert.ok(executedSqls.some((s) => s.includes("FROM drug_master_fts")));
+
+    const emptyRes = await worker.fetch(
+      new Request(`https://edge.test/v1/drugs/search?q=${encodeURIComponent("뷁뷂뷃")}`, {
+        headers: { "X-Device-Id": "device_fts_3", "CF-Connecting-IP": "99.99.99.3" },
+      }),
+      createEnv(db),
+      ctx,
+    );
+    await flush();
+    const emptyBody = (await emptyRes.json()) as { items: unknown[] };
+    assert.equal(emptyBody.items.length, 0);
+    const negEntry = Array.from(cacheStore.entries()).find(([k]) => k.includes(encodeURIComponent("뷁뷂뷃")))?.[1];
+    assert.ok(negEntry, "0-result search must be negatively edge-cached");
+    assert.equal(negEntry.cc, "public, max-age=300");
+  } finally {
+    globalThis.fetch = origFetch;
+    (globalThis as { caches?: unknown }).caches = origCaches;
   }
 });
