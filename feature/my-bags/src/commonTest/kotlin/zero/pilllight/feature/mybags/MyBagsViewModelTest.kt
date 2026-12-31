@@ -212,6 +212,7 @@ class MyBagsViewModelTest {
         vm.onIntent(MyBagsIntent.UpdateDragTarget(DragDropTarget.Merge(CardGroupId("rx-asp"), 0.6f)))
         val blockedHover = (vm.state.value.dragState as CardDragState.Dragging).hover as DragHoverState.MergeTarget
         assertTrue(blockedHover.isBlocked)
+        assertEquals(MergeBlockReason.CONTRAINDICATED, blockedHover.blockReason)
         vm.onIntent(MyBagsIntent.EndDragAndCommit)
         advanceUntilIdle()
         assertEquals(3, vm.state.value.activeCardCount)
@@ -294,6 +295,7 @@ class MyBagsViewModelTest {
         vm.onIntent(MyBagsIntent.UpdateDragTarget(DragDropTarget.Merge(CardGroupId("rx-1"), overlapRatio = 0.5f)))
         val hover = (vm.state.value.dragState as CardDragState.Dragging).hover as DragHoverState.MergeTarget
         assertTrue(hover.isBlocked)
+        assertEquals(MergeBlockReason.MIXED_ALARM, hover.blockReason)
         vm.onIntent(MyBagsIntent.EndDragAndCommit)
         advanceUntilIdle()
 
@@ -844,5 +846,76 @@ class MyBagsViewModelTest {
         assertEquals(zero.pilllight.core.model.DurSignal.DANGER, cards[CardGroupId("g-mix")]?.cautionSeverity)
         assertEquals(zero.pilllight.core.model.DurSignal.DANGER, cards[CardGroupId("g-danger-only")]?.cautionSeverity)
         assertEquals(zero.pilllight.core.model.DurSignal.WARN, cards[CardGroupId("g-warn-only")]?.cautionSeverity)
+    }
+
+    @Test
+    fun persistsExpandedCardTargetsAcrossFilterDragAndPrunesDeletedOrMergedCards() = runTest(dispatcher) {
+        val medRepo = FakeMedicationRepository()
+        val slot = EpochMinute(20_800L * 1440L + 8 * 60L)
+        medRepo.registerPrescriptionSchedule(
+            medications = (1..4).map { i ->
+                ActiveMedication(
+                    id = MedicationId("a-$i"),
+                    prescriptionId = PrescriptionId("rx-a"),
+                    cardGroupId = CardGroupId("g-a"),
+                    drug = DrugSummary(ItemSeq("a-$i"), "약A$i"),
+                    schedule = DosageSchedule.Scheduled(1, 3, 3, slot),
+                )
+            },
+            alarmEpochMinutes = listOf(slot),
+        )
+        medRepo.registerPrescriptionSchedule(
+            medications = (1..4).map { i ->
+                ActiveMedication(
+                    id = MedicationId("b-$i"),
+                    prescriptionId = PrescriptionId("rx-b"),
+                    cardGroupId = CardGroupId("g-b"),
+                    drug = DrugSummary(ItemSeq("b-$i"), "약B$i"),
+                    schedule = DosageSchedule.Scheduled(1, 3, 3, slot),
+                )
+            },
+            alarmEpochMinutes = listOf(slot),
+        )
+        val folder = medRepo.createFolder("아침약", listOf(CardGroupId("g-a")), EpochMinute(100L))
+
+        val vm = MyBagsViewModel(
+            medRepo,
+            EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            FakeClockProvider(epochMinutes = slot),
+            durDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+
+        val targetA = vm.state.value.activeCards.first { it.cardGroupId == CardGroupId("g-a") }.bagDetailTarget
+        val targetB = vm.state.value.activeCards.first { it.cardGroupId == CardGroupId("g-b") }.bagDetailTarget
+
+        vm.onIntent(MyBagsIntent.ToggleCardExpanded(targetA))
+        vm.onIntent(MyBagsIntent.ToggleCardExpanded(targetB))
+        assertEquals(setOf(targetA, targetB), vm.state.value.expandedCardTargets)
+
+        vm.onIntent(MyBagsIntent.SelectFilter(BagFilterTab.Folder(folder.id, folder.name)))
+        vm.onIntent(MyBagsIntent.SelectFilter(BagFilterTab.Completed))
+        vm.onIntent(MyBagsIntent.SelectFilter(BagFilterTab.AllActive))
+        assertEquals(setOf(targetA, targetB), vm.state.value.expandedCardTargets)
+
+        // 드래그 시작/취소 및 재정렬 커밋 후에도 펼침 상태 유지
+        vm.onIntent(MyBagsIntent.StartDrag(CardGroupId("g-a")))
+        vm.onIntent(MyBagsIntent.CancelDrag)
+        assertEquals(setOf(targetA, targetB), vm.state.value.expandedCardTargets)
+
+        vm.onIntent(MyBagsIntent.StartDrag(CardGroupId("g-b")))
+        vm.onIntent(MyBagsIntent.UpdateDragTarget(DragDropTarget.Reorder(targetIndex = 0)))
+        vm.onIntent(MyBagsIntent.EndDragAndCommit)
+        advanceUntilIdle()
+        assertEquals(setOf(targetA, targetB), vm.state.value.expandedCardTargets)
+
+        // 카드 삭제 시 사라진 타깃은 expandedCardTargets에서 정리
+        medRepo.deleteCardGroupPermanently(CardGroupId("g-a"))
+        advanceUntilIdle()
+        assertEquals(setOf(targetB), vm.state.value.expandedCardTargets)
+
+        // 재토글로 접힘 확인
+        vm.onIntent(MyBagsIntent.ToggleCardExpanded(targetB))
+        assertFalse(targetB in vm.state.value.expandedCardTargets)
     }
 }

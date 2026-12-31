@@ -58,6 +58,7 @@ import androidx.compose.material.ButtonDefaults
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -410,7 +411,8 @@ fun MyBagsScreen(
                             val isDragged = draggingState?.draggedCardGroupId == card.cardGroupId
                             val currentNonDraggedIndex = if (isDragged) -1 else nonDraggedIndex++
                             val isMergeHover = mergeHover?.targetCardGroupId == card.cardGroupId
-                            val isMergeBlocked = isMergeHover && mergeHover.isBlocked
+                            val mergeBlockReason = if (isMergeHover) mergeHover.blockReason else null
+                            val isMergeBlocked = mergeBlockReason != null
                             val showInsertionLineAbove = !isDragged &&
                                 reorderHover?.insertIndex == currentNonDraggedIndex
 
@@ -454,13 +456,17 @@ fun MyBagsScreen(
 
                             MyBagCardItem(
                                 card = card,
+                                isExpanded = card.bagDetailTarget in state.expandedCardTargets,
                                 showDragHandle = !state.isCompletedTab,
                                 isDragged = isDragged,
                                 isMergeHover = isMergeHover,
-                                isMergeBlocked = isMergeBlocked,
+                                mergeBlockReason = mergeBlockReason,
                                 borderColor = animatedBorderColor,
                                 borderWidth = animatedBorderWidth,
                                 onCardClick = { onIntent(MyBagsIntent.OpenBagDetail(card.cardGroupId)) },
+                                onToggleExpanded = {
+                                    onIntent(MyBagsIntent.ToggleCardExpanded(card.bagDetailTarget))
+                                },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .zIndex(if (isDragged) 10f else 0f)
@@ -913,23 +919,25 @@ private fun MyBagsEmptyCard(
 @Composable
 private fun MyBagCardItem(
     card: MyBagCardUi,
+    isExpanded: Boolean,
     showDragHandle: Boolean,
     isDragged: Boolean,
     isMergeHover: Boolean,
-    isMergeBlocked: Boolean,
+    mergeBlockReason: MergeBlockReason?,
     borderColor: Color,
     borderWidth: Dp,
     onCardClick: () -> Unit,
+    onToggleExpanded: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var isDrugsExpanded by rememberSaveable(card.bagDetailTarget.storageKey) { mutableStateOf(false) }
-
-    LaunchedEffect(isDragged) {
-        if (isDragged && isDrugsExpanded) {
-            isDrugsExpanded = false
+    val effectiveExpanded = isExpanded && !isDragged
+    var retainedMergeBlockReason by remember { mutableStateOf<MergeBlockReason?>(null) }
+    SideEffect {
+        if (isMergeHover) {
+            retainedMergeBlockReason = mergeBlockReason
         }
     }
-    val effectiveExpanded = isDrugsExpanded && !isDragged
+    val displayBlockReason = if (isMergeHover) mergeBlockReason else retainedMergeBlockReason
 
     Column(
         modifier = modifier
@@ -948,22 +956,54 @@ private fun MyBagCardItem(
             enter = fadeIn() + expandVertically(),
             exit = fadeOut() + shrinkVertically(),
         ) {
+            val stripBg = when (displayBlockReason) {
+                MergeBlockReason.CONTRAINDICATED -> YakColors.DangerRedTint
+                MergeBlockReason.MIXED_ALARM -> YakColors.WarnYellowTint
+                null -> YakColors.SafeGreenTint
+            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(if (isMergeBlocked) YakColors.DangerRedTint else YakColors.SafeGreenTint)
+                    .background(stripBg)
                     .padding(horizontal = 16.dp, vertical = 8.dp),
             ) {
-                Text(
-                    text = if (isMergeBlocked) {
-                        "⛔ 병용금기 조합이라 합칠 수 없어요"
-                    } else {
-                        "➕ 놓으면 한 알람 묶음으로 합쳐져요"
-                    },
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = if (isMergeBlocked) YakColors.OnDangerRedTint else YakColors.OnSafeGreenTint,
-                )
+                when (displayBlockReason) {
+                    MergeBlockReason.CONTRAINDICATED -> {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            YakDurSignalIconBadge(
+                                severity = DurSignal.DANGER,
+                                size = 18.dp,
+                            )
+                            Text(
+                                text = "병용금기 조합이라 합칠 수 없어요",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = YakColors.OnDangerRedTint,
+                            )
+                        }
+                    }
+
+                    MergeBlockReason.MIXED_ALARM -> {
+                        Text(
+                            text = "알람 약과 무알람 상비약은 합칠 수 없어요",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = YakColors.OnWarnYellowTint,
+                        )
+                    }
+
+                    null -> {
+                        Text(
+                            text = "➕ 놓으면 한 알람 묶음으로 합쳐져요",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = YakColors.OnSafeGreenTint,
+                        )
+                    }
+                }
             }
         }
 
@@ -1203,7 +1243,7 @@ private fun MyBagCardItem(
                             unitSuffix = "개",
                             expanded = effectiveExpanded,
                             cardGroupId = card.cardGroupId,
-                            onToggle = { isDrugsExpanded = !isDrugsExpanded },
+                            onToggle = onToggleExpanded,
                         )
                     }
                 }
@@ -1295,7 +1335,7 @@ private fun MyBagCardItem(
                                 unitSuffix = "종",
                                 expanded = effectiveExpanded,
                                 cardGroupId = card.cardGroupId,
-                                onToggle = { isDrugsExpanded = !isDrugsExpanded },
+                                onToggle = onToggleExpanded,
                             )
                         }
                     }
@@ -1317,7 +1357,7 @@ private fun MyBagExpandFooterButton(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 44.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(YakColors.SafeGreenTint)
             .testTag("${YakTestTags.MY_BAGS_EXPAND_DRUGS_BTN_PREFIX}$cardGroupId")

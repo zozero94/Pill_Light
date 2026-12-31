@@ -68,10 +68,12 @@ import zero.pilllight.core.designsystem.PillThumbnail
 import zero.pilllight.core.designsystem.YakAddDrugOutlineButton
 import zero.pilllight.core.designsystem.YakAnimatedBottomSheet
 import zero.pilllight.core.designsystem.YakChevronDownIcon
+import zero.pilllight.core.designsystem.YakChevronRightIcon
 import zero.pilllight.core.designsystem.YakCloseIconButton
 import zero.pilllight.core.designsystem.YakColors
 import zero.pilllight.core.designsystem.YakCustomScheduleScreen
 import zero.pilllight.core.designsystem.YakDurSignalIconBadge
+import zero.pilllight.core.designsystem.YakDurStatusChip
 import zero.pilllight.core.designsystem.YakEditPencilIcon
 import zero.pilllight.core.designsystem.YakSingleLineInputRow
 import zero.pilllight.core.designsystem.YakTestTags
@@ -83,8 +85,6 @@ import zero.pilllight.core.model.DurAlert
 import zero.pilllight.core.model.DurAlertType
 import zero.pilllight.core.model.DurSignal
 import zero.pilllight.core.model.FolderId
-import zero.pilllight.core.model.ScheduleDuration
-import zero.pilllight.domain.usecase.DoseScheduleCalculator
 
 /**
  * Independent Bag Detail screen matching Stitch `791c33c707cc4d6cb0c916dbd31f5dfe`.
@@ -307,7 +307,7 @@ fun BagDetailScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "알람 설정",
+                                text = "복용 알람",
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = YakColors.TextPrimary,
@@ -326,25 +326,28 @@ fun BagDetailScreen(
                         }
 
                         if (state.alarmEnabled) {
-                            Box(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(YakColors.SafeGreenTint)
-                                    .clickable(enabled = !state.isMutating, role = Role.Button) {
-                                        onIntent(BagDetailIntent.OpenScheduleSheet)
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp)
-                                    .testTag(YakTestTags.BAG_DETAIL_EDIT_SCHEDULE_BTN),
-                                contentAlignment = Alignment.CenterStart,
+                                    .background(YakColors.CardInnerRowBg)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
                                 Text(
-                                    text = "${state.alarmTimesSummary} · ${state.mealRelation} ›",
-                                    fontSize = 13.sp,
+                                    text = state.alarmTimesSummary,
+                                    fontSize = 13.5.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = YakColors.OnSafeGreenTint,
+                                    color = YakColors.TextPrimary,
                                 )
+                                if (state.mealRelation.isNotBlank()) {
+                                    Text(
+                                        text = state.mealRelation,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = YakColors.TextSecondary,
+                                    )
+                                }
                             }
 
                             if (state.isUnlimited) {
@@ -402,16 +405,22 @@ fun BagDetailScreen(
                                     )
                                 }
                             }
+
+                            BagScheduleActionButton(
+                                label = "복용 일정 변경",
+                                enabled = !state.isMutating,
+                                onClick = { onIntent(BagDetailIntent.OpenScheduleSheet) },
+                            )
                         } else {
-                            val hasPreviousSchedule = state.savedScheduleSpec != null || state.totalDoses > 0
                             Text(
-                                text = if (hasPreviousSchedule) {
-                                    "알람이 꺼져 있어요 · 스위치를 켜면 일정을 다시 이어가요"
-                                } else {
-                                    "알람이 꺼져 있어요 · 스위치를 켜면 복용 일정을 시작해요"
-                                },
+                                text = "알람이 꺼져 있어요",
                                 fontSize = 13.sp,
                                 color = YakColors.TextSecondary,
+                            )
+                            BagScheduleActionButton(
+                                label = "복용 일정 설정하고 알람 켜기",
+                                enabled = !state.isMutating,
+                                onClick = { onIntent(BagDetailIntent.OpenScheduleSheet) },
                             )
                         }
                     }
@@ -576,6 +585,7 @@ fun BagDetailScreen(
         YakAnimatedBottomSheet(
             sheetData = activeBottomSheet,
             onDismiss = { if (!state.isMutating) onIntent(BagDetailIntent.DismissSheet) },
+            dragToDismissEnabled = !state.isMutating,
         ) { sheet ->
             when (sheet) {
                 is BagDetailSheetState.RenameTitle -> {
@@ -583,7 +593,6 @@ fun BagDetailScreen(
                         input = sheet.input,
                         onInputChange = { onIntent(BagDetailIntent.UpdateRenameInput(it)) },
                         onSave = { onIntent(BagDetailIntent.SubmitRename) },
-                        onDismiss = { onIntent(BagDetailIntent.DismissSheet) },
                     )
                 }
 
@@ -617,28 +626,18 @@ fun BagDetailScreen(
         }
 
         // Fullscreen Custom Schedule Editor
-        if (state.sheetState is BagDetailSheetState.EditSchedule) {
-            val defaultDaily = state.dailyCount.coerceIn(1, CustomScheduleSpec.MAX_DAILY_COUNT)
-            val fallbackTimes = DoseScheduleCalculator.defaultTimesForDailyCount(defaultDaily)
-            val fallbackDays = (state.totalDoses / defaultDaily)
-                .coerceIn(1, CustomScheduleSpec.MAX_TOTAL_DAYS)
-            val initialSpec = state.savedScheduleSpec ?: CustomScheduleSpec(
-                startDayOffset = 0,
-                dailyTimesMinuteOfDay = fallbackTimes,
-                totalDays = fallbackDays,
-                duration = if (state.isUnlimited) {
-                    ScheduleDuration.Unlimited
-                } else {
-                    ScheduleDuration.FixedDays(fallbackDays)
-                },
-            )
-            YakCustomScheduleScreen(
-                todayEpochDay = state.todayEpochDay,
-                initialSpec = initialSpec,
-                currentMinuteOfDay = state.currentMinuteOfDay,
-                onApply = { spec -> onIntent(BagDetailIntent.ApplySchedule(spec)) },
-                onBack = { onIntent(BagDetailIntent.DismissSheet) },
-            )
+        when (val sheet = state.sheetState) {
+            is BagDetailSheetState.EditSchedule -> {
+                YakCustomScheduleScreen(
+                    todayEpochDay = state.todayEpochDay,
+                    initialSpec = sheet.initialSpec,
+                    currentMinuteOfDay = state.currentMinuteOfDay,
+                    onApply = { spec -> onIntent(BagDetailIntent.ApplySchedule(spec)) },
+                    onBack = { onIntent(BagDetailIntent.DismissSheet) },
+                )
+            }
+
+            else -> Unit
         }
     }
 }
@@ -740,8 +739,6 @@ private fun BagDetailDurAlertItemCard(
     modifier: Modifier = Modifier,
 ) {
     val isDanger = alert.severity == DurSignal.DANGER
-    val pillBg = if (isDanger) YakColors.DangerRedTint else YakColors.WarnYellowTint
-    val pillInk = if (isDanger) YakColors.OnDangerRedTint else YakColors.OnWarnYellowTint
     val typeLabel = when {
         isDanger -> "병용금기"
         alert.type == DurAlertType.EFFICACY_DUPLICATE -> "계열 중복"
@@ -765,25 +762,10 @@ private fun BagDetailDurAlertItemCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(pillBg)
-                    .padding(horizontal = 8.dp, vertical = 3.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                YakDurSignalIconBadge(
-                    severity = alert.severity,
-                    size = 14.dp,
-                )
-                Text(
-                    text = typeLabel,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = pillInk,
-                )
-            }
+            YakDurStatusChip(
+                severity = alert.severity,
+                label = typeLabel,
+            )
             Text(
                 text = scopeLabel,
                 fontSize = 11.5.sp,
@@ -950,31 +932,61 @@ private fun DetailDrugCard(
 }
 
 @Composable
+private fun BagScheduleActionButton(
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .alpha(if (enabled) 1f else 0.45f)
+            .clip(RoundedCornerShape(12.dp))
+            .background(YakColors.SafeGreenTint)
+            .border(1.dp, YakColors.SafeGreen.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .testTag(YakTestTags.BAG_DETAIL_EDIT_SCHEDULE_BTN),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = label,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = YakColors.OnSafeGreenTint,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            YakChevronRightIcon(
+                tint = YakColors.OnSafeGreenTint,
+                modifier = Modifier
+                    .size(14.dp)
+                    .clearAndSetSemantics {},
+            )
+        }
+    }
+}
+
+@Composable
 private fun RenameBagTitleSheetContent(
     input: String,
     onInputChange: (String) -> Unit,
     onSave: () -> Unit,
-    onDismiss: () -> Unit,
 ) {
-    Row(
+    Text(
+        text = "약봉투 이름 수정",
+        fontSize = 18.sp,
+        fontWeight = FontWeight.ExtraBold,
+        color = YakColors.TextPrimary,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = "약봉투 이름 수정",
-            fontSize = 18.sp,
-            fontWeight = FontWeight.ExtraBold,
-            color = YakColors.TextPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        YakCloseIconButton(
-            onClick = onDismiss,
-            modifier = Modifier.testTag(YakTestTags.BAG_DETAIL_RENAME_CLOSE_BTN),
-        )
-    }
+    )
     YakSingleLineInputRow(
         value = input,
         onValueChange = onInputChange,

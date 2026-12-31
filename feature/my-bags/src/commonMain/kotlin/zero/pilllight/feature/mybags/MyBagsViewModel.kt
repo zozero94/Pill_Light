@@ -194,11 +194,16 @@ class MyBagsViewModel(
                 val nextHover = when (val target = intent.target) {
                     DragDropTarget.None -> DragHoverState.None
                     is DragDropTarget.Merge -> {
-                        val isBlocked = isPairMergeBlocked(dragging.draggedCardGroupId, target.targetCardGroupId) ||
-                            isMixedAlarmPair(dragging.draggedCardGroupId, target.targetCardGroupId)
+                        val blockReason = when {
+                            isPairMergeBlocked(dragging.draggedCardGroupId, target.targetCardGroupId) ->
+                                MergeBlockReason.CONTRAINDICATED
+                            isMixedAlarmPair(dragging.draggedCardGroupId, target.targetCardGroupId) ->
+                                MergeBlockReason.MIXED_ALARM
+                            else -> null
+                        }
                         DragHoverState.MergeTarget(
                             targetCardGroupId = target.targetCardGroupId,
-                            isBlocked = isBlocked,
+                            blockReason = blockReason,
                         )
                     }
 
@@ -218,6 +223,17 @@ class MyBagsViewModel(
                     ?: fallbackPool.firstOrNull { it.cardGroupId == intent.cardGroupId }
                     ?: return
                 sendEffect(MyBagsEffect.OpenBagDetail(card.bagDetailTarget))
+            }
+
+            is MyBagsIntent.ToggleCardExpanded -> {
+                updateState {
+                    val next = if (intent.target in expandedCardTargets) {
+                        expandedCardTargets - intent.target
+                    } else {
+                        expandedCardTargets + intent.target
+                    }
+                    copy(expandedCardTargets = next)
+                }
             }
 
             MyBagsIntent.NavigateHome -> sendEffect(MyBagsEffect.NavigateToHome)
@@ -283,17 +299,22 @@ class MyBagsViewModel(
 
             is DragHoverState.MergeTarget -> {
                 val hoverTargetId = hover.targetCardGroupId
-                if (isMixedAlarmPair(draggedId, hoverTargetId)) {
-                    val msg = "알람 약과 무알람 상비약은 한 카드로 합칠 수 없어요"
-                    updateState { copy(dragState = CardDragState.Idle, feedbackBanner = msg) }
-                    sendEffect(MyBagsEffect.ShowToast(msg))
-                    return
-                }
-                if (hover.isBlocked) {
-                    val msg = "병용금기 약끼리는 한 알람으로 합칠 수 없어요"
-                    updateState { copy(dragState = CardDragState.Idle, feedbackBanner = msg) }
-                    sendEffect(MyBagsEffect.ShowToast(msg))
-                    return
+                when (hover.blockReason) {
+                    MergeBlockReason.MIXED_ALARM -> {
+                        val msg = "알람 약과 무알람 상비약은 한 카드로 합칠 수 없어요"
+                        updateState { copy(dragState = CardDragState.Idle, feedbackBanner = msg) }
+                        sendEffect(MyBagsEffect.ShowToast(msg))
+                        return
+                    }
+
+                    MergeBlockReason.CONTRAINDICATED -> {
+                        val msg = "병용금기 약끼리는 한 알람으로 합칠 수 없어요"
+                        updateState { copy(dragState = CardDragState.Idle, feedbackBanner = msg) }
+                        sendEffect(MyBagsEffect.ShowToast(msg))
+                        return
+                    }
+
+                    null -> Unit
                 }
                 val sourceCard = currentState.activeCards.firstOrNull { it.cardGroupId == draggedId }
                 val targetCard = currentState.activeCards.firstOrNull { it.cardGroupId == hoverTargetId }
@@ -442,6 +463,14 @@ class MyBagsViewModel(
         if (pendingCreatedFolderId != null && folders.any { it.id == pendingCreatedFolderId }) {
             pendingCreatedFolderId = null
         }
+        val validTargets = if (currentState.expandedCardTargets.isNotEmpty()) {
+            buildSet(activeCards.size + completedCards.size) {
+                activeCards.forEach { add(it.bagDetailTarget) }
+                completedCards.forEach { add(it.bagDetailTarget) }
+            }
+        } else {
+            emptySet()
+        }
         updateState {
             val validFilter = when (val f = selectedFilter) {
                 is BagFilterTab.Folder -> {
@@ -455,11 +484,17 @@ class MyBagsViewModel(
 
                 else -> f
             }
+            val prunedExpandedTargets = if (expandedCardTargets.isEmpty()) {
+                expandedCardTargets
+            } else {
+                expandedCardTargets.filterTo(LinkedHashSet()) { it in validTargets }
+            }
             copy(
                 selectedFilter = validFilter,
                 folders = folders,
                 activeCards = activeCards,
                 completedCards = completedCards,
+                expandedCardTargets = prunedExpandedTargets,
             )
         }
     }

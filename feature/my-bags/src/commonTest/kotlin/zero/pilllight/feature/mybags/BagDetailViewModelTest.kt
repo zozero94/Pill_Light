@@ -1383,4 +1383,165 @@ class BagDetailViewModelTest {
         assertEquals(alerts.first(), deduped[0])
         assertEquals(alerts.last(), deduped[1])
     }
+
+    @Test
+    fun applyScheduleShowsDistinctFeedbackForAlarmOffVsAlarmOnAndResyncsAlarms() = runTest(dispatcher) {
+        val medRepo = FakeMedicationRepository(
+            initial = listOf(
+                ActiveMedication(
+                    id = MedicationId("m-off"),
+                    prescriptionId = PrescriptionId("rx-off"),
+                    cardGroupId = CardGroupId("g-off"),
+                    drug = DrugSummary(ItemSeq("i-off"), "상비약"),
+                    schedule = DosageSchedule.AsNeeded,
+                ),
+            ),
+        )
+        val alarmScheduler = FakeAlarmScheduler()
+        val vm = BagDetailViewModel(
+            cardGroupId = CardGroupId("g-off"),
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(7 * 60L), hour = 7, minute = 0),
+            alarmScheduler = alarmScheduler,
+            durDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+        assertFalse(vm.state.value.alarmEnabled)
+
+        // 1. 알람 OFF -> 일정 설정 시 기본 3일 폴백 및 알람 활성화
+        vm.onIntent(BagDetailIntent.OpenScheduleSheet)
+        val openOffSheet = vm.state.value.sheetState as BagDetailSheetState.EditSchedule
+        assertEquals(3, openOffSheet.initialSpec.totalDays)
+
+        val spec = CustomScheduleSpec(
+            startDayOffset = 0,
+            dailyTimesMinuteOfDay = listOf(8 * 60, 20 * 60),
+            totalDays = 5,
+        )
+        vm.onIntent(BagDetailIntent.ApplySchedule(spec))
+        advanceUntilIdle()
+
+        assertTrue(vm.state.value.alarmEnabled)
+        assertEquals(BagDetailSheetState.Hidden, vm.state.value.sheetState)
+        assertEquals("복용 일정을 설정하고 알람을 켰어요", vm.state.value.feedbackBanner)
+        assertEquals(1, alarmScheduler.syncedUnifiedSlots.size)
+        assertTrue(alarmScheduler.syncedUnifiedSlots.single().isNotEmpty())
+
+        // 2. 알람 ON -> 일정 변경 시 전용 문구 및 재동기화
+        vm.onIntent(BagDetailIntent.OpenScheduleSheet)
+        assertTrue(vm.state.value.sheetState is BagDetailSheetState.EditSchedule)
+        vm.onIntent(
+            BagDetailIntent.ApplySchedule(
+                CustomScheduleSpec(
+                    startDayOffset = 0,
+                    dailyTimesMinuteOfDay = listOf(9 * 60),
+                    totalDays = 3,
+                ),
+            ),
+        )
+        advanceUntilIdle()
+
+        assertTrue(vm.state.value.alarmEnabled)
+        assertEquals(BagDetailSheetState.Hidden, vm.state.value.sheetState)
+        assertEquals("복용 일정을 변경했어요", vm.state.value.feedbackBanner)
+        assertEquals(2, alarmScheduler.syncedUnifiedSlots.size)
+    }
+
+    @Test
+    fun scheduleSheetAndApplyScheduleGuardCompletedBagAndInFlightMutation() = runTest(dispatcher) {
+        val spec = CustomScheduleSpec(
+            startDayOffset = 0,
+            dailyTimesMinuteOfDay = listOf(8 * 60, 20 * 60),
+            totalDays = 3,
+        )
+
+        val doneRepo = FakeMedicationRepository(
+            initial = listOf(
+                ActiveMedication(
+                    id = MedicationId("m-done"),
+                    prescriptionId = PrescriptionId("rx-done"),
+                    cardGroupId = CardGroupId("g-done"),
+                    drug = DrugSummary(ItemSeq("i-done"), "완료약"),
+                    schedule = DosageSchedule.AsNeeded,
+                    completedAt = EpochMinute(1_000L),
+                ),
+            ),
+        )
+        val completedVm = BagDetailViewModel(
+            target = BagDetailTarget.CompletedBag(PrescriptionId("rx-done")),
+            medicationRepository = doneRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            clockProvider = FakeClockProvider(),
+            durDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+        completedVm.onIntent(BagDetailIntent.OpenScheduleSheet)
+        completedVm.onIntent(BagDetailIntent.ApplySchedule(spec))
+        advanceUntilIdle()
+        assertEquals(BagDetailSheetState.Hidden, completedVm.state.value.sheetState)
+        assertFalse(completedVm.state.value.alarmEnabled)
+        assertEquals(null, completedVm.state.value.feedbackBanner)
+
+        val gate = CompletableDeferred<Unit>()
+        var scheduleUpdateCalls = 0
+        val baseRepo = FakeMedicationRepository(
+            initial = listOf(
+                ActiveMedication(
+                    id = MedicationId("m-lock"),
+                    prescriptionId = PrescriptionId("rx-lock"),
+                    cardGroupId = CardGroupId("g-lock"),
+                    drug = DrugSummary(ItemSeq("i-lock"), "잠금약"),
+                    schedule = DosageSchedule.AsNeeded,
+                ),
+            ),
+        )
+        val gatedRepo = object : MedicationRepository by baseRepo {
+            override suspend fun updateCardGroupAlarmSchedule(
+                cardGroupId: CardGroupId,
+                alarmEnabled: Boolean,
+                alarmEpochMinutes: List<EpochMinute>,
+                dailyCount: Int,
+                totalDoses: Int,
+                mealRelation: String,
+                scheduleSpec: CustomScheduleSpec?,
+            ) {
+                scheduleUpdateCalls += 1
+                gate.await()
+                baseRepo.updateCardGroupAlarmSchedule(
+                    cardGroupId = cardGroupId,
+                    alarmEnabled = alarmEnabled,
+                    alarmEpochMinutes = alarmEpochMinutes,
+                    dailyCount = dailyCount,
+                    totalDoses = totalDoses,
+                    mealRelation = mealRelation,
+                    scheduleSpec = scheduleSpec,
+                )
+            }
+        }
+        val lockVm = BagDetailViewModel(
+            cardGroupId = CardGroupId("g-lock"),
+            medicationRepository = gatedRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(7 * 60L), hour = 7, minute = 0),
+            durDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+
+        lockVm.onIntent(BagDetailIntent.ApplySchedule(spec))
+        runCurrent()
+        assertTrue(lockVm.state.value.isMutating)
+
+        lockVm.onIntent(BagDetailIntent.OpenScheduleSheet)
+        lockVm.onIntent(BagDetailIntent.ApplySchedule(spec.copy(totalDays = 7)))
+        runCurrent()
+        assertEquals(BagDetailSheetState.Hidden, lockVm.state.value.sheetState)
+        assertEquals(1, scheduleUpdateCalls)
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertFalse(lockVm.state.value.isMutating)
+        assertEquals(1, scheduleUpdateCalls)
+        assertEquals("복용 일정을 설정하고 알람을 켰어요", lockVm.state.value.feedbackBanner)
+    }
 }

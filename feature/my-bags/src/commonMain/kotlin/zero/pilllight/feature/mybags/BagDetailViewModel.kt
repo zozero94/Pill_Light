@@ -135,9 +135,10 @@ class BagDetailViewModel(
                 val nowMin = clockProvider.nowEpochMinutes()
                 val localHm = clockProvider.currentHourMinute()
                 val todayDay = DoseScheduleCalculator.todayLocalEpochDay(nowMin, localHm)
+                val initialSpec = resolveRestoreScheduleSpec(resetStartOffset = !currentState.alarmEnabled)
                 updateState {
                     copy(
-                        sheetState = BagDetailSheetState.EditSchedule,
+                        sheetState = BagDetailSheetState.EditSchedule(initialSpec),
                         todayEpochDay = todayDay,
                         currentMinuteOfDay = localHm.first * 60 + localHm.second,
                     )
@@ -434,6 +435,7 @@ class BagDetailViewModel(
     private fun applyCustomSchedule(spec: CustomScheduleSpec) {
         val activeGroup = target as? BagDetailTarget.ActiveGroup ?: return
         if (currentState.isCompleted) return
+        val wasAlarmEnabled = currentState.alarmEnabled
         launchMutation {
             lastKnownScheduleSpec = spec
             val nowMin = clockProvider.nowEpochMinutes()
@@ -456,7 +458,11 @@ class BagDetailViewModel(
                 copy(
                     savedScheduleSpec = spec,
                     sheetState = BagDetailSheetState.Hidden,
-                    feedbackBanner = "복용 일정을 변경했어요",
+                    feedbackBanner = if (wasAlarmEnabled) {
+                        "복용 일정을 변경했어요"
+                    } else {
+                        "복용 일정을 설정하고 알람을 켰어요"
+                    },
                 )
             }
         }
@@ -591,6 +597,9 @@ class BagDetailViewModel(
                         )
                     }
                 }
+                is BagDetailSheetState.EditSchedule,
+                BagDetailSheetState.SelectFolder,
+                -> if (isCompleted) BagDetailSheetState.Hidden else currentSheet
                 else -> currentSheet
             }
             copy(

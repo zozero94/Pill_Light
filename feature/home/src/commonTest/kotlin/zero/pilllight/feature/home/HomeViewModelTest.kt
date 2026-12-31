@@ -1454,4 +1454,94 @@ class HomeViewModelTest {
         assertEquals(1, mergedCard.bagGroups.size)
         assertTrue(!mergedCard.isMultiBagSlot)
     }
+
+    @Test
+    fun persistsExpandedCardAndBagGroupStatesAcrossPagerSwipesAndReload() = runTest(dispatcher) {
+        val medRepo = FakeMedicationRepository()
+        val now = EpochMinute(20_800L * 1440L + 7 * 60L)
+        val slotA = EpochMinute(20_800L * 1440L + 8 * 60L)
+        val slotB = EpochMinute(20_800L * 1440L + 20 * 60L)
+        medRepo.registerPrescriptionSchedule(
+            medications = (1..4).map { i ->
+                ActiveMedication(
+                    id = MedicationId("o-$i"),
+                    prescriptionId = PrescriptionId("rx-ortho"),
+                    cardGroupId = CardGroupId("g-ortho"),
+                    bagTitle = "정형외과 처방약",
+                    drug = DrugSummary(ItemSeq("o-$i"), "정형약$i"),
+                    schedule = DosageSchedule.Scheduled(2, 2, 2, slotA),
+                )
+            },
+            alarmEpochMinutes = listOf(slotA, slotB),
+        )
+        medRepo.registerPrescriptionSchedule(
+            medications = (1..2).map { i ->
+                ActiveMedication(
+                    id = MedicationId("n-$i"),
+                    prescriptionId = PrescriptionId("rx-internal"),
+                    cardGroupId = CardGroupId("g-internal"),
+                    bagTitle = "내과 처방약",
+                    drug = DrugSummary(ItemSeq("n-$i"), "내과약$i"),
+                    schedule = DosageSchedule.Scheduled(1, 1, 1, slotA),
+                )
+            },
+            alarmEpochMinutes = listOf(slotA),
+        )
+        val vm = HomeViewModel(
+            medicationRepository = medRepo,
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(epochMinutes = now, hour = 7, minute = 0),
+            calendarDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+
+        val cardA = vm.state.value.doseCards.first { it.scheduledAt == slotA }
+        val cardB = vm.state.value.doseCards.first { it.scheduledAt == slotB }
+        assertTrue(cardA.isMultiBagSlot)
+        assertEquals(2, cardA.bagGroups.size)
+        val group0 = cardA.bagGroups[0].id
+        val group1 = cardA.bagGroups[1].id
+
+        vm.onIntent(HomeIntent.ToggleCardDrugsExpanded(cardA.id))
+        vm.onIntent(HomeIntent.ToggleCardDrugsExpanded(cardB.id))
+        vm.onIntent(HomeIntent.ToggleBagGroupExpanded(cardA.id, group0))
+        vm.onIntent(HomeIntent.ToggleBagGroupExpanded(cardA.id, group1))
+        assertTrue(cardA.id in vm.state.value.expandedCardIds)
+        assertTrue(cardB.id in vm.state.value.expandedCardIds)
+        assertEquals(setOf(group0, group1), vm.state.value.expandedBagGroupIdsByCard[cardA.id])
+
+        // group0만 접어도 group1 및 카드 펼침 유지
+        vm.onIntent(HomeIntent.ToggleBagGroupExpanded(cardA.id, group0))
+        assertEquals(setOf(group1), vm.state.value.expandedBagGroupIdsByCard[cardA.id])
+        assertTrue(cardA.id in vm.state.value.expandedCardIds)
+
+        // 페이저 이동, 복용/취소, 재로드 후에도 상태 유지
+        vm.onIntent(HomeIntent.OnPagerCardVisible(cardB.id))
+        advanceUntilIdle()
+        vm.onIntent(HomeIntent.TakeDoseCard(cardA.id))
+        advanceUntilIdle()
+        vm.onIntent(HomeIntent.UndoDoseCard(cardA.id))
+        advanceUntilIdle()
+        vm.onIntent(HomeIntent.Load)
+        advanceUntilIdle()
+        assertTrue(cardA.id in vm.state.value.expandedCardIds)
+        assertEquals(setOf(group1), vm.state.value.expandedBagGroupIdsByCard[cardA.id])
+
+        // 빠른 연타 토글(홀수 3회 -> 반전, 짝수 4회 -> 원복)
+        repeat(3) { vm.onIntent(HomeIntent.ToggleCardDrugsExpanded(cardB.id)) }
+        assertFalse(cardB.id in vm.state.value.expandedCardIds)
+        repeat(4) { vm.onIntent(HomeIntent.ToggleCardDrugsExpanded(cardB.id)) }
+        assertFalse(cardB.id in vm.state.value.expandedCardIds)
+
+        // 마지막 그룹 해제 시 맵 엔트리 제거
+        vm.onIntent(HomeIntent.ToggleBagGroupExpanded(cardA.id, group1))
+        assertTrue(cardA.id !in vm.state.value.expandedBagGroupIdsByCard)
+
+        // 전체 약 삭제(빈 목록) 시 펼침 상태 초기화
+        vm.onIntent(HomeIntent.ToggleBagGroupExpanded(cardA.id, group0))
+        medRepo.clearAllMedicationData()
+        advanceUntilIdle()
+        assertTrue(vm.state.value.expandedCardIds.isEmpty())
+        assertTrue(vm.state.value.expandedBagGroupIdsByCard.isEmpty())
+    }
 }

@@ -63,6 +63,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -264,6 +265,8 @@ data class HomeUiState(
     val calendarMonthLabel: String = "",
     val calendarNotice: String? = null,
     val durBanner: HomeDurBannerUi? = null,
+    val expandedCardIds: Set<DoseCardId> = emptySet(),
+    val expandedBagGroupIdsByCard: Map<DoseCardId, Set<String>> = emptyMap(),
 ) : UiState {
     val primaryMedication: ActiveMedication? get() = activeMedications.firstOrNull()
     val isEmpty: Boolean get() = doseCards.isEmpty()
@@ -293,6 +296,8 @@ sealed interface HomeIntent : UiIntent {
     data class OpenBagDetail(val target: BagDetailTarget) : HomeIntent {
         constructor(cardGroupId: CardGroupId) : this(BagDetailTarget.ActiveGroup(cardGroupId))
     }
+    data class ToggleCardDrugsExpanded(val cardId: DoseCardId) : HomeIntent
+    data class ToggleBagGroupExpanded(val cardId: DoseCardId, val bagGroupId: String) : HomeIntent
 }
 
 sealed interface HomeEffect : UiEffect {
@@ -414,6 +419,27 @@ class HomeViewModel(
             HomeIntent.OpenQuickAdd -> sendEffect(HomeEffect.NavigateToQuickAdd)
             HomeIntent.OpenSettings -> sendEffect(HomeEffect.NavigateToSettings)
             is HomeIntent.OpenBagDetail -> sendEffect(HomeEffect.OpenBagDetail(intent.target))
+            is HomeIntent.ToggleCardDrugsExpanded -> {
+                updateState {
+                    copy(expandedCardIds = expandedCardIds.toggleBounded(intent.cardId))
+                }
+            }
+            is HomeIntent.ToggleBagGroupExpanded -> {
+                updateState {
+                    val current = expandedBagGroupIdsByCard[intent.cardId].orEmpty()
+                    val nextSet = if (intent.bagGroupId in current) {
+                        current - intent.bagGroupId
+                    } else {
+                        current + intent.bagGroupId
+                    }
+                    val nextMap = if (nextSet.isEmpty()) {
+                        expandedBagGroupIdsByCard - intent.cardId
+                    } else {
+                        putBoundedMapEntry(expandedBagGroupIdsByCard, intent.cardId, nextSet)
+                    }
+                    copy(expandedBagGroupIdsByCard = nextMap)
+                }
+            }
         }
     }
 
@@ -528,6 +554,8 @@ class HomeViewModel(
                 calendarMonthLabel = "${selectedDate.year}년 ${selectedDate.month}월",
                 calendarNotice = null,
                 durBanner = durBanner,
+                expandedCardIds = if (cards.isEmpty()) emptySet() else expandedCardIds,
+                expandedBagGroupIdsByCard = if (cards.isEmpty()) emptyMap() else expandedBagGroupIdsByCard,
             )
         }
     }
@@ -1255,6 +1283,44 @@ internal fun orderSlotDrugsAcrossPrescriptions(
 }
 
 internal const val HOME_COLLAPSED_DRUG_LIMIT = DEFAULT_COLLAPSED_DRUG_LIMIT
+private const val MAX_EXPANDED_HOME_ENTRIES = 64
+
+private fun <T> Set<T>.toggleBounded(item: T, maxSize: Int = MAX_EXPANDED_HOME_ENTRIES): Set<T> {
+    if (item in this) return this - item
+    val next = LinkedHashSet<T>(size + 1)
+    val dropCount = (size + 1 - maxSize).coerceAtLeast(0)
+    var skipped = 0
+    for (existing in this) {
+        if (skipped < dropCount) {
+            skipped += 1
+        } else {
+            next.add(existing)
+        }
+    }
+    next.add(item)
+    return next
+}
+
+private fun <K, V> putBoundedMapEntry(
+    map: Map<K, V>,
+    key: K,
+    value: V,
+    maxSize: Int = MAX_EXPANDED_HOME_ENTRIES,
+): Map<K, V> {
+    if (key in map) return map + (key to value)
+    val next = LinkedHashMap<K, V>(map.size + 1)
+    val dropCount = (map.size + 1 - maxSize).coerceAtLeast(0)
+    var skipped = 0
+    for ((existingKey, existingValue) in map) {
+        if (skipped < dropCount) {
+            skipped += 1
+        } else {
+            next[existingKey] = existingValue
+        }
+    }
+    next[key] = value
+    return next
+}
 
 internal fun hiddenDrugCountForHomeCard(totalCount: Int): Int =
     hiddenCollapsedItemCount(totalCount, HOME_COLLAPSED_DRUG_LIMIT)
@@ -1428,6 +1494,12 @@ fun HomeScreen(
                         onTakeCard = { cardId -> onIntent(HomeIntent.TakeDoseCard(cardId)) },
                         onUndoCard = { cardId -> onIntent(HomeIntent.UndoDoseCard(cardId)) },
                         onOpenBagDetail = { target -> onIntent(HomeIntent.OpenBagDetail(target)) },
+                        expandedCardIds = state.expandedCardIds,
+                        expandedBagGroupIdsByCard = state.expandedBagGroupIdsByCard,
+                        onToggleCardExpanded = { cardId -> onIntent(HomeIntent.ToggleCardDrugsExpanded(cardId)) },
+                        onToggleBagGroupExpanded = { cardId, groupId ->
+                            onIntent(HomeIntent.ToggleBagGroupExpanded(cardId, groupId))
+                        },
                         onCardSettled = { cardId -> onIntent(HomeIntent.OnPagerCardVisible(cardId)) },
                         onLoadOlder = { onIntent(HomeIntent.LoadOlderPage) },
                         onLoadNewer = { onIntent(HomeIntent.LoadNewerPage) },
@@ -1478,6 +1550,10 @@ private fun DoseCardsPager(
     onTakeCard: (DoseCardId) -> Unit,
     onUndoCard: (DoseCardId) -> Unit,
     onOpenBagDetail: (BagDetailTarget) -> Unit,
+    expandedCardIds: Set<DoseCardId>,
+    expandedBagGroupIdsByCard: Map<DoseCardId, Set<String>>,
+    onToggleCardExpanded: (DoseCardId) -> Unit,
+    onToggleBagGroupExpanded: (DoseCardId, String) -> Unit,
     onCardSettled: (DoseCardId) -> Unit,
     onLoadOlder: () -> Unit,
     onLoadNewer: () -> Unit,
@@ -1565,14 +1641,22 @@ private fun DoseCardsPager(
                 is DoseActionNotice.DoseUndone ->
                     doseActionNotice.message.takeIf { card.id == doseActionNotice.cardId && card.status != DoseCardStatus.PAST }
             }
+            val isCurrentSettledPage = page == pagerState.settledPage
             DoseSchedulePagerCard(
                 card = card,
-                isCurrentSettledPage = page == pagerState.settledPage,
+                isDrugsExpanded = isCurrentSettledPage && (card.id in expandedCardIds),
+                expandedBagGroupIds = if (isCurrentSettledPage && card.isMultiBagSlot) {
+                    expandedBagGroupIdsByCard[card.id].orEmpty()
+                } else {
+                    emptySet()
+                },
                 isSubmittingDose = isSubmittingDose,
                 actionNotice = cardNotice,
                 onTakeClick = { onTakeCard(card.id) },
                 onUndoClick = { onUndoCard(card.id) },
                 onOpenBagDetail = onOpenBagDetail,
+                onToggleCardExpanded = { onToggleCardExpanded(card.id) },
+                onToggleBagGroupExpanded = { groupId -> onToggleBagGroupExpanded(card.id, groupId) },
                 modifier = Modifier.fillMaxWidth(),
             )
         }
@@ -1595,12 +1679,15 @@ private fun DoseCardsPager(
 @Composable
 private fun DoseSchedulePagerCard(
     card: HomeDoseCard,
-    isCurrentSettledPage: Boolean,
+    isDrugsExpanded: Boolean,
+    expandedBagGroupIds: Set<String>,
     isSubmittingDose: Boolean,
     actionNotice: String?,
     onTakeClick: () -> Unit,
     onUndoClick: () -> Unit,
     onOpenBagDetail: (BagDetailTarget) -> Unit,
+    onToggleCardExpanded: () -> Unit,
+    onToggleBagGroupExpanded: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val isPast = card.status == DoseCardStatus.PAST
@@ -1614,20 +1701,9 @@ private fun DoseSchedulePagerCard(
     val rowBg = if (isPast) YakColors.PastIconBoxBg else YakColors.CardInnerRowBg
     val iconBoxBg = if (isPast) YakColors.CardWhite else YakColors.SafeGreenTintSoft
     val drugTextColor = if (isPast) YakColors.TextSecondary else YakColors.TextPrimary
-    var isDrugsExpanded by rememberSaveable(card.id.value) { mutableStateOf(false) }
-    var expandedBagIds by remember(card.id.value) { mutableStateOf(emptySet<String>()) }
-
-    LaunchedEffect(isCurrentSettledPage) {
-        if (!isCurrentSettledPage) {
-            if (isDrugsExpanded) isDrugsExpanded = false
-            if (expandedBagIds.isNotEmpty()) expandedBagIds = emptySet()
-        }
-    }
-
-    val effectiveExpanded = isDrugsExpanded && isCurrentSettledPage
     val hiddenCount = hiddenDrugCountForHomeCard(card.drugs.size)
-    val visibleDrugs = remember(card.drugs, effectiveExpanded) {
-        visibleDrugsForHomeCard(card.drugs, effectiveExpanded)
+    val visibleDrugs = remember(card.drugs, isDrugsExpanded) {
+        visibleDrugsForHomeCard(card.drugs, isDrugsExpanded)
     }
     val hasDistinctDrugTargets = remember(card.drugs, card.bagDetailTarget) {
         card.drugs.any { it.bagDetailTarget != null && it.bagDetailTarget != card.bagDetailTarget }
@@ -1863,8 +1939,8 @@ private fun DoseSchedulePagerCard(
         // 3. Divider + Multi-bag Summary Rows (Option 2) or Compact Drug List
         if (card.isMultiBagSlot) {
             val hiddenBagCount = hiddenDrugCountForHomeCard(card.bagGroups.size)
-            val visibleBagGroups = remember(card.bagGroups, effectiveExpanded) {
-                visibleCollapsedItems(card.bagGroups, effectiveExpanded, HOME_COLLAPSED_DRUG_LIMIT)
+            val visibleBagGroups = remember(card.bagGroups, isDrugsExpanded) {
+                visibleCollapsedItems(card.bagGroups, isDrugsExpanded, HOME_COLLAPSED_DRUG_LIMIT)
             }
             Box(
                 modifier = Modifier
@@ -1880,7 +1956,7 @@ private fun DoseSchedulePagerCard(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 visibleBagGroups.forEachIndexed { groupIdx, group ->
-                    val isBagExpanded = group.id in expandedBagIds && isCurrentSettledPage
+                    val isBagExpanded = group.id in expandedBagGroupIds
                     val showSummaryLine = group.drugs.size > 1 ||
                         (group.summaryLine.isNotBlank() && group.summaryLine != group.title)
                     Column(
@@ -1966,13 +2042,18 @@ private fun DoseSchedulePagerCard(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(min = 44.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("${YakTestTags.HOME_EXPAND_BAG_GROUP_BTN_PREFIX}${card.id}_$groupIdx")
                                     .clickable(role = Role.Button) {
-                                        expandedBagIds = if (isBagExpanded) {
-                                            expandedBagIds - group.id
+                                        onToggleBagGroupExpanded(group.id)
+                                    }
+                                    .clearAndSetSemantics {
+                                        role = Role.Button
+                                        stateDescription = if (isBagExpanded) "펼쳐짐" else "접힘"
+                                        contentDescription = if (isBagExpanded) {
+                                            "${group.title} 약 목록 접기"
                                         } else {
-                                            expandedBagIds + group.id
+                                            "${group.title} ${group.drugs.size}종 모두 보기"
                                         }
                                     }
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -2024,16 +2105,15 @@ private fun DoseSchedulePagerCard(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 44.dp)
+                            .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .background(if (isPast) YakColors.PastIconBoxBg else YakColors.SafeGreenTint)
                             .testTag("${YakTestTags.HOME_EXPAND_DRUGS_BTN_PREFIX}${card.id}")
-                            .clickable(role = Role.Button) {
-                                isDrugsExpanded = !isDrugsExpanded
-                            }
+                            .clickable(role = Role.Button, onClick = onToggleCardExpanded)
                             .clearAndSetSemantics {
                                 role = Role.Button
-                                contentDescription = if (effectiveExpanded) {
+                                stateDescription = if (isDrugsExpanded) "펼쳐짐" else "접힘"
+                                contentDescription = if (isDrugsExpanded) {
                                     "약봉투 목록 접기"
                                 } else {
                                     "약봉투 ${hiddenBagCount}개 더 보기"
@@ -2043,7 +2123,7 @@ private fun DoseSchedulePagerCard(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = if (effectiveExpanded) "접기 ▴" else "+ ${hiddenBagCount}개 더 보기 ▾",
+                            text = if (isDrugsExpanded) "접기 ▴" else "+ ${hiddenBagCount}개 더 보기 ▾",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
                             color = if (isPast) YakColors.TextSecondary else YakColors.OnSafeGreenTint,
@@ -2121,16 +2201,15 @@ private fun DoseSchedulePagerCard(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 44.dp)
+                            .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .background(if (isPast) YakColors.PastIconBoxBg else YakColors.SafeGreenTint)
                             .testTag("${YakTestTags.HOME_EXPAND_DRUGS_BTN_PREFIX}${card.id}")
-                            .clickable(role = Role.Button) {
-                                isDrugsExpanded = !isDrugsExpanded
-                            }
+                            .clickable(role = Role.Button, onClick = onToggleCardExpanded)
                             .clearAndSetSemantics {
                                 role = Role.Button
-                                contentDescription = if (effectiveExpanded) {
+                                stateDescription = if (isDrugsExpanded) "펼쳐짐" else "접힘"
+                                contentDescription = if (isDrugsExpanded) {
                                     "약 목록 접기"
                                 } else {
                                     "약 ${hiddenCount}종 더 보기"
@@ -2140,7 +2219,7 @@ private fun DoseSchedulePagerCard(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = if (effectiveExpanded) "접기 ▴" else "+ ${hiddenCount}종 더 보기 ▾",
+                            text = if (isDrugsExpanded) "접기 ▴" else "+ ${hiddenCount}종 더 보기 ▾",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
                             color = if (isPast) YakColors.TextSecondary else YakColors.OnSafeGreenTint,

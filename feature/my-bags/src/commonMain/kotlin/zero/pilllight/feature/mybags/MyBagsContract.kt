@@ -207,9 +207,19 @@ internal fun computeDragAutoScrollDeltaPx(
     }
 }
 
+enum class MergeBlockReason {
+    CONTRAINDICATED,
+    MIXED_ALARM,
+}
+
 sealed interface DragHoverState {
     data object None : DragHoverState
-    data class MergeTarget(val targetCardGroupId: CardGroupId, val isBlocked: Boolean) : DragHoverState
+    data class MergeTarget(
+        val targetCardGroupId: CardGroupId,
+        val blockReason: MergeBlockReason? = null,
+    ) : DragHoverState {
+        val isBlocked: Boolean get() = blockReason != null
+    }
     data class ReorderAt(val insertIndex: Int) : DragHoverState
 }
 
@@ -230,6 +240,7 @@ data class MyBagsUiState(
     val sheetState: MyBagsSheetState = MyBagsSheetState.Hidden,
     val dragState: CardDragState = CardDragState.Idle,
     val feedbackBanner: String? = null,
+    val expandedCardTargets: Set<BagDetailTarget> = emptySet(),
 ) : UiState {
     val activeCardCount: Int get() = activeCards.size
     val alarmEnabledCardCount: Int get() = activeCards.count { it.alarmEnabled }
@@ -277,6 +288,7 @@ sealed interface MyBagsIntent : UiIntent {
 
     // Card tap actions
     data class OpenBagDetail(val cardGroupId: CardGroupId) : MyBagsIntent
+    data class ToggleCardExpanded(val target: BagDetailTarget) : MyBagsIntent
 
     // Navigation
     data object NavigateHome : MyBagsIntent

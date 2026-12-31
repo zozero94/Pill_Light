@@ -18,7 +18,7 @@ sealed interface BagDetailSheetState {
     sealed interface ModalSheet : BagDetailSheetState
     data class RenameTitle(val input: String) : ModalSheet
     data object SelectFolder : ModalSheet
-    data object EditSchedule : BagDetailSheetState
+    data class EditSchedule(val initialSpec: CustomScheduleSpec) : BagDetailSheetState
     data class ConfirmDelete(val isCompleted: Boolean) : ModalSheet
     data class ConfirmRemoveDrug(
         val medicationId: MedicationId,
