@@ -9,7 +9,7 @@
 ## 1. Design Philosophy
 
 - **Toss-style One-Click UX:** 1 screen = 1 primary action. Zero unnecessary form inputs. Use a large sticky bottom CTA (`56px` height, `16px` corner radius) and high-contrast scannable cards (`20px` corner radius, `20px` internal padding) with generous whitespace.
-- **Duolingo-style Tactile Motion (Lottie / Compottie KMP):** Reserve a dedicated top-center Hero Motion Slot (`240x110dp` horizontal traffic light ratio) on DUR result and medication-completion screens, plus the horizontal 1-capsule splash (`lottie/splash/yak_signal_splash.json`), rendered via pure-Kotlin `Compottie` with zero watermarks.
+- **Duolingo-style Tactile Motion (Lottie / Compottie KMP):** Reserve a dedicated top-center Hero Motion Slot (`240x110dp` horizontal traffic light ratio) on DUR result and medication-completion screens, plus the horizontal 1-capsule splash (`core/designsystem/src/commonMain/composeResources/files/yak_signal_splash.json`), rendered via pure-Kotlin `Compottie` with zero watermarks.
 
 ---
 
@@ -45,7 +45,7 @@
 ## 4. Layout, Ad & Safety Rules (MVP)
 
 - **Navigation:** 3 tabs (`홈·알리미`, `약봉투 찍기`, `내 약봉투`) on main reminder/bag screens; fullscreen capture and DUR result screens omit the bottom bar.
-- **Hero Motion Slot:** Top-center `240x110dp` horizontal frame reserved for Lottie (`Compottie`) traffic-light and streak animations (`lottie/splash/yak_signal_splash.json` for splash).
-- **Banner Ad Placement:** Fixed bottom `320x50` banner **only** on the daily reminder screen. **Strictly omitted** on the camera capture screen to prevent accidental taps.
+- **Hero Motion Slot:** Top-center `240x110dp` horizontal frame reserved for Lottie (`Compottie`) traffic-light and streak animations (`core/designsystem/src/commonMain/composeResources/files/yak_signal_splash.json` for splash).
+- **Banner Ad Placement:** 1.0.0 launches ad-free on Android & iOS. In 1.0.1, introduce native banner ads on Home/Reminder (fixed bottom), My Bags (fixed bottom), and Monthly Calendar (inline bottom). **Strictly omitted** on camera capture, DUR result, and fullscreen alarm screens.
 - **Medical Disclaimer Footer:** Persistent subtle footer on DUR result screens:
   > 식약처 공공데이터 기반 참고 정보이며, 정확한 복약 지도는 의사·약사와 상담하세요.

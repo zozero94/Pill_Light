@@ -24,7 +24,3 @@
 # 3. Maestro E2E 테스트 실행 (에뮬레이터/시뮬레이터 전용 안전 스크립트)
 ./maestro/run_emulator_only.sh <emulator-XXXX | iOS-Simulator-UDID> maestro/flows/
 ```
-
-## 애니메이션 미리보기
-- 스플래시 Lottie: `lottie/splash/preview.html`
-- 촬영 직후 룰렛 → 상단 전환 프로토타입: `lottie/dur_roulette/flow_preview.html`
