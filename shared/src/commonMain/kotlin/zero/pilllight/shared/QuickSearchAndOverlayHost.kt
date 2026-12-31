@@ -20,7 +20,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.AlertDialog
+import androidx.compose.material.Button
+import androidx.compose.material.ButtonDefaults
 import androidx.compose.material.Text
+import androidx.compose.material.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -85,6 +89,7 @@ internal fun SettingsRouteHost(
     isCurrentRouteActive: Boolean,
     latestCurrentRoute: () -> AppRootRoute,
     openSystemSettings: (SystemSettingsDestination) -> Unit,
+    onRequestNotificationPermission: () -> Unit,
     onRequestCameraPermission: () -> Unit,
     onLaunchDeviceRingtonePicker: (currentUri: String?, onPicked: (String, String) -> Unit) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
@@ -145,6 +150,10 @@ internal fun SettingsRouteHost(
                             params = mapOf("target" to eff.destination.name.lowercase()),
                         )
                         openSystemSettings(eff.destination)
+                    }
+                    SettingsEffect.RequestNotificationPermission -> {
+                        AnalyticsRegistry.current().logEvent("settings_notification_permission_requested")
+                        onRequestNotificationPermission()
                     }
                     SettingsEffect.RequestCameraPermission -> {
                         AnalyticsRegistry.current().logEvent("settings_camera_permission_requested")
@@ -271,6 +280,7 @@ internal fun QuickSearchModalHost(
     backHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit,
     onShowToast: (String, DurSignal?) -> Unit,
     onSetPendingDurMutation: (PendingDurDrugMutation) -> Unit,
+    onEnsureNotificationPermission: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val (sessionId, purpose) = when (modal) {
@@ -317,6 +327,9 @@ internal fun QuickSearchModalHost(
                             onShowToast(durAlertSummary, result.durSignal)
                         }
                         onDismiss()
+                        if (result.scheduledAlarm) {
+                            onEnsureNotificationPermission()
+                        }
                     }
 
                     is DrugSelectionResult.SelectedForScannedBag -> {
@@ -363,6 +376,7 @@ internal fun QuickSearchModalHost(
                                 drugName = eff.drugName,
                                 durSignal = eff.durSignal,
                                 durAlertSummary = eff.durAlertSummary,
+                                scheduledAlarm = eff.scheduledAlarm,
                             ),
                         )
                     }
@@ -473,4 +487,54 @@ internal fun AppToastOverlay(
             }
         }
     }
+}
+
+@Composable
+internal fun AlarmNotificationPermissionDialog(
+    onOpenSettings: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        backgroundColor = YakColors.CardWhite,
+        shape = RoundedCornerShape(20.dp),
+        modifier = Modifier.testTag(YakTestTags.ALARM_NOTIFICATION_PERMISSION_DIALOG),
+        title = {
+            Text(
+                text = "복약 알림 권한이 꺼져 있어요",
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = YakColors.TextPrimary,
+            )
+        },
+        text = {
+            Text(
+                text = "약은 저장됐지만 알림 권한이 꺼져 있어 제시간에 알람이 울리지 않아요. 설정에서 알림을 켜면 예약된 복약 알람을 바로 받을 수 있어요.",
+                fontSize = 14.sp,
+                color = YakColors.TextSecondary,
+                lineHeight = 20.sp,
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = onOpenSettings,
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    backgroundColor = YakColors.SafeGreen,
+                    contentColor = Color.White,
+                ),
+                modifier = Modifier.testTag(YakTestTags.ALARM_NOTIFICATION_PERMISSION_SETTINGS_BTN),
+            ) {
+                Text("알림 설정 열기", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag(YakTestTags.ALARM_NOTIFICATION_PERMISSION_DISMISS_BTN),
+            ) {
+                Text("나중에", color = YakColors.TextSecondary, fontWeight = FontWeight.SemiBold)
+            }
+        },
+    )
 }

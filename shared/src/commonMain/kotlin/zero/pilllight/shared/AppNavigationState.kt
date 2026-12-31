@@ -279,6 +279,12 @@ internal enum class InAppCameraPermissionFlow {
     DENIED_REQUIRES_SETTINGS,
 }
 
+internal enum class InAppNotificationPermissionFlow {
+    IDLE,
+    AWAITING_SYSTEM_RESULT,
+    SETTINGS_DIALOG_VISIBLE,
+}
+
 internal enum class DurResultLogStage {
     WAITING_FOR_SPIN,
     SPINNING_SEEN,

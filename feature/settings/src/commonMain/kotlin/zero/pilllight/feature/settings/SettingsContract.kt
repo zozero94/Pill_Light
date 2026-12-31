@@ -144,6 +144,7 @@ sealed interface SettingsIntent : UiIntent {
 sealed interface SettingsEffect : UiEffect {
     data object NavigateBack : SettingsEffect
     data class OpenSystemSettings(val destination: SystemSettingsDestination) : SettingsEffect
+    data object RequestNotificationPermission : SettingsEffect
     data object RequestCameraPermission : SettingsEffect
     data class LaunchDeviceRingtonePicker(val currentUri: String?) : SettingsEffect
     data class OpenExternalUrl(val url: String) : SettingsEffect

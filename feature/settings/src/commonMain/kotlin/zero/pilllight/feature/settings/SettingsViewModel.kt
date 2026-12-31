@@ -16,6 +16,7 @@ import zero.pilllight.core.model.BatteryOptimizationStatus
 import zero.pilllight.core.model.CameraPermissionStatus
 import zero.pilllight.core.model.ExactAlarmPermissionStatus
 import zero.pilllight.core.model.FullScreenIntentPermissionStatus
+import zero.pilllight.core.model.NotificationPermissionStatus
 import zero.pilllight.core.model.SystemSettingsDestination
 import zero.pilllight.core.model.isSafeExternalWebUrl
 import zero.pilllight.core.mvi.ClockProvider
@@ -144,7 +145,11 @@ class SettingsViewModel(
             }
 
             SettingsIntent.ClickNotificationPermission -> {
-                sendEffect(SettingsEffect.OpenSystemSettings(SystemSettingsDestination.NOTIFICATION_SETTINGS))
+                if (currentState.permissions.notificationPermission is NotificationPermissionStatus.NotDetermined) {
+                    sendEffect(SettingsEffect.RequestNotificationPermission)
+                } else {
+                    sendEffect(SettingsEffect.OpenSystemSettings(SystemSettingsDestination.NOTIFICATION_SETTINGS))
+                }
             }
 
             SettingsIntent.ClickBatteryOptimization -> {

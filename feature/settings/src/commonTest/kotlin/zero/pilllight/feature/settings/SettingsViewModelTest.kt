@@ -35,6 +35,7 @@ import zero.pilllight.core.model.FolderId
 import zero.pilllight.core.model.FullScreenIntentPermissionStatus
 import zero.pilllight.core.model.ItemSeq
 import zero.pilllight.core.model.MedicationId
+import zero.pilllight.core.model.NotificationPermissionStatus
 import zero.pilllight.core.model.PrescriptionId
 import zero.pilllight.core.model.SystemSettingsDestination
 import zero.pilllight.core.model.isSafeExternalWebUrl
@@ -172,6 +173,57 @@ class SettingsViewModelTest {
             ),
         )
         vm.onIntent(SettingsIntent.ClickCameraPermission)
+        vm.onIntent(SettingsIntent.ClickNotificationPermission)
+        assertEquals(
+            SettingsEffect.OpenSystemSettings(SystemSettingsDestination.NOTIFICATION_SETTINGS),
+            vm.effect.first(),
+        )
+    }
+
+    @Test
+    fun clickNotificationPermissionRequestsPromptWhenNotDeterminedAndOpensSettingsOtherwise() = runTest(dispatcher) {
+        val vm = SettingsViewModel(FakeMedicationRepository(), FakeAlarmScheduler())
+        advanceUntilIdle()
+
+        vm.onIntent(
+            SettingsIntent.SyncPlatformEnvironment(
+                permissions = DeviceSettingsPermissions(
+                    notificationGranted = false,
+                    notificationPermission = NotificationPermissionStatus.NotDetermined,
+                ),
+                appVersionName = "1.0.0",
+                privacyPolicyUrl = "",
+            ),
+        )
+        vm.onIntent(SettingsIntent.ClickNotificationPermission)
+        assertEquals(SettingsEffect.RequestNotificationPermission, vm.effect.first())
+
+        vm.onIntent(
+            SettingsIntent.SyncPlatformEnvironment(
+                permissions = DeviceSettingsPermissions(
+                    notificationGranted = false,
+                    notificationPermission = NotificationPermissionStatus.Denied,
+                ),
+                appVersionName = "1.0.0",
+                privacyPolicyUrl = "",
+            ),
+        )
+        vm.onIntent(SettingsIntent.ClickNotificationPermission)
+        assertEquals(
+            SettingsEffect.OpenSystemSettings(SystemSettingsDestination.NOTIFICATION_SETTINGS),
+            vm.effect.first(),
+        )
+
+        vm.onIntent(
+            SettingsIntent.SyncPlatformEnvironment(
+                permissions = DeviceSettingsPermissions(
+                    notificationGranted = true,
+                    notificationPermission = NotificationPermissionStatus.Granted,
+                ),
+                appVersionName = "1.0.0",
+                privacyPolicyUrl = "",
+            ),
+        )
         vm.onIntent(SettingsIntent.ClickNotificationPermission)
         assertEquals(
             SettingsEffect.OpenSystemSettings(SystemSettingsDestination.NOTIFICATION_SETTINGS),

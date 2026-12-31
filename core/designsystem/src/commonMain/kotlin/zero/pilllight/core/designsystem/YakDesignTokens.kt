@@ -239,6 +239,9 @@ object YakColors {
 object YakTestTags {
     const val PERMISSION_ALLOW_BTN = "permission_allow_btn"
     const val PERMISSION_SKIP_BTN = "permission_skip_btn"
+    const val ALARM_NOTIFICATION_PERMISSION_DIALOG = "alarm_notification_permission_dialog"
+    const val ALARM_NOTIFICATION_PERMISSION_SETTINGS_BTN = "alarm_notification_permission_settings_btn"
+    const val ALARM_NOTIFICATION_PERMISSION_DISMISS_BTN = "alarm_notification_permission_dismiss_btn"
 
     const val HOME_TAKE_NOW_BTN = "home_take_now_btn"
     const val HOME_UNDO_DOSE_BTN_PREFIX = "home_undo_dose_btn_"

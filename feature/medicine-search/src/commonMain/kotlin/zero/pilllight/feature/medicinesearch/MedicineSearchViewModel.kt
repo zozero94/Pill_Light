@@ -479,6 +479,7 @@ class MedicineSearchViewModel(
                                             drugName = resolvedDrug.name,
                                             durSignal = durSignal,
                                             durAlertSummary = durAlertSummary,
+                                            scheduledAlarm = purpose.useDailyMorningAlarm,
                                         ),
                                     ),
                                 )
@@ -489,6 +490,7 @@ class MedicineSearchViewModel(
                                     drugName = resolvedDrug.name,
                                     durSignal = durSignal,
                                     durAlertSummary = durAlertSummary,
+                                    scheduledAlarm = purpose.useDailyMorningAlarm,
                                 ),
                             )
                         }

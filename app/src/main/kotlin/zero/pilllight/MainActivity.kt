@@ -29,6 +29,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
@@ -38,6 +39,7 @@ import zero.pilllight.core.model.BatteryOptimizationStatus
 import zero.pilllight.core.model.CameraPermissionStatus
 import zero.pilllight.core.model.ExactAlarmPermissionStatus
 import zero.pilllight.core.model.FullScreenIntentPermissionStatus
+import zero.pilllight.core.model.NotificationPermissionStatus
 import zero.pilllight.core.model.SystemSettingsDestination
 import zero.pilllight.core.model.isSafeExternalWebUrl
 import zero.pilllight.shared.PillLightApp
@@ -45,6 +47,9 @@ import zero.pilllight.shared.PillLightApp
 class MainActivity : ComponentActivity() {
     private var cameraGrantedState by mutableStateOf(false)
     private var notificationGrantedState by mutableStateOf(false)
+    private var notificationPermissionStatusState by mutableStateOf<NotificationPermissionStatus>(
+        NotificationPermissionStatus.NotDetermined,
+    )
     private var batteryOptimizationState by mutableStateOf<BatteryOptimizationStatus>(
         BatteryOptimizationStatus.Restricted,
     )
@@ -88,13 +93,9 @@ class MainActivity : ComponentActivity() {
         setContent {
             val notificationPermissionLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.RequestPermission(),
-            ) { granted ->
+            ) {
                 isRequestingNotificationPermission = false
-                notificationGrantedState = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    granted && NotificationManagerCompat.from(this).areNotificationsEnabled()
-                } else {
-                    NotificationManagerCompat.from(this).areNotificationsEnabled()
-                }
+                refreshNotificationPermissionState()
                 notificationPermissionResultSeq += 1
             }
             val cameraPermissionLauncher = rememberLauncherForActivityResult(
@@ -141,6 +142,7 @@ class MainActivity : ComponentActivity() {
                     initialCameraGranted = cameraGrantedState,
                     cameraSettingsStatus = CameraPermissionStatus.NotApplicable,
                     initialNotificationGranted = notificationGrantedState,
+                    notificationPermissionStatus = notificationPermissionStatusState,
                     batteryOptimizationStatus = batteryOptimizationState,
                     exactAlarmStatus = exactAlarmState,
                     fullScreenIntentStatus = fullScreenIntentState,
@@ -153,13 +155,14 @@ class MainActivity : ComponentActivity() {
                         if (isRequestingNotificationPermission) return@PillLightApp
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             isRequestingNotificationPermission = true
+                            markNotificationPermissionRequestedOnce()
                             runCatching {
                                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                             }.onFailure {
                                 isRequestingNotificationPermission = false
                             }
                         } else {
-                            notificationGrantedState = NotificationManagerCompat.from(this@MainActivity).areNotificationsEnabled()
+                            refreshNotificationPermissionState()
                             notificationPermissionResultSeq += 1
                         }
                     },
@@ -281,10 +284,50 @@ class MainActivity : ComponentActivity() {
 
     private fun refreshPermissionStates() {
         cameraGrantedState = hasCameraPermission()
-        notificationGrantedState = hasNotificationPermission()
+        refreshNotificationPermissionState()
         batteryOptimizationState = readBatteryOptimizationStatus()
         exactAlarmState = AlarmPermissionCompat.exactAlarmStatus(this)
         fullScreenIntentState = AlarmPermissionCompat.fullScreenIntentStatus(this)
+    }
+
+    private fun refreshNotificationPermissionState() {
+        val status = readNotificationPermissionStatus()
+        notificationPermissionStatusState = status
+        notificationGrantedState = status is NotificationPermissionStatus.Granted
+    }
+
+    private fun readNotificationPermissionStatus(): NotificationPermissionStatus {
+        val notificationsEnabled = NotificationManagerCompat.from(this).areNotificationsEnabled()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            return if (notificationsEnabled) {
+                NotificationPermissionStatus.Granted
+            } else {
+                NotificationPermissionStatus.Denied
+            }
+        }
+        val runtimeGranted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+        return when {
+            runtimeGranted && notificationsEnabled -> NotificationPermissionStatus.Granted
+            runtimeGranted && !notificationsEnabled -> NotificationPermissionStatus.Denied
+            ActivityCompat.shouldShowRequestPermissionRationale(this, Manifest.permission.POST_NOTIFICATIONS) ->
+                NotificationPermissionStatus.NotDetermined
+            hasRequestedNotificationPermissionOnce() -> NotificationPermissionStatus.Denied
+            else -> NotificationPermissionStatus.NotDetermined
+        }
+    }
+
+    private fun hasRequestedNotificationPermissionOnce(): Boolean =
+        getSharedPreferences(PERMISSION_PREFS_NAME, MODE_PRIVATE)
+            .getBoolean(KEY_NOTIFICATION_REQUESTED_ONCE, false)
+
+    private fun markNotificationPermissionRequestedOnce() {
+        getSharedPreferences(PERMISSION_PREFS_NAME, MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_NOTIFICATION_REQUESTED_ONCE, true)
+            .apply()
     }
 
     private fun readBatteryOptimizationStatus(): BatteryOptimizationStatus {
@@ -299,15 +342,8 @@ class MainActivity : ComponentActivity() {
     private fun hasCameraPermission(): Boolean =
         ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 
-    private fun hasNotificationPermission(): Boolean {
-        val notificationsEnabled = NotificationManagerCompat.from(this).areNotificationsEnabled()
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.POST_NOTIFICATIONS,
-            ) == PackageManager.PERMISSION_GRANTED && notificationsEnabled
-        } else {
-            notificationsEnabled
-        }
+    companion object {
+        private const val PERMISSION_PREFS_NAME = "pilllight_permission_prefs"
+        private const val KEY_NOTIFICATION_REQUESTED_ONCE = "notification_requested_once"
     }
 }

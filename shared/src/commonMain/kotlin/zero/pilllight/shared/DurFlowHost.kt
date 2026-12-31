@@ -210,6 +210,7 @@ internal fun DurResultRouteHost(
     onOpenAddDrugSearch: (List<BagDrugRef>) -> Unit,
     onOpenReplaceDrugSearch: (DrugSummary, List<BagDrugRef>) -> Unit,
     onClearDurQuickSearch: () -> Unit,
+    onEnsureNotificationPermission: () -> Unit,
 ) {
     val durStoreKey = "dur:$sessionAtEntry"
     val durScopedOwner = remember(routeStores, durStoreKey) {
@@ -326,6 +327,7 @@ internal fun DurResultRouteHost(
                             ),
                         )
                         onNavigateHome()
+                        onEnsureNotificationPermission()
                     }
 
                     is DurResultEffect.NavigateBackToCamera -> {

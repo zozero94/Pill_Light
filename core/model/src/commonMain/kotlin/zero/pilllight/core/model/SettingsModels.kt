@@ -20,6 +20,12 @@ sealed interface BatteryOptimizationStatus {
     data object Restricted : BatteryOptimizationStatus
 }
 
+sealed interface NotificationPermissionStatus {
+    data object NotDetermined : NotificationPermissionStatus
+    data object Granted : NotificationPermissionStatus
+    data object Denied : NotificationPermissionStatus
+}
+
 sealed interface CameraPermissionStatus {
     data object NotApplicable : CameraPermissionStatus
     data object NotDetermined : CameraPermissionStatus
@@ -41,6 +47,8 @@ sealed interface FullScreenIntentPermissionStatus {
 
 data class DeviceSettingsPermissions(
     val notificationGranted: Boolean = false,
+    val notificationPermission: NotificationPermissionStatus =
+        if (notificationGranted) NotificationPermissionStatus.Granted else NotificationPermissionStatus.Denied,
     val cameraPermission: CameraPermissionStatus = CameraPermissionStatus.NotApplicable,
     val batteryOptimization: BatteryOptimizationStatus = BatteryOptimizationStatus.NotApplicable,
     val exactAlarm: ExactAlarmPermissionStatus = ExactAlarmPermissionStatus.NotApplicable,

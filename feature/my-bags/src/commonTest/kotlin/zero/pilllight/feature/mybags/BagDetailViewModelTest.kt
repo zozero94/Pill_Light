@@ -1544,4 +1544,78 @@ class BagDetailViewModelTest {
         assertEquals(1, scheduleUpdateCalls)
         assertEquals("복용 일정을 설정하고 알람을 켰어요", lockVm.state.value.feedbackBanner)
     }
+
+    @Test
+    fun emitsAlarmEnabledEffectOnTurnOnApplyScheduleAndScheduledRestoreOnly() = runTest(dispatcher) {
+        val vitamin = DrugSummary(ItemSeq("1"), "비타민C", IngredientCode("C1"), "아스코르브산", "영양제", "면역")
+        val medRepo = FakeMedicationRepository(
+            initial = listOf(
+                ActiveMedication(
+                    id = MedicationId("m1"),
+                    prescriptionId = PrescriptionId("rx-1"),
+                    drug = vitamin,
+                    schedule = DosageSchedule.Scheduled(
+                        dailyCount = 1,
+                        remainingDoses = 5,
+                        totalDoses = 5,
+                        nextAlarmAt = EpochMinute(1000L),
+                    ),
+                    bagTitle = "비타민",
+                    cardGroupId = CardGroupId("g-1"),
+                ),
+            ),
+        )
+        val vm = BagDetailViewModel(
+            cardGroupId = CardGroupId("g-1"),
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(9 * 60L), hour = 9, minute = 0),
+            alarmScheduler = FakeAlarmScheduler(),
+            durDispatcher = dispatcher,
+        )
+        val effects = mutableListOf<BagDetailEffect>()
+        val collectJob = launch { vm.effect.collect { effects += it } }
+        advanceUntilIdle()
+
+        vm.onIntent(BagDetailIntent.ToggleAlarm(false))
+        advanceUntilIdle()
+        assertEquals(0, effects.count { it == BagDetailEffect.AlarmEnabled })
+
+        vm.onIntent(BagDetailIntent.ToggleAlarm(true))
+        advanceUntilIdle()
+        assertEquals(1, effects.count { it == BagDetailEffect.AlarmEnabled })
+
+        vm.onIntent(
+            BagDetailIntent.ApplySchedule(
+                CustomScheduleSpec(
+                    startDayOffset = 0,
+                    dailyTimesMinuteOfDay = listOf(10 * 60),
+                    totalDays = 3,
+                ),
+            ),
+        )
+        advanceUntilIdle()
+        assertEquals(2, effects.count { it == BagDetailEffect.AlarmEnabled })
+
+        vm.onIntent(BagDetailIntent.CompleteGroup)
+        advanceUntilIdle()
+        collectJob.cancel()
+
+        val completedVm = BagDetailViewModel(
+            target = BagDetailTarget.CompletedBag(PrescriptionId("rx-1")),
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(9 * 60L), hour = 9, minute = 0),
+            alarmScheduler = FakeAlarmScheduler(),
+            durDispatcher = dispatcher,
+        )
+        val restoreEffects = mutableListOf<BagDetailEffect>()
+        val restoreCollectJob = launch { completedVm.effect.collect { restoreEffects += it } }
+        advanceUntilIdle()
+
+        completedVm.onIntent(BagDetailIntent.RestoreCompletedBag)
+        advanceUntilIdle()
+        assertEquals(1, restoreEffects.count { it == BagDetailEffect.AlarmEnabled })
+        restoreCollectJob.cancel()
+    }
 }

@@ -102,6 +102,7 @@ sealed interface BagDetailIntent : UiIntent {
 
 sealed interface BagDetailEffect : UiEffect {
     data object NavigateBack : BagDetailEffect
+    data object AlarmEnabled : BagDetailEffect
     data class OpenAddDrugSearch(val cardGroupId: CardGroupId) : BagDetailEffect
     data class ShowToast(val message: String) : BagDetailEffect
 }

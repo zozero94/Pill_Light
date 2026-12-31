@@ -248,6 +248,7 @@ internal fun BagDetailRouteHost(
     onNavigateReturn: () -> Unit,
     onOpenAddToBagSearch: (CardGroupId) -> Unit,
     onShowToast: (String, DurSignal?) -> Unit,
+    onEnsureNotificationPermission: () -> Unit,
 ) {
     val decodedTarget = decodeBagDetailTarget(selectedBagDetailTargetKey)
     if (decodedTarget == null) {
@@ -304,6 +305,9 @@ internal fun BagDetailRouteHost(
                             if (latestCurrentRoute() == AppRootRoute.BAG_DETAIL) {
                                 onNavigateReturn()
                             }
+                        }
+                        BagDetailEffect.AlarmEnabled -> {
+                            onEnsureNotificationPermission()
                         }
                         is BagDetailEffect.OpenAddDrugSearch -> {
                             AnalyticsRegistry.current().logEvent("bag_detail_add_drug_tapped")

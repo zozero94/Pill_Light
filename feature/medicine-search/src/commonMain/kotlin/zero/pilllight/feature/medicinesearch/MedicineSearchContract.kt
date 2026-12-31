@@ -51,6 +51,7 @@ sealed interface DrugSelectionResult {
         val drugName: String,
         val durSignal: DurSignal = DurSignal.SAFE,
         val durAlertSummary: String? = null,
+        val scheduledAlarm: Boolean = false,
     ) : DrugSelectionResult
     data class SelectedForScannedBag(val drug: DrugSummary) : DrugSelectionResult
     data class Replaced(val targetItemSeq: ItemSeq, val drug: DrugSummary) : DrugSelectionResult
@@ -206,6 +207,7 @@ sealed interface MedicineSearchEffect : UiEffect {
         val drugName: String,
         val durSignal: DurSignal = DurSignal.SAFE,
         val durAlertSummary: String? = null,
+        val scheduledAlarm: Boolean = false,
     ) : MedicineSearchEffect
     data class DrugSelectedForScannedBag(
         override val sessionId: Int,

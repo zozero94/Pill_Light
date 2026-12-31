@@ -77,7 +77,7 @@ class MedicineSearchViewModelTest {
         assertEquals(1, alarmScheduler.syncedUnifiedSlots.size)
         assertEquals(30, alarmScheduler.syncedUnifiedSlots.single().size)
         assertEquals(EpochMinute(32 * 60L), alarmScheduler.syncedUnifiedSlots.single().first())
-        assertEquals(MedicineSearchEffect.DrugAdded(sessionId = 0, drugName = "비타민D"), vm.effect.first())
+        assertEquals(MedicineSearchEffect.DrugAdded(sessionId = 0, drugName = "비타민D", scheduledAlarm = true), vm.effect.first())
     }
 
     @Test
@@ -98,7 +98,7 @@ class MedicineSearchViewModelTest {
 
         val saved = medRepo.getActiveMedications().single()
         assertEquals(FolderId("folder-vit"), saved.folderId)
-        assertEquals(MedicineSearchEffect.DrugAdded(sessionId = 0, drugName = "고려은단 비타민C 1000"), vm.effect.first())
+        assertEquals(MedicineSearchEffect.DrugAdded(sessionId = 0, drugName = "고려은단 비타민C 1000", scheduledAlarm = true), vm.effect.first())
     }
 
     @Test
@@ -232,7 +232,7 @@ class MedicineSearchViewModelTest {
 
         val expectedCompleted = DrugSelectionState.Completed(
             itemSeq = stub.itemSeq,
-            result = DrugSelectionResult.Added(stub.name),
+            result = DrugSelectionResult.Added(stub.name, scheduledAlarm = true),
         )
         assertEquals(expectedCompleted, vm.state.value.selectionState)
         assertTrue(vm.state.value.toLoadingDialogState() is YakLoadingDialogState.Visible)
@@ -244,7 +244,7 @@ class MedicineSearchViewModelTest {
         assertEquals(1, enrichCalls)
         assertEquals(1, medRepo.getActiveMedications().size)
         assertEquals("타이레놀", vm.state.value.query)
-        assertEquals(MedicineSearchEffect.DrugAdded(sessionId = 0, drugName = stub.name), vm.effect.first())
+        assertEquals(MedicineSearchEffect.DrugAdded(sessionId = 0, drugName = stub.name, scheduledAlarm = true), vm.effect.first())
 
         vm.onIntent(MedicineSearchIntent.Close)
         assertEquals(DrugSelectionState.Idle, vm.state.value.selectionState)

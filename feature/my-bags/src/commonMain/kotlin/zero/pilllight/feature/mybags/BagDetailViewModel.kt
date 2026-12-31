@@ -361,6 +361,9 @@ class BagDetailViewModel(
                 medicationRepository.restoreCompletedBag(completedBag.prescriptionId, schedule)
                 syncUpcomingAlarms(nowMin)
             }
+            if (schedule is RestoreBagSchedule.Scheduled) {
+                sendEffect(BagDetailEffect.AlarmEnabled)
+            }
             isNavigatingBack = true
             sendEffect(BagDetailEffect.ShowToast("복용 중 목록으로 되돌렸어요"))
             sendEffect(BagDetailEffect.NavigateBack)
@@ -433,6 +436,7 @@ class BagDetailViewModel(
                 )
                 syncUpcomingAlarms(nowMin)
                 updateState { copy(feedbackBanner = "알람을 다시 켰어요") }
+                sendEffect(BagDetailEffect.AlarmEnabled)
             }
         }
     }
@@ -470,6 +474,7 @@ class BagDetailViewModel(
                     },
                 )
             }
+            sendEffect(BagDetailEffect.AlarmEnabled)
         }
     }
 

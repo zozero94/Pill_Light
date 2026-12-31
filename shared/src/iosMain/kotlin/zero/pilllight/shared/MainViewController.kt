@@ -37,7 +37,9 @@ import platform.UserNotifications.UNAuthorizationOptionAlert
 import platform.UserNotifications.UNAuthorizationOptionBadge
 import platform.UserNotifications.UNAuthorizationOptionSound
 import platform.UserNotifications.UNAuthorizationStatusAuthorized
+import platform.UserNotifications.UNAuthorizationStatusDenied
 import platform.UserNotifications.UNAuthorizationStatusEphemeral
+import platform.UserNotifications.UNAuthorizationStatusNotDetermined
 import platform.UserNotifications.UNAuthorizationStatusProvisional
 import platform.UserNotifications.UNUserNotificationCenter
 import platform.darwin.dispatch_async
@@ -47,6 +49,7 @@ import zero.pilllight.core.model.BatteryOptimizationStatus
 import zero.pilllight.core.model.CameraPermissionStatus
 import zero.pilllight.core.model.DEFAULT_APP_VERSION_NAME
 import zero.pilllight.core.model.EpochMinute
+import zero.pilllight.core.model.NotificationPermissionStatus
 import zero.pilllight.core.model.PendingAlarmAlert
 import zero.pilllight.core.model.SystemSettingsDestination
 import zero.pilllight.core.model.isSafeExternalWebUrl
@@ -143,7 +146,10 @@ fun MainViewController(
             mutableStateOf(readIosCameraPermissionStatus())
         }
         val cameraGranted = cameraSettingsStatus == CameraPermissionStatus.Granted
-        var notificationGranted by remember { mutableStateOf(false) }
+        var notificationStatus by remember {
+            mutableStateOf<NotificationPermissionStatus>(NotificationPermissionStatus.NotDetermined)
+        }
+        val notificationGranted = notificationStatus is NotificationPermissionStatus.Granted
         var notificationPermissionResultSeq by remember { mutableIntStateOf(0) }
         var cameraPermissionResultSeq by remember { mutableIntStateOf(0) }
         var isRequestingNotificationPermission by remember { mutableStateOf(false) }
@@ -154,13 +160,9 @@ fun MainViewController(
                 cameraSettingsStatus = readIosCameraPermissionStatus()
                 UNUserNotificationCenter.currentNotificationCenter()
                     .getNotificationSettingsWithCompletionHandler { settings ->
-                        val granted = settings?.authorizationStatus in setOf(
-                            UNAuthorizationStatusAuthorized,
-                            UNAuthorizationStatusProvisional,
-                            UNAuthorizationStatusEphemeral,
-                        )
+                        val mapped = mapIosNotificationStatus(settings?.authorizationStatus)
                         dispatch_async(dispatch_get_main_queue()) {
-                            notificationGranted = granted
+                            notificationStatus = mapped
                         }
                     }
             }
@@ -198,6 +200,7 @@ fun MainViewController(
             initialCameraGranted = cameraGranted,
             cameraSettingsStatus = cameraSettingsStatus,
             initialNotificationGranted = notificationGranted,
+            notificationPermissionStatus = notificationStatus,
             batteryOptimizationStatus = BatteryOptimizationStatus.NotApplicable,
             supportsSystemRingtonePicker = false,
             supportsFullScreenAlarm = false,
@@ -220,12 +223,31 @@ fun MainViewController(
                 if (isRequestingNotificationPermission) return@PillLightApp
                 isRequestingNotificationPermission = true
                 val center = UNUserNotificationCenter.currentNotificationCenter()
-                val options = UNAuthorizationOptionAlert or UNAuthorizationOptionSound or UNAuthorizationOptionBadge
-                center.requestAuthorizationWithOptions(options) { notifOk, _ ->
-                    dispatch_async(dispatch_get_main_queue()) {
-                        isRequestingNotificationPermission = false
-                        notificationGranted = notifOk
-                        notificationPermissionResultSeq += 1
+                center.getNotificationSettingsWithCompletionHandler { settings ->
+                    val latestStatus = mapIosNotificationStatus(settings?.authorizationStatus)
+                    if (latestStatus != NotificationPermissionStatus.NotDetermined) {
+                        dispatch_async(dispatch_get_main_queue()) {
+                            isRequestingNotificationPermission = false
+                            notificationStatus = latestStatus
+                            notificationPermissionResultSeq += 1
+                        }
+                    } else {
+                        val options = UNAuthorizationOptionAlert or UNAuthorizationOptionSound or UNAuthorizationOptionBadge
+                        center.requestAuthorizationWithOptions(options) { notifOk, _ ->
+                            center.getNotificationSettingsWithCompletionHandler { updatedSettings ->
+                                val mapped = updatedSettings?.authorizationStatus?.let(::mapIosNotificationStatus)
+                                    ?: if (notifOk) {
+                                        NotificationPermissionStatus.Granted
+                                    } else {
+                                        NotificationPermissionStatus.Denied
+                                    }
+                                dispatch_async(dispatch_get_main_queue()) {
+                                    isRequestingNotificationPermission = false
+                                    notificationStatus = mapped
+                                    notificationPermissionResultSeq += 1
+                                }
+                            }
+                        }
                     }
                 }
             },
@@ -293,4 +315,15 @@ private fun readIosCameraPermissionStatus(): CameraPermissionStatus =
         AVAuthorizationStatusRestricted,
         -> CameraPermissionStatus.Denied
         else -> CameraPermissionStatus.Denied
+    }
+
+private fun mapIosNotificationStatus(rawStatus: Long?): NotificationPermissionStatus =
+    when (rawStatus) {
+        UNAuthorizationStatusAuthorized,
+        UNAuthorizationStatusProvisional,
+        UNAuthorizationStatusEphemeral,
+        -> NotificationPermissionStatus.Granted
+        UNAuthorizationStatusNotDetermined -> NotificationPermissionStatus.NotDetermined
+        UNAuthorizationStatusDenied -> NotificationPermissionStatus.Denied
+        else -> NotificationPermissionStatus.Denied
     }
