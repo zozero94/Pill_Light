@@ -306,6 +306,7 @@ fun MainViewController(
             },
             onThemeModeChanged = onThemeModeChanged,
             onDarkSystemBarsChanged = onDarkSystemBarsChanged,
+            enableIosInteractiveSwipeBack = true,
         )
     }
 }

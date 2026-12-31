@@ -38,6 +38,7 @@ import zero.pilllight.shared.di.AppComponent
 @Composable
 internal fun HomeRouteHost(
     appComponent: AppComponent,
+    isUnderlay: Boolean = false,
     onStartBagScan: (MainSubRoute, MainSubRoute?) -> Unit,
     onNavigateToSubRoute: (MainSubRoute) -> Unit,
     onOpenQuickAdd: (FolderId?) -> Unit,
@@ -47,56 +48,62 @@ internal fun HomeRouteHost(
 ) {
     val homeVm: HomeViewModel = viewModel { appComponent.homeViewModelFactory() }
     val homeState by homeVm.state.collectAsState()
-    LaunchedEffect(homeVm) {
-        homeVm.effect.collect { eff ->
-            when (eff) {
-                HomeEffect.NavigateToCamera -> {
-                    AnalyticsRegistry.current().logEvent("home_open_camera")
-                    onStartBagScan(MainSubRoute.HOME, null)
-                }
+    if (!isUnderlay) {
+        LaunchedEffect(homeVm) {
+            homeVm.effect.collect { eff ->
+                when (eff) {
+                    HomeEffect.NavigateToCamera -> {
+                        AnalyticsRegistry.current().logEvent("home_open_camera")
+                        onStartBagScan(MainSubRoute.HOME, null)
+                    }
 
-                HomeEffect.NavigateToMyBags -> {
-                    AnalyticsRegistry.current().logEvent("home_open_my_bags")
-                    onNavigateToSubRoute(MainSubRoute.MY_BAGS)
-                }
+                    HomeEffect.NavigateToMyBags -> {
+                        AnalyticsRegistry.current().logEvent("home_open_my_bags")
+                        onNavigateToSubRoute(MainSubRoute.MY_BAGS)
+                    }
 
-                is HomeEffect.ShowDoseTakenFeedback -> {
-                    AnalyticsRegistry.current().logEvent(
-                        name = "home_dose_taken",
-                        params = mapOf("shifted_alarm" to eff.shiftedAlarm),
-                    )
-                }
+                    is HomeEffect.ShowDoseTakenFeedback -> {
+                        AnalyticsRegistry.current().logEvent(
+                            name = "home_dose_taken",
+                            params = mapOf("shifted_alarm" to eff.shiftedAlarm),
+                        )
+                    }
 
-                HomeEffect.ShowDoseUndoneFeedback -> {
-                    AnalyticsRegistry.current().logEvent("home_dose_undone")
-                }
+                    HomeEffect.ShowDoseUndoneFeedback -> {
+                        AnalyticsRegistry.current().logEvent("home_dose_undone")
+                    }
 
-                HomeEffect.NavigateToQuickAdd -> {
-                    AnalyticsRegistry.current().logEvent("home_quick_add_tapped")
-                    onOpenQuickAdd(null)
-                }
+                    HomeEffect.NavigateToQuickAdd -> {
+                        AnalyticsRegistry.current().logEvent("home_quick_add_tapped")
+                        onOpenQuickAdd(null)
+                    }
 
-                HomeEffect.NavigateToSettings -> {
-                    AnalyticsRegistry.current().logEvent("home_settings_tapped")
-                    onOpenSettings(MainSubRoute.HOME)
-                }
+                    HomeEffect.NavigateToSettings -> {
+                        AnalyticsRegistry.current().logEvent("home_settings_tapped")
+                        onOpenSettings(MainSubRoute.HOME)
+                    }
 
-                is HomeEffect.NavigateToMonthlyCalendar -> {
-                    AnalyticsRegistry.current().logEvent("home_open_monthly_calendar")
-                    onOpenMonthlyCalendar(eff.initialEpochDay)
-                }
+                    is HomeEffect.NavigateToMonthlyCalendar -> {
+                        AnalyticsRegistry.current().logEvent("home_open_monthly_calendar")
+                        onOpenMonthlyCalendar(eff.initialEpochDay)
+                    }
 
-                is HomeEffect.OpenBagDetail -> {
-                    onOpenBagDetail(eff.target, MainSubRoute.HOME)
+                    is HomeEffect.OpenBagDetail -> {
+                        onOpenBagDetail(eff.target, MainSubRoute.HOME)
+                    }
                 }
             }
         }
     }
     HomeScreen(
         state = homeState,
-        onIntent = homeVm::onIntent,
-        bannerSlot = { adModifier ->
-            BannerAdSlotRegistry.current().NativeBannerSlot(NativeAdPlacement.HOME, adModifier)
+        onIntent = if (isUnderlay) ({}) else homeVm::onIntent,
+        bannerSlot = if (isUnderlay) {
+            { _ -> }
+        } else {
+            { adModifier ->
+                BannerAdSlotRegistry.current().NativeBannerSlot(NativeAdPlacement.HOME, adModifier)
+            }
         },
     )
 }
@@ -108,6 +115,7 @@ internal fun MonthlyCalendarRouteHost(
     sessionAtEntry: Int,
     initialEpochDay: Long?,
     isCurrentRouteActive: Boolean,
+    isUnderlay: Boolean = false,
     latestCurrentRoute: () -> AppRootRoute,
     latestBagDetailReturnRoute: () -> MainSubRoute,
     latestCalendarSessionSeq: () -> Int,
@@ -119,16 +127,18 @@ internal fun MonthlyCalendarRouteHost(
     val calendarScopedOwner = remember(routeStores, calendarStoreKey) {
         routeStores.ownerFor(calendarStoreKey)
     }
-    DisposableEffect(routeStores, calendarStoreKey, sessionAtEntry) {
-        onDispose {
-            val keepingForDetail = latestCurrentRoute() == AppRootRoute.BAG_DETAIL &&
-                latestBagDetailReturnRoute() == MainSubRoute.MONTHLY_CALENDAR &&
-                latestCalendarSessionSeq() == sessionAtEntry
-            if (!keepingForDetail &&
-                (latestCurrentRoute() != AppRootRoute.MONTHLY_CALENDAR ||
-                    latestCalendarSessionSeq() != sessionAtEntry)
-            ) {
-                routeStores.clearKey(calendarStoreKey)
+    if (!isUnderlay) {
+        DisposableEffect(routeStores, calendarStoreKey, sessionAtEntry) {
+            onDispose {
+                val keepingForDetail = latestCurrentRoute() == AppRootRoute.BAG_DETAIL &&
+                    latestBagDetailReturnRoute() == MainSubRoute.MONTHLY_CALENDAR &&
+                    latestCalendarSessionSeq() == sessionAtEntry
+                if (!keepingForDetail &&
+                    (latestCurrentRoute() != AppRootRoute.MONTHLY_CALENDAR ||
+                        latestCalendarSessionSeq() != sessionAtEntry)
+                ) {
+                    routeStores.clearKey(calendarStoreKey)
+                }
             }
         }
     }
@@ -142,18 +152,20 @@ internal fun MonthlyCalendarRouteHost(
         }
         val calendarState by calendarVm.state.collectAsState()
 
-        backHandler(isCurrentRouteActive) {
-            onNavigateBackToHome()
-        }
+        if (!isUnderlay) {
+            backHandler(isCurrentRouteActive) {
+                onNavigateBackToHome()
+            }
 
-        LaunchedEffect(calendarVm) {
-            calendarVm.effect.collect { eff ->
-                when (eff) {
-                    MonthlyCalendarEffect.NavigateBack -> {
-                        onNavigateBackToHome()
-                    }
-                    is MonthlyCalendarEffect.OpenBagDetail -> {
-                        onOpenBagDetail(eff.target, MainSubRoute.MONTHLY_CALENDAR)
+            LaunchedEffect(calendarVm) {
+                calendarVm.effect.collect { eff ->
+                    when (eff) {
+                        MonthlyCalendarEffect.NavigateBack -> {
+                            onNavigateBackToHome()
+                        }
+                        is MonthlyCalendarEffect.OpenBagDetail -> {
+                            onOpenBagDetail(eff.target, MainSubRoute.MONTHLY_CALENDAR)
+                        }
                     }
                 }
             }
@@ -161,10 +173,14 @@ internal fun MonthlyCalendarRouteHost(
 
         MonthlyCalendarScreen(
             state = calendarState,
-            onIntent = calendarVm::onIntent,
-            bannerSlot = { adModifier ->
-                BannerAdSlotRegistry.current()
-                    .NativeBannerSlot(NativeAdPlacement.MONTHLY_CALENDAR, adModifier)
+            onIntent = if (isUnderlay) ({}) else calendarVm::onIntent,
+            bannerSlot = if (isUnderlay) {
+                { _ -> }
+            } else {
+                { adModifier ->
+                    BannerAdSlotRegistry.current()
+                        .NativeBannerSlot(NativeAdPlacement.MONTHLY_CALENDAR, adModifier)
+                }
             },
         )
     }
@@ -174,6 +190,7 @@ internal fun MonthlyCalendarRouteHost(
 internal fun MyBagsRouteHost(
     appComponent: AppComponent,
     isCurrentRouteActive: Boolean,
+    isUnderlay: Boolean = false,
     backHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit,
     onNavigateToSubRoute: (MainSubRoute) -> Unit,
     onStartBagScan: (MainSubRoute, MainSubRoute?) -> Unit,
@@ -185,51 +202,57 @@ internal fun MyBagsRouteHost(
     val myBagsVm: MyBagsViewModel = viewModel { appComponent.myBagsViewModelFactory() }
     val myBagsState by myBagsVm.state.collectAsState()
 
-    backHandler(isCurrentRouteActive) {
-        when (myBagsState.sheetState) {
-            is MyBagsSheetState.CreateFolder -> myBagsVm.onIntent(MyBagsIntent.CloseCreateFolderSheet)
-            is MyBagsSheetState.FolderManage -> myBagsVm.onIntent(MyBagsIntent.CloseFolderManageSheet)
-            MyBagsSheetState.Hidden -> onNavigateToSubRoute(MainSubRoute.HOME)
+    if (!isUnderlay) {
+        backHandler(isCurrentRouteActive) {
+            when (myBagsState.sheetState) {
+                is MyBagsSheetState.CreateFolder -> myBagsVm.onIntent(MyBagsIntent.CloseCreateFolderSheet)
+                is MyBagsSheetState.FolderManage -> myBagsVm.onIntent(MyBagsIntent.CloseFolderManageSheet)
+                MyBagsSheetState.Hidden -> onNavigateToSubRoute(MainSubRoute.HOME)
+            }
         }
-    }
 
-    LaunchedEffect(myBagsVm) {
-        myBagsVm.effect.collect { eff ->
-            when (eff) {
-                MyBagsEffect.NavigateToHome -> {
-                    onNavigateToSubRoute(MainSubRoute.HOME)
+        LaunchedEffect(myBagsVm) {
+            myBagsVm.effect.collect { eff ->
+                when (eff) {
+                    MyBagsEffect.NavigateToHome -> {
+                        onNavigateToSubRoute(MainSubRoute.HOME)
+                    }
+
+                    MyBagsEffect.NavigateToCamera -> {
+                        AnalyticsRegistry.current().logEvent("my_bags_open_camera")
+                        onStartBagScan(MainSubRoute.MY_BAGS, null)
+                    }
+
+                    is MyBagsEffect.NavigateToQuickAdd -> {
+                        AnalyticsRegistry.current().logEvent("my_bags_quick_add_tapped")
+                        onOpenQuickAdd(eff.targetFolderId)
+                    }
+
+                    MyBagsEffect.NavigateToSettings -> {
+                        AnalyticsRegistry.current().logEvent("my_bags_settings_tapped")
+                        onOpenSettings(MainSubRoute.MY_BAGS)
+                    }
+
+                    is MyBagsEffect.OpenBagDetail -> {
+                        onOpenBagDetail(eff.target, MainSubRoute.MY_BAGS)
+                    }
+
+                    is MyBagsEffect.ShowToast -> onShowToast(eff.message, null)
                 }
-
-                MyBagsEffect.NavigateToCamera -> {
-                    AnalyticsRegistry.current().logEvent("my_bags_open_camera")
-                    onStartBagScan(MainSubRoute.MY_BAGS, null)
-                }
-
-                is MyBagsEffect.NavigateToQuickAdd -> {
-                    AnalyticsRegistry.current().logEvent("my_bags_quick_add_tapped")
-                    onOpenQuickAdd(eff.targetFolderId)
-                }
-
-                MyBagsEffect.NavigateToSettings -> {
-                    AnalyticsRegistry.current().logEvent("my_bags_settings_tapped")
-                    onOpenSettings(MainSubRoute.MY_BAGS)
-                }
-
-                is MyBagsEffect.OpenBagDetail -> {
-                    onOpenBagDetail(eff.target, MainSubRoute.MY_BAGS)
-                }
-
-                is MyBagsEffect.ShowToast -> onShowToast(eff.message, null)
             }
         }
     }
 
     MyBagsScreen(
         state = myBagsState,
-        onIntent = myBagsVm::onIntent,
-        bannerSlot = { adModifier ->
-            BannerAdSlotRegistry.current()
-                .NativeBannerSlot(NativeAdPlacement.MY_BAGS, adModifier)
+        onIntent = if (isUnderlay) ({}) else myBagsVm::onIntent,
+        bannerSlot = if (isUnderlay) {
+            { _ -> }
+        } else {
+            { adModifier ->
+                BannerAdSlotRegistry.current()
+                    .NativeBannerSlot(NativeAdPlacement.MY_BAGS, adModifier)
+            }
         },
     )
 }
@@ -249,6 +272,7 @@ internal fun BagDetailRouteHost(
     onOpenAddToBagSearch: (CardGroupId) -> Unit,
     onShowToast: (String, DurSignal?) -> Unit,
     onEnsureNotificationPermission: () -> Unit,
+    onSwipeBackBlockedChanged: (Boolean) -> Unit = {},
 ) {
     val decodedTarget = decodeBagDetailTarget(selectedBagDetailTargetKey)
     if (decodedTarget == null) {
@@ -272,6 +296,13 @@ internal fun BagDetailRouteHost(
                 appComponent.bagDetailViewModelFactory(decodedTarget)
             }
             val detailState by detailVm.state.collectAsState()
+            val blocksSwipe = detailState.isSheetVisible || detailState.isMutating
+            val isBagDetailActive = route == currentRoute && !isQuickSearchOpen
+            LaunchedEffect(blocksSwipe, isBagDetailActive) {
+                if (isBagDetailActive) {
+                    onSwipeBackBlockedChanged(blocksSwipe)
+                }
+            }
 
             LaunchedEffect(
                 route,

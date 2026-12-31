@@ -211,6 +211,7 @@ internal fun DurResultRouteHost(
     onOpenReplaceDrugSearch: (DrugSummary, List<BagDrugRef>) -> Unit,
     onClearDurQuickSearch: () -> Unit,
     onEnsureNotificationPermission: () -> Unit,
+    onSwipeBackBlockedChanged: (Boolean) -> Unit = {},
 ) {
     val durStoreKey = "dur:$sessionAtEntry"
     val durScopedOwner = remember(routeStores, durStoreKey) {
@@ -228,6 +229,12 @@ internal fun DurResultRouteHost(
             appComponent.durResultViewModelFactory()
         }
         val durState by durVm.state.collectAsState()
+        val blocksSwipe = durState.isRegisteringAlarms || durState.sheetState != DurSheetState.Hidden
+        LaunchedEffect(blocksSwipe, isCurrentRouteActive) {
+            if (isCurrentRouteActive) {
+                onSwipeBackBlockedChanged(blocksSwipe)
+            }
+        }
         var logStage by remember(durVm) { mutableStateOf(DurResultLogStage.WAITING_FOR_SPIN) }
 
         backHandler(isCurrentRouteActive) {

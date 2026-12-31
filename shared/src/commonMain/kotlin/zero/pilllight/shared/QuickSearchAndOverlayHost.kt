@@ -58,6 +58,7 @@ import zero.pilllight.core.designsystem.YakTestTags
 import zero.pilllight.core.designsystem.yakBottomSystemBarInsets
 import zero.pilllight.core.model.DeviceSettingsPermissions
 import zero.pilllight.core.model.DurSignal
+import zero.pilllight.core.model.PendingAlarmAlert
 import zero.pilllight.core.model.SystemSettingsDestination
 import zero.pilllight.feature.debug.DebugEffect
 import zero.pilllight.feature.debug.DebugIntent
@@ -76,6 +77,7 @@ import zero.pilllight.feature.settings.SettingsDialogState
 import zero.pilllight.feature.settings.SettingsEffect
 import zero.pilllight.feature.settings.SettingsIntent
 import zero.pilllight.feature.settings.SettingsScreen
+import zero.pilllight.feature.settings.SettingsSection
 import zero.pilllight.feature.settings.SettingsSheetState
 import zero.pilllight.feature.settings.SettingsViewModel
 import zero.pilllight.shared.bridge.AnalyticsRegistry
@@ -90,6 +92,7 @@ internal fun SettingsRouteHost(
     privacyPolicyUrl: String,
     isDebugBuild: Boolean,
     isCurrentRouteActive: Boolean,
+    isUnderlay: Boolean = false,
     latestCurrentRoute: () -> AppRootRoute,
     openSystemSettings: (SystemSettingsDestination) -> Unit,
     onRequestNotificationPermission: () -> Unit,
@@ -99,6 +102,7 @@ internal fun SettingsRouteHost(
     backHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit,
     onNavigateBack: () -> Unit,
     onOpenDebugScreen: () -> Unit,
+    onSwipeBackBlockedChanged: (Boolean) -> Unit = {},
 ) {
     val settingsStoreKey = "settings"
     val settingsScopedOwner = remember(routeStores, settingsStoreKey) {
@@ -128,56 +132,68 @@ internal fun SettingsRouteHost(
             )
         }
 
-        backHandler(isCurrentRouteActive) {
-            when {
-                settingsState.dialogState !is SettingsDialogState.Hidden ->
-                    settingsVm.onIntent(SettingsIntent.DismissDialog)
-                settingsState.sheetState !is SettingsSheetState.Hidden ->
-                    settingsVm.onIntent(SettingsIntent.DismissSheet)
-                !settingsState.isResetting ->
-                    settingsVm.onIntent(SettingsIntent.NavigateBack)
+        if (!isUnderlay) {
+            val isSwipeBlocked = settingsState.currentSection != SettingsSection.Root ||
+                settingsState.dialogState !is SettingsDialogState.Hidden ||
+                settingsState.sheetState !is SettingsSheetState.Hidden ||
+                settingsState.isResetting
+            LaunchedEffect(isSwipeBlocked, isCurrentRouteActive) {
+                if (isCurrentRouteActive) {
+                    onSwipeBackBlockedChanged(isSwipeBlocked)
+                }
             }
-        }
 
-        LaunchedEffect(settingsVm) {
-            settingsVm.effect.collect { eff ->
-                when (eff) {
-                    SettingsEffect.NavigateBack -> {
-                        if (latestCurrentRoute() == AppRootRoute.SETTINGS) {
-                            onNavigateBack()
+            backHandler(isCurrentRouteActive) {
+                when {
+                    settingsState.dialogState !is SettingsDialogState.Hidden ->
+                        settingsVm.onIntent(SettingsIntent.DismissDialog)
+                    settingsState.sheetState !is SettingsSheetState.Hidden ->
+                        settingsVm.onIntent(SettingsIntent.DismissSheet)
+                    !settingsState.isResetting ->
+                        settingsVm.onIntent(SettingsIntent.NavigateBack)
+                }
+            }
+
+            LaunchedEffect(settingsVm) {
+                settingsVm.effect.collect { eff ->
+                    when (eff) {
+                        SettingsEffect.NavigateBack -> {
+                            if (latestCurrentRoute() == AppRootRoute.SETTINGS) {
+                                onNavigateBack()
+                            }
                         }
-                    }
-                    is SettingsEffect.OpenSystemSettings -> {
-                        AnalyticsRegistry.current().logEvent(
-                            name = "permission_settings_opened",
-                            params = mapOf("target" to eff.destination.name.lowercase()),
-                        )
-                        openSystemSettings(eff.destination)
-                    }
-                    SettingsEffect.RequestNotificationPermission -> {
-                        AnalyticsRegistry.current().logEvent("settings_notification_permission_requested")
-                        onRequestNotificationPermission()
-                    }
-                    SettingsEffect.RequestCameraPermission -> {
-                        AnalyticsRegistry.current().logEvent("settings_camera_permission_requested")
-                        onRequestCameraPermission()
-                    }
-                    is SettingsEffect.LaunchDeviceRingtonePicker -> {
-                        onLaunchDeviceRingtonePicker(eff.currentUri) { uri, title ->
-                            settingsVm.onIntent(
-                                SettingsIntent.OnDeviceRingtonePicked(
-                                    uri = uri,
-                                    displayName = title,
-                                ),
+                        is SettingsEffect.OpenSystemSettings -> {
+                            AnalyticsRegistry.current().logEvent(
+                                name = "permission_settings_opened",
+                                params = mapOf("target" to eff.destination.name.lowercase()),
                             )
+                            openSystemSettings(eff.destination)
                         }
-                    }
-                    is SettingsEffect.OpenExternalUrl -> {
-                        onOpenExternalUrl(eff.url)
-                    }
-                    SettingsEffect.OpenDebugScreen -> {
-                        if (isDebugBuild) {
-                            onOpenDebugScreen()
+                        SettingsEffect.RequestNotificationPermission -> {
+                            AnalyticsRegistry.current().logEvent("settings_notification_permission_requested")
+                            onRequestNotificationPermission()
+                        }
+                        SettingsEffect.RequestCameraPermission -> {
+                            AnalyticsRegistry.current().logEvent("settings_camera_permission_requested")
+                            onRequestCameraPermission()
+                        }
+                        is SettingsEffect.LaunchDeviceRingtonePicker -> {
+                            onLaunchDeviceRingtonePicker(eff.currentUri) { uri, title ->
+                                settingsVm.onIntent(
+                                    SettingsIntent.OnDeviceRingtonePicked(
+                                        uri = uri,
+                                        displayName = title,
+                                    ),
+                                )
+                            }
+                        }
+                        is SettingsEffect.OpenExternalUrl -> {
+                            onOpenExternalUrl(eff.url)
+                        }
+                        SettingsEffect.OpenDebugScreen -> {
+                            if (isDebugBuild) {
+                                onOpenDebugScreen()
+                            }
                         }
                     }
                 }
@@ -186,7 +202,7 @@ internal fun SettingsRouteHost(
 
         SettingsScreen(
             state = settingsState,
-            onIntent = settingsVm::onIntent,
+            onIntent = if (isUnderlay) ({}) else settingsVm::onIntent,
         )
     }
 }
@@ -285,6 +301,7 @@ internal fun QuickSearchModalHost(
     onSetPendingDurMutation: (PendingDurDrugMutation) -> Unit,
     onEnsureNotificationPermission: () -> Unit,
     onDismiss: () -> Unit,
+    enableIosInteractiveSwipeBack: Boolean = false,
 ) {
     val (sessionId, purpose) = when (modal) {
         QuickSearchModalState.Hidden -> return
@@ -403,18 +420,32 @@ internal fun QuickSearchModalHost(
                 }
             }
         }
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(YakColors.CardWhite)
-                .pointerInput(Unit) { detectTapGestures {} },
-        ) {
-            if (searchState.sessionId == sessionId) {
-                MedicineSearchScreen(
-                    state = searchState,
-                    onIntent = searchVm::onIntent,
-                )
+        val modalContent: @Composable () -> Unit = {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(YakColors.CardWhite)
+                    .pointerInput(Unit) { detectTapGestures {} },
+            ) {
+                if (searchState.sessionId == sessionId) {
+                    MedicineSearchScreen(
+                        state = searchState,
+                        onIntent = searchVm::onIntent,
+                    )
+                }
             }
+        }
+        if (enableIosInteractiveSwipeBack) {
+            IosSwipeBackOverlayBox(
+                sessionKey = sessionId,
+                enabled = searchState.selectionState is DrugSelectionState.Idle &&
+                    !searchState.isManualAddSheetOpen &&
+                    !handledCompletion,
+                onCommitDismiss = { searchVm.onIntent(MedicineSearchIntent.Close) },
+                content = modalContent,
+            )
+        } else {
+            modalContent()
         }
     }
 }
@@ -548,4 +579,65 @@ internal fun AlarmNotificationPermissionDialog(
             }
         },
     )
+}
+
+@Composable
+internal fun PillLightAppOverlays(
+    appComponent: AppComponent,
+    routeStores: RouteViewModelStoreHolder,
+    quickSearchModal: QuickSearchModalState,
+    latestQuickSearchSessionId: () -> Int?,
+    backHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit,
+    onShowToast: (String, DurSignal?) -> Unit,
+    onSetPendingDurMutation: (PendingDurDrugMutation) -> Unit,
+    onEnsureNotificationPermission: () -> Unit,
+    onDismissQuickSearch: () -> Unit,
+    enableIosInteractiveSwipeBack: Boolean,
+    showNotificationPermissionDialog: Boolean,
+    onOpenNotificationSettingsFromDialog: () -> Unit,
+    onDismissNotificationSettingsDialog: () -> Unit,
+    activeToast: AppToastMessage?,
+    retainedToast: AppToastMessage?,
+    onDismissToast: () -> Unit,
+    pendingAlarmSlot: PendingAlarmAlert?,
+    latestPendingAlarmSlot: () -> PendingAlarmAlert?,
+    onConsumePendingAlarmSlot: () -> Unit,
+) {
+    if (quickSearchModal !is QuickSearchModalState.Hidden) {
+        QuickSearchModalHost(
+            appComponent = appComponent,
+            routeStores = routeStores,
+            modal = quickSearchModal,
+            latestQuickSearchSessionId = latestQuickSearchSessionId,
+            backHandler = backHandler,
+            onShowToast = onShowToast,
+            onSetPendingDurMutation = onSetPendingDurMutation,
+            onEnsureNotificationPermission = onEnsureNotificationPermission,
+            onDismiss = onDismissQuickSearch,
+            enableIosInteractiveSwipeBack = enableIosInteractiveSwipeBack,
+        )
+    }
+
+    if (showNotificationPermissionDialog) {
+        AlarmNotificationPermissionDialog(
+            onOpenSettings = onOpenNotificationSettingsFromDialog,
+            onDismiss = onDismissNotificationSettingsDialog,
+        )
+    }
+
+    AppToastOverlay(
+        activeToast = activeToast,
+        retainedToast = retainedToast,
+        onDismiss = onDismissToast,
+    )
+
+    if (pendingAlarmSlot != null) {
+        AlarmAlertOverlayHost(
+            appComponent = appComponent,
+            routeStores = routeStores,
+            pendingAlarmSlot = pendingAlarmSlot,
+            latestPendingAlarmSlot = latestPendingAlarmSlot,
+            onConsumePendingAlarmSlot = onConsumePendingAlarmSlot,
+        )
+    }
 }

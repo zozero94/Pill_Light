@@ -1,6 +1,5 @@
 package zero.pilllight.shared
 
-import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -76,6 +75,7 @@ fun PillLightApp(
     backHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit = { _, _ -> },
     onDarkSystemBarsChanged: ((useDarkBarsForDarkBackground: Boolean) -> Unit)? = null,
     onThemeModeChanged: ((AppThemeMode) -> Unit)? = null,
+    enableIosInteractiveSwipeBack: Boolean = false,
 ) {
     setSingletonImageLoaderFactory { context ->
         ImageLoader.Builder(context)
@@ -135,6 +135,7 @@ fun PillLightApp(
     }
     var previousNotificationGranted by remember { mutableStateOf<Boolean?>(null) }
     var pendingNotificationPermissionAfterToast by remember { mutableStateOf(false) }
+    var suppressNextRouteTransition by remember { mutableStateOf(false) }
 
     val mainSubRoute = MainSubRoute.entries.firstOrNull { it.name == mainSubRouteName } ?: MainSubRoute.HOME
     val safeBagDetailReturnRoute = when (bagDetailReturnRouteName) {
@@ -447,6 +448,7 @@ fun PillLightApp(
     )
 
     LaunchedEffect(currentRoute, safeBagDetailReturnRoute, calendarSessionSeq) {
+        suppressNextRouteTransition = false
         val keepMonthlyCalendarKey = if (
             currentRoute == AppRootRoute.MONTHLY_CALENDAR ||
             (currentRoute == AppRootRoute.BAG_DETAIL && safeBagDetailReturnRoute == MainSubRoute.MONTHLY_CALENDAR)
@@ -496,15 +498,8 @@ fun PillLightApp(
     }
 
     YakTheme(darkTheme = isDarkTheme) {
-        Crossfade(
-            targetState = currentRoute,
-            label = "root_route_crossfade",
-            modifier = if (isQuickSearchOpen || pendingAlarmSlot != null) {
-                Modifier.clearAndSetSemantics { hideFromAccessibility() }
-            } else {
-                Modifier
-            },
-        ) { route ->
+        var swipeBlockedByRoute by remember(currentRoute) { mutableStateOf(false) }
+        val renderRoute: @Composable (AppRootRoute, Boolean) -> Unit = { route, isUnderlay ->
             when (route) {
                 AppRootRoute.SPLASH -> YakSplashScreen(
                     onSplashFinished = { onboardingVm.onIntent(OnboardingIntent.CompleteSplash) },
@@ -528,6 +523,7 @@ fun PillLightApp(
 
                 AppRootRoute.HOME -> HomeRouteHost(
                     appComponent = appComponent,
+                    isUnderlay = isUnderlay,
                     onStartBagScan = { returnRoute, bgRoute -> latestStartBagScan(returnRoute, bgRoute) },
                     onNavigateToSubRoute = { mainSubRouteName = it.name },
                     onOpenQuickAdd = { folderId ->
@@ -558,7 +554,8 @@ fun PillLightApp(
                     routeStores = routeStores,
                     sessionAtEntry = calendarSessionSeq,
                     initialEpochDay = calendarInitialEpochDay,
-                    isCurrentRouteActive = route == currentRoute && !isQuickSearchOpen,
+                    isCurrentRouteActive = !isUnderlay && route == currentRoute && !isQuickSearchOpen,
+                    isUnderlay = isUnderlay,
                     latestCurrentRoute = { latestCurrentRoute },
                     latestBagDetailReturnRoute = { latestBagDetailReturnRoute },
                     latestCalendarSessionSeq = { latestCalendarSessionSeq },
@@ -573,7 +570,8 @@ fun PillLightApp(
 
                 AppRootRoute.MY_BAGS -> MyBagsRouteHost(
                     appComponent = appComponent,
-                    isCurrentRouteActive = route == currentRoute && !isQuickSearchOpen,
+                    isCurrentRouteActive = !isUnderlay && route == currentRoute && !isQuickSearchOpen,
+                    isUnderlay = isUnderlay,
                     backHandler = backHandler,
                     onNavigateToSubRoute = { mainSubRouteName = it.name },
                     onStartBagScan = { returnRoute, bgRoute -> latestStartBagScan(returnRoute, bgRoute) },
@@ -616,6 +614,7 @@ fun PillLightApp(
                     },
                     onShowToast = showAppToast,
                     onEnsureNotificationPermission = ensureNotificationPermissionForAlarm,
+                    onSwipeBackBlockedChanged = { swipeBlockedByRoute = it },
                 )
 
                 AppRootRoute.CAMERA -> CameraRouteHost(
@@ -651,18 +650,14 @@ fun PillLightApp(
                 )
 
                 AppRootRoute.DUR_RESULT -> DurResultRouteHost(
-                    appComponent = appComponent,
-                    routeStores = routeStores,
-                    sessionAtEntry = scanSessionId,
+                    appComponent = appComponent, routeStores = routeStores, sessionAtEntry = scanSessionId,
                     isCurrentRouteActive = route == currentRoute && !isQuickSearchOpen,
                     pendingDurDrugMutation = pendingDurDrugMutation,
                     onConsumePendingDurMutation = { pendingDurDrugMutation = PendingDurDrugMutation.None },
-                    latestCurrentRoute = { latestCurrentRoute },
-                    latestScanSessionId = { latestScanSessionId },
+                    latestCurrentRoute = { latestCurrentRoute }, latestScanSessionId = { latestScanSessionId },
                     latestCameraReturnRoute = { latestCameraReturnRoute },
                     latestStartBagScan = { returnRoute, bgRoute -> latestStartBagScan(returnRoute, bgRoute) },
-                    backHandler = backHandler,
-                    onNavigateHome = { mainSubRouteName = MainSubRoute.HOME.name },
+                    backHandler = backHandler, onNavigateHome = { mainSubRouteName = MainSubRoute.HOME.name },
                     onOpenAddDrugSearch = { existingDrugs ->
                         if (quickSearchModal is QuickSearchModalState.Hidden) {
                             AnalyticsRegistry.current().logEvent("dur_add_drug_tapped")
@@ -690,6 +685,7 @@ fun PillLightApp(
                         }
                     },
                     onEnsureNotificationPermission = ensureNotificationPermissionForAlarm,
+                    onSwipeBackBlockedChanged = { swipeBlockedByRoute = it },
                 )
 
                 AppRootRoute.SETTINGS -> SettingsRouteHost(
@@ -699,7 +695,8 @@ fun PillLightApp(
                     appVersionName = appVersionName,
                     privacyPolicyUrl = privacyPolicyUrl,
                     isDebugBuild = isDebugBuild,
-                    isCurrentRouteActive = route == currentRoute && !isQuickSearchOpen,
+                    isCurrentRouteActive = !isUnderlay && route == currentRoute && !isQuickSearchOpen,
+                    isUnderlay = isUnderlay,
                     latestCurrentRoute = { latestCurrentRoute },
                     openSystemSettings = openSystemSettings,
                     onRequestNotificationPermission = triggerNotificationPermissionRequestOrDialog,
@@ -711,6 +708,7 @@ fun PillLightApp(
                     backHandler = backHandler,
                     onNavigateBack = { mainSubRouteName = latestSettingsReturnRoute.name },
                     onOpenDebugScreen = { mainSubRouteName = MainSubRoute.DEBUG.name },
+                    onSwipeBackBlockedChanged = { swipeBlockedByRoute = it },
                 )
 
                 AppRootRoute.DEBUG -> DebugRouteHost(
@@ -734,54 +732,69 @@ fun PillLightApp(
                 )
             }
         }
-
-        if (quickSearchModal !is QuickSearchModalState.Hidden) {
-            QuickSearchModalHost(
-                appComponent = appComponent,
-                routeStores = routeStores,
-                modal = quickSearchModal,
-                latestQuickSearchSessionId = { latestQuickSearchSessionId },
-                backHandler = backHandler,
-                onShowToast = showAppToast,
-                onSetPendingDurMutation = { pendingDurDrugMutation = it },
-                onEnsureNotificationPermission = ensureNotificationPermissionForAlarm,
-                onDismiss = { quickSearchModal = QuickSearchModalState.Hidden },
-            )
+        val rootModifier = if (isQuickSearchOpen || pendingAlarmSlot != null) {
+            Modifier.clearAndSetSemantics { hideFromAccessibility() }
+        } else {
+            Modifier
         }
-
-        if (notificationPermissionFlow == InAppNotificationPermissionFlow.SETTINGS_DIALOG_VISIBLE &&
-            currentRoute !in listOf(AppRootRoute.SPLASH, AppRootRoute.ONBOARDING) &&
-            pendingAlarmSlot == null
-        ) {
-            AlarmNotificationPermissionDialog(
-                onOpenSettings = {
-                    notificationPermissionFlowName = InAppNotificationPermissionFlow.IDLE.name
-                    AnalyticsRegistry.current().logEvent(
-                        name = "permission_settings_opened",
-                        params = mapOf("target" to "alarm_notification_settings"),
-                    )
-                    openSystemSettings(SystemSettingsDestination.NOTIFICATION_SETTINGS)
-                },
-                onDismiss = {
-                    notificationPermissionFlowName = InAppNotificationPermissionFlow.IDLE.name
-                },
-            )
-        }
-
-        AppToastOverlay(
-            activeToast = activeToast,
-            retainedToast = retainedToast,
-            onDismiss = { activeToast = null },
+        val isBlockedByOverlayOrSheet = isQuickSearchOpen ||
+            pendingAlarmSlot != null ||
+            notificationPermissionFlow == InAppNotificationPermissionFlow.SETTINGS_DIALOG_VISIBLE ||
+            swipeBlockedByRoute
+        PillLightRouteTransitionHost(
+            currentRoute = currentRoute,
+            enableIosInteractiveSwipeBack = enableIosInteractiveSwipeBack,
+            bagDetailReturnRoute = safeBagDetailReturnRoute,
+            settingsReturnRoute = safeSettingsReturnRoute,
+            isBlockedByOverlayOrSheet = isBlockedByOverlayOrSheet,
+            suppressNextRouteTransition = suppressNextRouteTransition,
+            modifier = rootModifier,
+            onCommitSwipeBack = { returnSubRoute ->
+                if (currentRoute == AppRootRoute.DUR_RESULT) {
+                    val tracker = AnalyticsRegistry.current()
+                    tracker.setCustomKey("scan_stage", "dismissed")
+                    tracker.logEvent("dur_dismissed_without_alarm")
+                }
+                if (mainSubRouteName != returnSubRoute.name) {
+                    suppressNextRouteTransition = true
+                    mainSubRouteName = returnSubRoute.name
+                }
+            },
+            renderRoute = renderRoute,
         )
 
-        if (pendingAlarmSlot != null) {
-            AlarmAlertOverlayHost(
-                appComponent = appComponent,
-                routeStores = routeStores,
-                pendingAlarmSlot = pendingAlarmSlot,
-                latestPendingAlarmSlot = { latestPendingAlarmSlot },
-                onConsumePendingAlarmSlot = { currentOnConsumePendingAlarmSlot?.invoke() },
-            )
-        }
+        PillLightAppOverlays(
+            appComponent = appComponent,
+            routeStores = routeStores,
+            quickSearchModal = quickSearchModal,
+            latestQuickSearchSessionId = { latestQuickSearchSessionId },
+            backHandler = backHandler,
+            onShowToast = showAppToast,
+            onSetPendingDurMutation = { pendingDurDrugMutation = it },
+            onEnsureNotificationPermission = ensureNotificationPermissionForAlarm,
+            onDismissQuickSearch = { quickSearchModal = QuickSearchModalState.Hidden },
+            enableIosInteractiveSwipeBack = enableIosInteractiveSwipeBack,
+            showNotificationPermissionDialog =
+                notificationPermissionFlow == InAppNotificationPermissionFlow.SETTINGS_DIALOG_VISIBLE &&
+                    currentRoute !in listOf(AppRootRoute.SPLASH, AppRootRoute.ONBOARDING) &&
+                    pendingAlarmSlot == null,
+            onOpenNotificationSettingsFromDialog = {
+                notificationPermissionFlowName = InAppNotificationPermissionFlow.IDLE.name
+                AnalyticsRegistry.current().logEvent(
+                    name = "permission_settings_opened",
+                    params = mapOf("target" to "alarm_notification_settings"),
+                )
+                openSystemSettings(SystemSettingsDestination.NOTIFICATION_SETTINGS)
+            },
+            onDismissNotificationSettingsDialog = {
+                notificationPermissionFlowName = InAppNotificationPermissionFlow.IDLE.name
+            },
+            activeToast = activeToast,
+            retainedToast = retainedToast,
+            onDismissToast = { activeToast = null },
+            pendingAlarmSlot = pendingAlarmSlot,
+            latestPendingAlarmSlot = { latestPendingAlarmSlot },
+            onConsumePendingAlarmSlot = { currentOnConsumePendingAlarmSlot?.invoke() },
+        )
     }
 }

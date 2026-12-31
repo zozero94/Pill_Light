@@ -3,18 +3,18 @@
 <!-- 덮어쓰기 방식으로 최대 80줄 이내를 유지한다. 최신 커밋 해시는 세션 시작 훅의 git log에 위임한다. -->
 
 - **기준일:** 2026-12-31
-- **현재 단계:** Android R8 릴리즈·iOS Release·Workers 배포, 스토어 문구·이미지 에셋, 알람 FGS 크래시 방어·알림 권한 동선 보강 및 코드 리뷰 9건 수정 완료 → **실기기(`SM-S911N`·`SM-S931N`·iPhone) 최종 확인 및 스토어 제출 단계**
+- **현재 단계:** **1.0.0 양대 스토어 배포 제출 단계** — Android·iOS 사전 설정 완료, iOS 스와이프 뒤로가기(Build 4) + 코드 리뷰 12건 수정 반영, TestFlight `내부 테스트` 및 Android 실기기 2대 설치 완료
 
-## 다음 할 일 (출시 전 점검)
+## 다음 할 일
 
-- [ ] 실기기 최종 확인 (`SM-S911N` 최신 릴리즈 APK, `SM-S931N` Room `v1` 실사용 DB, iPhone 물리 기기) — 스플래시 캡슐 빛반사 제거, DUR 3D 신호등·로띠 전환, 바텀시트 드래그 닫기, 일정 버튼(ON/OFF), 약 검색 로딩 로띠, `싱귤레어정` 재스캔, 권한 꺼짐·개별 채널 OFF 알람 미크래시·알림 권한 요청 동선·토스트 지연, 알람 발화·잠금화면 인증 열람·재부팅 복구 확인
+- [ ] App Store Connect (`6854552480`) — 심사 빌드를 `1.0.0 (4)`로 교체 후 `심사에 추가` → `App Review에 제출` 및 심사 추적
+- [ ] Google Play Console (`4974358293039592167`) — 최신 `app-release.aab` 업로드 및 프로덕션 검토 전송
 - [ ] 라이브 관찰 2건 선택 점검 — `뷁뷂뷃` 0건 검색 시 MFDS 응답 지연(~5.4s)으로 네거티브 캐시 미적용, `프리아정` 검색 시 정확 부분일치 3건만 반환되고 오타 `프리야정` 미포함
 - [ ] 공용 Google Drive 폴더 생성 및 약봉투 사진 업로드 (OCR + 조합별 DUR 자동 검증용; 케이스는 `workers/test/fixtures/dur-regressions.json`에 추가)
-- [ ] Google Play Console 등록 및 최신 `app-release.aab` 업로드 — 개인정보처리방침 URL(`https://zozero94.github.io/Pill_Light/privacy`), 데이터 보안(`1.0.0` 무광고·광고 ID 미사용), 콘텐츠 등급, 아이콘/그래픽/스크린샷 제출 ([STORE_LAUNCH_CHECKLIST.md](./STORE_LAUNCH_CHECKLIST.md))
-- [ ] App Store Connect 등록 및 Xcode `Archive` 업로드 — 개인정보처리방침·지원 URL(`https://zozero94.github.io/Pill_Light/`), 앱 개인정보 보호 4개 항목, iPhone 스크린샷 제출 ([STORE_LAUNCH_CHECKLIST.md](./STORE_LAUNCH_CHECKLIST.md))
 
 ## 최근 완료 (최대 8건)
 
+- `cf9ce75` 코드 리뷰 9건 반영: 채널 검사·SSOT·권한 복구·토스트 지연·다이얼로그 UX 보강
 - `c1517cd` Android·iOS 약 등록·알람 ON·설정 알림 권한 요청 동선 보강 및 재동기화 추가
 - `5dedf81` 알림 권한 꺼짐 상태에서 알람 FGS 시작 크래시 방어 및 교훈 기록
 - `2e46ed6` Room DB 버전 1 초기화·구 마이그레이션 및 fallbackToDestructiveMigration 제거
@@ -22,7 +22,6 @@
 - `e06838a` 미사용 초기 시안·구버전 로띠 산출물 제거 및 문서 링크 정리
 - `c0e01d9` 스플래시 캡슐 껍데기 빛반사 제거 및 진행 현황 갱신
 - `f12754b` 복용 일정 설정 화면 기간·반복 섹션 분리 및 진행 현황 갱신
-- `7a0136e` 주요 ViewModel·DUR 카드 책임 분리 및 상태 경합·초기화 결함 수정
 
 ## 보류 · 운영 결정
 
@@ -30,5 +29,7 @@
 - **1.0.0 무광고 출시 (1.0.1 AdMob 일괄 도입):** 첫 심사 통과와 관리 단순화를 위해 Android·iOS 모두 1.0.0에서 AdMob·`AD_ID` 제거. 승인 후 1.0.1에서 네이티브 배너 일괄 도입 ([ARCHITECTURE.md](./ARCHITECTURE.md))
 - **1차 출시 강제 업데이트 제외:** Apple Guideline 5.6 리젝 방지를 위해 1.1+에서 스토어 공식 API로 대비
 - **강화 알람 B안 도입 보류 (A안 유지):** `USE_FULL_SCREEN_INTENT` 유지
-- **1.1 업데이트 예정:** 다국어 확장 및 Play Integrity / App Attest 도입
+- **1.1.0 업데이트 예정 (백로그):**
+  - iOS 26+ `AlarmKit` 분기 도입 — `@available(iOS 26.0, *)`로 iOS 26 이상 기기에서 무음·집중 모드 우회 및 잠금화면 전체 화면 복약 알람 지원, iOS 26 미만은 기존 `UNUserNotificationCenter` 유지
+  - 다국어 확장 및 Play Integrity / App Attest 도입
 - **2차 배포 분리:** 약사 질문 커뮤니티, 전면/보상형 광고, 추가 DUR 4종 ([PROJECT_SPEC.md](./PROJECT_SPEC.md))
