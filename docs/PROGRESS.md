@@ -30,4 +30,3 @@
 - **강화 알람 B안 도입 보류 (A안 유지):** `USE_FULL_SCREEN_INTENT` 유지
 - **1.1 업데이트 예정:** 다국어 확장 및 Play Integrity / App Attest 도입
 - **2차 배포 분리:** 약사 질문 커뮤니티, 전면/보상형 광고, 추가 DUR 4종 ([PROJECT_SPEC.md](./PROJECT_SPEC.md))
-- **실기기 설치 제한:** `SM-S911N` 설치 금지, `SM-S931N`(및 요청 시 `SM-F776N`) 시리얼 지정 설치만 사용
