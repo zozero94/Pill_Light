@@ -141,12 +141,14 @@ abstract class AppComponent(
         clockProvider: ClockProvider,
         completeAlarmSlotUseCase: CompleteAlarmSlotUseCase,
         resyncUpcomingAlarmsUseCase: ResyncUpcomingAlarmsUseCase,
+        evaluateDurSignalUseCase: EvaluateDurSignalUseCase,
     ): HomeViewModel = HomeViewModel(
         medicationRepository = medicationRepository,
         alarmScheduler = alarmScheduler,
         clockProvider = clockProvider,
         completeAlarmSlotUseCase = completeAlarmSlotUseCase,
         resyncUpcomingAlarmsUseCase = resyncUpcomingAlarmsUseCase,
+        evaluateDurSignalUseCase = evaluateDurSignalUseCase,
     )
 
     @Provides
@@ -183,6 +185,7 @@ abstract class AppComponent(
         clockProvider: ClockProvider,
         alarmScheduler: AlarmScheduler,
         drugCatalogRepository: DrugCatalogRepository,
+        evaluateDurSignalUseCase: EvaluateDurSignalUseCase,
     ): (Int, SearchPurpose) -> MedicineSearchViewModel = { sessionId, purpose ->
         MedicineSearchViewModel(
             searchDrugsUseCase = searchDrugsByChoseongUseCase,
@@ -192,6 +195,7 @@ abstract class AppComponent(
             drugCatalogRepository = drugCatalogRepository,
             purpose = purpose,
             initialSessionId = sessionId,
+            evaluateDurSignalUseCase = evaluateDurSignalUseCase,
         )
     }
 

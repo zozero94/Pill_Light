@@ -34,6 +34,8 @@ class MyBagsViewModel(
 ) : MviViewModel<MyBagsUiState, MyBagsIntent, MyBagsEffect>(MyBagsUiState()) {
 
     private var blockedMergePairs: Set<Pair<CardGroupId, CardGroupId>> = emptySet()
+    private var lastDurCacheKey: List<String>? = null
+    private var lastCautionByCardId: Map<CardGroupId, DurSignal> = emptyMap()
     private var pendingCreatedFolderId: FolderId? = null
     private var isMutating: Boolean = false
 
@@ -397,70 +399,28 @@ class MyBagsViewModel(
             )
         }
 
-        // Pre-compute intra-bag and pairwise cross-card DUR safety & per-card caution badges off the main thread
-        val (blocked, cautionByCardId) = withContext(durDispatcher) {
-            val blockedPairs = mutableSetOf<Pair<CardGroupId, CardGroupId>>()
-            val cautions = mutableMapOf<CardGroupId, Pair<DurSignal, String>>()
-
-            fun recordCaution(cardGroupId: CardGroupId, severity: DurSignal, message: String) {
-                val existing = cautions[cardGroupId]
-                val severityRank = { s: DurSignal ->
-                    when (s) {
-                        DurSignal.DANGER -> 0
-                        DurSignal.WARN -> 1
-                        DurSignal.SAFE -> 2
-                    }
-                }
-                if (existing == null || severityRank(severity) < severityRank(existing.first)) {
-                    cautions[cardGroupId] = severity to message
-                }
+        val durCacheKey = rawActiveCards.flatMap { card ->
+            card.allDrugs.map { drug ->
+                "${card.cardGroupId.value}|${drug.itemSeq.value}|${drug.ingredientCode.value}|${drug.ingredientName}|${drug.efficacyGroup}"
             }
+        }.sorted()
 
-            // Evaluate within each card (e.g., drugs added via BagDetail or merged groups)
-            for (card in rawActiveCards) {
-                if (card.allDrugs.size < 2) continue
-                val intraDur = evaluateDurSignalUseCase(card.allDrugs, emptyList())
-                val intraDanger = intraDur.alerts.firstOrNull { it.severity == DurSignal.DANGER }
-                if (intraDanger != null) {
-                    recordCaution(card.cardGroupId, DurSignal.DANGER, "약봉투 내 병용금기 주의")
-                } else {
-                    val intraWarn = intraDur.alerts.firstOrNull { it.severity == DurSignal.WARN }
-                    if (intraWarn != null) {
-                        recordCaution(card.cardGroupId, DurSignal.WARN, "약봉투 내 성분 중복 주의")
-                    }
-                }
+        val (blocked, cautionByCardId) = if (durCacheKey == lastDurCacheKey) {
+            blockedMergePairs to lastCautionByCardId
+        } else {
+            val summary = withContext(durDispatcher) {
+                evaluateDurSignalUseCase.evaluateActiveGroups(
+                    rawActiveCards.associate { it.cardGroupId to it.allDrugs },
+                )
             }
-
-            for (i in rawActiveCards.indices) {
-                for (j in i + 1 until rawActiveCards.size) {
-                    val a = rawActiveCards[i]
-                    val b = rawActiveCards[j]
-                    val dur = evaluateDurSignalUseCase(a.allDrugs, b.allDrugs)
-                    val crossAlerts = dur.alerts.filterNot { it.isIntraPrescription }
-                    val dangerAlert = crossAlerts.firstOrNull { it.severity == DurSignal.DANGER }
-                    if (dangerAlert != null) {
-                        blockedPairs += (a.cardGroupId to b.cardGroupId)
-                        val bLabel = b.allDrugs.firstOrNull()?.efficacyGroup?.takeIf { it.isNotBlank() }
-                            ?: dangerAlert.conflictingDrugName
-                        val aLabel = a.allDrugs.firstOrNull()?.efficacyGroup?.takeIf { it.isNotBlank() }
-                            ?: dangerAlert.newDrugName
-                        recordCaution(a.cardGroupId, DurSignal.DANGER, "${bLabel}와 함께 복용 주의")
-                        recordCaution(b.cardGroupId, DurSignal.DANGER, "${aLabel}와 함께 복용 주의")
-                    } else {
-                        val warnAlert = crossAlerts.firstOrNull { it.severity == DurSignal.WARN }
-                        if (warnAlert != null) {
-                            recordCaution(a.cardGroupId, DurSignal.WARN, "${warnAlert.conflictingDrugName}와 성분 중복 주의")
-                            recordCaution(b.cardGroupId, DurSignal.WARN, "${warnAlert.newDrugName}와 성분 중복 주의")
-                        }
-                    }
-                }
-            }
-            blockedPairs to cautions.mapValues { it.value.second }
+            lastDurCacheKey = durCacheKey
+            lastCautionByCardId = summary.cautionByGroupId
+            summary.blockedMergePairs to summary.cautionByGroupId
         }
         blockedMergePairs = blocked
 
         val activeCards = rawActiveCards.map { card ->
-            card.copy(cautionBadgeText = cautionByCardId[card.cardGroupId])
+            card.copy(cautionSeverity = cautionByCardId[card.cardGroupId])
         }
 
         val completedCards = completedMeds
@@ -602,7 +562,6 @@ class MyBagsViewModel(
             isCompleted = isCompleted,
             alarmChipText = alarmChipText,
             mealRelation = mealRelation,
-            cautionBadgeText = null,
             folderId = sample.folderId,
             folderName = sample.folderId?.let { folderNameById[it] },
             subGroups = subGroups,

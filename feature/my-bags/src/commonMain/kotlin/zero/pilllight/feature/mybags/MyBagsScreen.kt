@@ -114,6 +114,7 @@ import zero.pilllight.core.designsystem.YakCheckboxIcon
 import zero.pilllight.core.designsystem.YakCloseIconButton
 import zero.pilllight.core.designsystem.YakCollapsingTopBarContainer
 import zero.pilllight.core.designsystem.YakColors
+import zero.pilllight.core.designsystem.YakDurSignalIconBadge
 import zero.pilllight.core.designsystem.YakEmptyCardAction
 import zero.pilllight.core.designsystem.YakEmptyStateCard
 import zero.pilllight.core.designsystem.YakMainTab
@@ -124,6 +125,7 @@ import zero.pilllight.core.designsystem.YakTestTags
 import zero.pilllight.core.designsystem.yakTopSystemBarInsets
 import zero.pilllight.core.model.BagFolder
 import zero.pilllight.core.model.CardGroupId
+import zero.pilllight.core.model.DurSignal
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -1006,14 +1008,6 @@ private fun MyBagCardItem(
                             )
                         }
 
-                        card.cautionBadgeText != null -> {
-                            StatusBadge(
-                                text = "⚠ ${card.cautionBadgeText}",
-                                background = YakColors.WarnYellowTint,
-                                textColor = YakColors.OnWarnYellowTint,
-                            )
-                        }
-
                         card.isMerged -> {
                             StatusBadge(
                                 text = "● 묶음 알람 · ${card.mergedBagCount}종 합침",
@@ -1049,13 +1043,34 @@ private fun MyBagCardItem(
                 }
 
                 Spacer(Modifier.width(8.dp))
-                Text(
-                    text = "상세 ›",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = YakColors.TextMuted,
-                    modifier = Modifier.clearAndSetSemantics {},
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val severity = card.cautionSeverity
+                    if (!card.isCompleted && severity != null && severity in listOf(DurSignal.DANGER, DurSignal.WARN)) {
+                        val cautionA11y = if (severity == DurSignal.DANGER) {
+                            "병용금기 주의"
+                        } else {
+                            "성분 또는 계열 중복 주의"
+                        }
+                        YakDurSignalIconBadge(
+                            severity = severity,
+                            size = 26.dp,
+                            contentDescription = cautionA11y,
+                            modifier = Modifier
+                                .semantics(mergeDescendants = true) {}
+                                .testTag("${YakTestTags.MY_BAGS_DUR_ICON_PREFIX}${card.cardGroupId}"),
+                        )
+                    }
+                    Text(
+                        text = "상세 ›",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = YakColors.TextMuted,
+                        modifier = Modifier.clearAndSetSemantics {},
+                    )
+                }
             }
 
             // Card Title + Alarm Chip
@@ -1110,13 +1125,13 @@ private fun MyBagCardItem(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (hiddenSubCount > 0) {
-                        MyBagExpandHeaderRow(
-                            countLabel = "묶인 약봉투 ${card.subGroups.size}개",
-                            hiddenCount = hiddenSubCount,
-                            unitSuffix = "개",
-                            expanded = effectiveExpanded,
-                            cardGroupId = card.cardGroupId,
-                            onToggle = { isDrugsExpanded = !isDrugsExpanded },
+                        Text(
+                            text = "묶인 약봉투 ${card.subGroups.size}개",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = YakColors.TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     visibleSubGroups.forEach { sub ->
@@ -1181,20 +1196,20 @@ private fun MyBagCardItem(
                             )
                         }
                     }
+                    if (hiddenSubCount > 0) {
+                        MyBagExpandFooterButton(
+                            countLabel = "묶인 약봉투 ${card.subGroups.size}개",
+                            hiddenCount = hiddenSubCount,
+                            unitSuffix = "개",
+                            expanded = effectiveExpanded,
+                            cardGroupId = card.cardGroupId,
+                            onToggle = { isDrugsExpanded = !isDrugsExpanded },
+                        )
+                    }
                 }
             } else {
                 // Secondary status row
-                if (!card.alarmEnabled && !card.isCompleted) {
-                    // 상단 배지가 이미 '알람 없음 · 필요시 복용'을 표시하므로 주의 배지가 있을 때만 보조 문구 표시
-                    if (card.cautionBadgeText != null) {
-                        Text(
-                            text = "알람 꺼짐 · 필요시 복용",
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = YakColors.TextSecondary,
-                        )
-                    }
-                } else {
+                if (card.alarmEnabled || card.isCompleted) {
                     val progressLine = buildList {
                         card.doseProgressText?.takeIf { it.isNotBlank() }?.let(::add)
                         if (card.isCompleted) {
@@ -1232,13 +1247,13 @@ private fun MyBagCardItem(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         if (hiddenDrugCount > 0) {
-                            MyBagExpandHeaderRow(
-                                countLabel = "포함된 약 ${card.allDrugs.size}종",
-                                hiddenCount = hiddenDrugCount,
-                                unitSuffix = "종",
-                                expanded = effectiveExpanded,
-                                cardGroupId = card.cardGroupId,
-                                onToggle = { isDrugsExpanded = !isDrugsExpanded },
+                            Text(
+                                text = "포함된 약 ${card.allDrugs.size}종",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = YakColors.TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                         visibleDrugs.forEach { drug ->
@@ -1273,6 +1288,16 @@ private fun MyBagCardItem(
                                 )
                             }
                         }
+                        if (hiddenDrugCount > 0) {
+                            MyBagExpandFooterButton(
+                                countLabel = "포함된 약 ${card.allDrugs.size}종",
+                                hiddenCount = hiddenDrugCount,
+                                unitSuffix = "종",
+                                expanded = effectiveExpanded,
+                                cardGroupId = card.cardGroupId,
+                                onToggle = { isDrugsExpanded = !isDrugsExpanded },
+                            )
+                        }
                     }
                 }
             }
@@ -1281,7 +1306,7 @@ private fun MyBagCardItem(
 }
 
 @Composable
-private fun MyBagExpandHeaderRow(
+private fun MyBagExpandFooterButton(
     countLabel: String,
     hiddenCount: Int,
     unitSuffix: String,
@@ -1289,45 +1314,32 @@ private fun MyBagExpandHeaderRow(
     cardGroupId: CardGroupId,
     onToggle: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 44.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(YakColors.SafeGreenTint)
+            .testTag("${YakTestTags.MY_BAGS_EXPAND_DRUGS_BTN_PREFIX}$cardGroupId")
+            .clickable(role = Role.Button, onClick = onToggle)
+            .clearAndSetSemantics {
+                role = Role.Button
+                stateDescription = if (expanded) "펼쳐짐" else "접힘"
+                contentDescription = if (expanded) {
+                    "${countLabel} 목록 접기"
+                } else {
+                    "${countLabel}, ${hiddenCount}${unitSuffix} 더 보기"
+                }
+            }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = countLabel,
-            fontSize = 12.5.sp,
+            text = if (expanded) "접기 ▴" else "+ ${hiddenCount}${unitSuffix} 더 보기 ▾",
+            fontSize = 13.sp,
             fontWeight = FontWeight.Bold,
-            color = YakColors.TextSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
+            color = YakColors.OnSafeGreenTint,
         )
-        Box(
-            modifier = Modifier
-                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .testTag("${YakTestTags.MY_BAGS_EXPAND_DRUGS_BTN_PREFIX}$cardGroupId")
-                .clickable(role = Role.Button, onClick = onToggle)
-                .clearAndSetSemantics {
-                    role = Role.Button
-                    stateDescription = if (expanded) "펼쳐짐" else "접힘"
-                    contentDescription = if (expanded) {
-                        "${countLabel} 목록 접기"
-                    } else {
-                        "${countLabel}, ${hiddenCount}${unitSuffix} 더 보기"
-                    }
-                }
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = if (expanded) "접기 ▴" else "+ ${hiddenCount}${unitSuffix} 더 보기 ▾",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                color = YakColors.OnSafeGreenTint,
-            )
-        }
     }
 }
 

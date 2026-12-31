@@ -19,6 +19,9 @@ import zero.pilllight.core.model.CardGroupId
 import zero.pilllight.core.model.CustomScheduleSpec
 import zero.pilllight.core.model.DosageSchedule
 import zero.pilllight.core.model.DrugSummary
+import zero.pilllight.core.model.DurAlert
+import zero.pilllight.core.model.DurAlertType
+import zero.pilllight.core.model.DurSignal
 import zero.pilllight.core.model.EpochMinute
 import zero.pilllight.core.model.IngredientCode
 import zero.pilllight.core.model.ItemSeq
@@ -1334,5 +1337,50 @@ class BagDetailViewModelTest {
         vm.onIntent(BagDetailIntent.ToggleAlarm(true))
         advanceUntilIdle()
         assertTrue(vm.state.value.isUnlimited)
+    }
+
+    @Test
+    fun keepsAllOverlappingDurAlertsSortedAndDeduplicatesExactVerbatimDuplicates() = runTest(dispatcher) {
+        val clarithromycin = DrugSummary(ItemSeq("1"), "클래리시드정250mg", IngredientCode("D000373"), "클래리트로마이신", "항생제", "감염")
+        val lipitor = DrugSummary(ItemSeq("2"), "리피토정10mg", IngredientCode("D000100"), "아토르바스타틴", "고지혈증", "지질저하")
+        val tylenol = DrugSummary(ItemSeq("3"), "타이레놀8시간이알서방정", IngredientCode("INGR_ACET"), "아세트아미노펜", "해열진통", "해열")
+        val panpyrin = DrugSummary(ItemSeq("4"), "판피린티정", IngredientCode("INGR_ACET"), "아세트아미노펜", "감기약", "종합감기")
+        val seospen = DrugSummary(ItemSeq("5"), "써스펜이알서방정", IngredientCode("INGR_ACET"), "아세트아미노펜", "해열진통", "해열")
+
+        val catalog = FakeDrugCatalogRepository(
+            contraindications = setOf(IngredientCode("D000373") to IngredientCode("D000100")),
+        )
+        val medRepo = FakeMedicationRepository(
+            initial = listOf(
+                ActiveMedication(MedicationId("m1"), clarithromycin, DosageSchedule.AsNeeded, prescriptionId = PrescriptionId("rx-1"), cardGroupId = CardGroupId("g-1")),
+                ActiveMedication(MedicationId("m2"), tylenol, DosageSchedule.AsNeeded, prescriptionId = PrescriptionId("rx-1"), cardGroupId = CardGroupId("g-1")),
+                ActiveMedication(MedicationId("m3"), seospen, DosageSchedule.AsNeeded, prescriptionId = PrescriptionId("rx-1"), cardGroupId = CardGroupId("g-1")),
+                ActiveMedication(MedicationId("m4"), lipitor, DosageSchedule.AsNeeded, prescriptionId = PrescriptionId("rx-2"), cardGroupId = CardGroupId("g-2")),
+                ActiveMedication(MedicationId("m5"), panpyrin, DosageSchedule.AsNeeded, prescriptionId = PrescriptionId("rx-3"), cardGroupId = CardGroupId("g-3")),
+            ),
+        )
+        val vm = BagDetailViewModel(
+            cardGroupId = CardGroupId("g-1"),
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(catalog),
+            clockProvider = FakeClockProvider(),
+            durDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+
+        val alerts = vm.state.value.durAlerts
+        assertEquals(4, alerts.size)
+        assertEquals(DurSignal.DANGER, alerts.first().severity)
+        assertEquals(DurAlertType.CONTRAINDICATION, alerts.first().type)
+        assertFalse(alerts.first().isIntraPrescription)
+        assertTrue(alerts.all { it.reason.isNotBlank() })
+        assertEquals(1, alerts.count(DurAlert::isIntraPrescription))
+        assertEquals(3, alerts.count { !it.isIntraPrescription })
+
+        val withDuplicate = listOf(alerts.first(), alerts.first(), alerts.last())
+        val deduped = deduplicateDurAlertsForDisplay(withDuplicate)
+        assertEquals(2, deduped.size)
+        assertEquals(alerts.first(), deduped[0])
+        assertEquals(alerts.last(), deduped[1])
     }
 }

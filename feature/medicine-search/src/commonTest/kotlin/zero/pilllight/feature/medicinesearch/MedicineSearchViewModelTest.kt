@@ -4,6 +4,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -166,7 +167,7 @@ class MedicineSearchViewModelTest {
     @Test
     fun twoCharQueryReturnsMixedMedicineAndSupplementResults() = runTest(dispatcher) {
         val mixed = listOf(
-            DrugSummary(ItemSeq("202100001"), "비타펜정 500mg", IngredientCode("MFDS_202100001"), "아세트아미노펜", "", "해열진통제"),
+            DrugSummary(ItemSeq("202199999"), "비타펜정 500mg", IngredientCode("MFDS_202199999"), "아세트아미노펜", "", "해열진통제"),
             DrugSummary(ItemSeq("HTFS_100"), "고려은단 비타민C", IngredientCode("HTFS_100"), "고려은단", "영양제", "항산화"),
             DrugSummary(ItemSeq("v1"), "비타민D", IngredientCode("INGR_VITD"), "비타민D", "영양제", "뼈 건강"),
         )
@@ -183,7 +184,7 @@ class MedicineSearchViewModelTest {
         advanceUntilIdle()
 
         val results = vm.state.value.contentState as MedicineSearchContentState.Results
-        assertEquals(listOf(ItemSeq("v1"), ItemSeq("202100001"), ItemSeq("HTFS_100")), results.items.map { it.itemSeq })
+        assertEquals(listOf(ItemSeq("v1"), ItemSeq("202199999"), ItemSeq("HTFS_100")), results.items.map { it.itemSeq })
     }
 
     @Test
@@ -1209,5 +1210,82 @@ class MedicineSearchViewModelTest {
         vm.onIntent(MedicineSearchIntent.ResetSession(sessionId = 31, purpose = SearchPurpose.AddMedication()))
         assertEquals(ManualAddSheetState.Hidden, vm.state.value.manualAddSheet)
         assertEquals(31, vm.state.value.sessionId)
+    }
+
+    @Test
+    fun addingConflictingMedicationSeparatelyEmitsDurWarningSummary() = runTest(dispatcher) {
+        val medRepo = FakeMedicationRepository()
+        medRepo.registerPrnMedication(
+            ActiveMedication(
+                id = MedicationId("ex-1"),
+                prescriptionId = PrescriptionId("rx-ex-1"),
+                drug = DrugSummary(ItemSeq("1"), "모렘정", zero.pilllight.core.model.IngredientCode("D000297"), "돔페리돈"),
+                schedule = DosageSchedule.AsNeeded,
+            ),
+        )
+        val clari = DrugSummary(ItemSeq("2"), "클래리시드정", zero.pilllight.core.model.IngredientCode("D000373"), "클래리트로마이신")
+        val catalog = FakeDrugCatalogRepository(
+            drugs = listOf(clari),
+            contraindications = setOf(
+                zero.pilllight.core.model.IngredientCode("D000297") to zero.pilllight.core.model.IngredientCode("D000373"),
+            ),
+        )
+        val vm = MedicineSearchViewModel(
+            searchDrugsUseCase = SearchDrugsByChoseongUseCase(catalog),
+            medicationRepository = medRepo,
+            clockProvider = FakeClockProvider(),
+            drugCatalogRepository = catalog,
+            evaluateDurSignalUseCase = zero.pilllight.domain.usecase.EvaluateDurSignalUseCase(catalog),
+        )
+        vm.onIntent(MedicineSearchIntent.AddDrug(clari))
+        advanceUntilIdle()
+
+        val addedEffect = vm.effect.first() as MedicineSearchEffect.DrugAdded
+        assertEquals(zero.pilllight.core.model.DurSignal.DANGER, addedEffect.durSignal)
+        assertTrue(addedEffect.durAlertSummary?.contains("모렘정") == true)
+    }
+
+    @Test
+    fun addingToBagAlsoEmitsDurWarningAndSkipsHealForManualDrugs() = runTest(dispatcher) {
+        val medRepo = FakeMedicationRepository()
+        medRepo.registerPrnMedication(
+            ActiveMedication(
+                id = MedicationId("ex-1"),
+                prescriptionId = PrescriptionId("rx-ex-1"),
+                cardGroupId = CardGroupId("g-1"),
+                drug = DrugSummary(ItemSeq("1"), "모렘정", zero.pilllight.core.model.IngredientCode("D000297"), "돔페리돈"),
+                schedule = DosageSchedule.AsNeeded,
+            ),
+        )
+        medRepo.registerPrnMedication(
+            ActiveMedication(
+                id = MedicationId("ex-2"),
+                prescriptionId = PrescriptionId("rx-ex-2"),
+                cardGroupId = CardGroupId("g-2"),
+                drug = DrugSummary(ItemSeq("200"), "오래된약", zero.pilllight.core.model.IngredientCode("MFDS_200"), "성분"),
+                schedule = DosageSchedule.AsNeeded,
+            ),
+        )
+        val clari = DrugSummary(ItemSeq("2"), "클래리시드정", zero.pilllight.core.model.IngredientCode("D000373"), "클래리트로마이신")
+        val catalog = FakeDrugCatalogRepository(
+            drugs = listOf(clari),
+            contraindications = setOf(
+                zero.pilllight.core.model.IngredientCode("D000297") to zero.pilllight.core.model.IngredientCode("D000373"),
+            ),
+        )
+        val vm = MedicineSearchViewModel(
+            searchDrugsUseCase = SearchDrugsByChoseongUseCase(catalog),
+            medicationRepository = medRepo,
+            clockProvider = FakeClockProvider(),
+            drugCatalogRepository = catalog,
+            purpose = SearchPurpose.AddToBag(CardGroupId("g-1")),
+            evaluateDurSignalUseCase = zero.pilllight.domain.usecase.EvaluateDurSignalUseCase(catalog),
+        )
+        vm.onIntent(MedicineSearchIntent.AddDrug(clari))
+        advanceUntilIdle()
+
+        val addedEffect = vm.effect.first() as MedicineSearchEffect.DrugAdded
+        assertEquals(zero.pilllight.core.model.DurSignal.DANGER, addedEffect.durSignal)
+        assertTrue(addedEffect.durAlertSummary?.contains("모렘정") == true)
     }
 }

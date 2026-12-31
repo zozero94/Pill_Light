@@ -71,10 +71,15 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import zero.pilllight.core.designsystem.PillThumbnail
 import zero.pilllight.core.designsystem.YakAnimatedBottomSheet
 import zero.pilllight.core.designsystem.YakCloseIconButton
@@ -93,6 +98,8 @@ import zero.pilllight.core.model.CardGroupId
 import zero.pilllight.core.model.DosageSchedule
 import zero.pilllight.core.model.DrugOrigin
 import zero.pilllight.core.model.DrugSummary
+import zero.pilllight.core.model.DurAlertType
+import zero.pilllight.core.model.DurSignal
 import zero.pilllight.core.model.FolderId
 import zero.pilllight.core.model.ItemSeq
 import zero.pilllight.core.model.MedicationId
@@ -107,12 +114,14 @@ import zero.pilllight.domain.repository.AlarmScheduler
 import zero.pilllight.domain.repository.DrugCatalogRepository
 import zero.pilllight.domain.repository.MedicationRepository
 import zero.pilllight.domain.usecase.ChoseongMatcher
+import zero.pilllight.domain.usecase.EvaluateDurSignalUseCase
 import zero.pilllight.domain.usecase.SearchDrugsByChoseongUseCase
 import zero.pilllight.domain.usecase.isDuplicateDrugFields
 import zero.pilllight.domain.usecase.isDuplicateDrugInBag
 
 private const val MAX_DISPLAY_RESULTS = 20
 private const val MAX_QUERY_LENGTH = 40
+private const val MAX_BACKGROUND_HEAL_COUNT = 3
 
 private val NoticeCardShape = RoundedCornerShape(12.dp)
 private val ResultCardShape = RoundedCornerShape(14.dp)
@@ -153,7 +162,11 @@ sealed interface SearchPurpose {
 }
 
 sealed interface DrugSelectionResult {
-    data class Added(val drugName: String) : DrugSelectionResult
+    data class Added(
+        val drugName: String,
+        val durSignal: DurSignal = DurSignal.SAFE,
+        val durAlertSummary: String? = null,
+    ) : DrugSelectionResult
     data class SelectedForScannedBag(val drug: DrugSummary) : DrugSelectionResult
     data class Replaced(val targetItemSeq: ItemSeq, val drug: DrugSummary) : DrugSelectionResult
 }
@@ -303,7 +316,12 @@ sealed interface MedicineSearchIntent : UiIntent {
 
 sealed interface MedicineSearchEffect : UiEffect {
     val sessionId: Int
-    data class DrugAdded(override val sessionId: Int, val drugName: String) : MedicineSearchEffect
+    data class DrugAdded(
+        override val sessionId: Int,
+        val drugName: String,
+        val durSignal: DurSignal = DurSignal.SAFE,
+        val durAlertSummary: String? = null,
+    ) : MedicineSearchEffect
     data class DrugSelectedForScannedBag(
         override val sessionId: Int,
         val drug: DrugSummary,
@@ -324,11 +342,13 @@ class MedicineSearchViewModel(
     private val drugCatalogRepository: DrugCatalogRepository? = null,
     purpose: SearchPurpose = SearchPurpose.AddMedication(),
     initialSessionId: Int = 0,
+    private val evaluateDurSignalUseCase: EvaluateDurSignalUseCase? = null,
 ) : MviViewModel<MedicineSearchUiState, MedicineSearchIntent, MedicineSearchEffect>(
     initialState = MedicineSearchUiState(sessionId = initialSessionId, purpose = purpose),
 ) {
 
     private var searchJob: Job? = null
+    private val failedHealItemSeqs = mutableSetOf<ItemSeq>()
     private var addJob: Job? = null
 
     init {
@@ -624,6 +644,8 @@ class MedicineSearchViewModel(
                     }
 
                     is SearchPurpose.AddToBag -> {
+                        val existingActiveMeds = medicationRepository.getActiveMedications()
+                            .filter { !it.isCompleted }
                         when (
                             medicationRepository.addDrugToCardGroup(
                                 cardGroupId = purpose.cardGroupId,
@@ -631,18 +653,31 @@ class MedicineSearchViewModel(
                             )
                         ) {
                             AddDrugToBagOutcome.Added -> {
+                                val (durSignal, durAlertSummary) = evaluateDurAndHealForAddedDrug(
+                                    resolvedDrug = resolvedDrug,
+                                    existingActiveMeds = existingActiveMeds,
+                                )
                                 if (currentState.sessionId == capturedSessionId) {
                                     updateState {
                                         copy(
                                             manualAddSheet = ManualAddSheetState.Hidden,
                                             selectionState = DrugSelectionState.Completed(
                                                 itemSeq = originalDrug.itemSeq,
-                                                result = DrugSelectionResult.Added(resolvedDrug.name),
+                                                result = DrugSelectionResult.Added(
+                                                    drugName = resolvedDrug.name,
+                                                    durSignal = durSignal,
+                                                    durAlertSummary = durAlertSummary,
+                                                ),
                                             ),
                                         )
                                     }
                                     sendEffect(
-                                        MedicineSearchEffect.DrugAdded(capturedSessionId, resolvedDrug.name),
+                                        MedicineSearchEffect.DrugAdded(
+                                            sessionId = capturedSessionId,
+                                            drugName = resolvedDrug.name,
+                                            durSignal = durSignal,
+                                            durAlertSummary = durAlertSummary,
+                                        ),
                                     )
                                 }
                             }
@@ -667,6 +702,14 @@ class MedicineSearchViewModel(
                     }
 
                     is SearchPurpose.AddMedication -> {
+                        val existingActiveMeds = medicationRepository.getActiveMedications()
+                            .filter { !it.isCompleted }
+                        val (durSignal, durAlertSummary) = evaluateDurAndHealForAddedDrug(
+                            resolvedDrug = resolvedDrug,
+                            existingActiveMeds = existingActiveMeds,
+                        )
+                        if (currentState.sessionId != capturedSessionId) return@launch
+
                         val seq = ++processAddSeq
                         val suffix = Random.nextInt(1000, 10000)
                         val nowMin = clockProvider.nowEpochMinutes()
@@ -726,11 +769,22 @@ class MedicineSearchViewModel(
                                     manualAddSheet = ManualAddSheetState.Hidden,
                                     selectionState = DrugSelectionState.Completed(
                                         itemSeq = originalDrug.itemSeq,
-                                        result = DrugSelectionResult.Added(resolvedDrug.name),
+                                        result = DrugSelectionResult.Added(
+                                            drugName = resolvedDrug.name,
+                                            durSignal = durSignal,
+                                            durAlertSummary = durAlertSummary,
+                                        ),
                                     ),
                                 )
                             }
-                            sendEffect(MedicineSearchEffect.DrugAdded(capturedSessionId, resolvedDrug.name))
+                            sendEffect(
+                                MedicineSearchEffect.DrugAdded(
+                                    sessionId = capturedSessionId,
+                                    drugName = resolvedDrug.name,
+                                    durSignal = durSignal,
+                                    durAlertSummary = durAlertSummary,
+                                ),
+                            )
                         }
                     }
                 }
@@ -748,6 +802,92 @@ class MedicineSearchViewModel(
                 }
             }
         }
+    }
+
+    private suspend fun evaluateDurAndHealForAddedDrug(
+        resolvedDrug: DrugSummary,
+        existingActiveMeds: List<ActiveMedication>,
+    ): Pair<DurSignal, String?> {
+        val evaluator = evaluateDurSignalUseCase ?: return DurSignal.SAFE to null
+        if (existingActiveMeds.isEmpty()) return DurSignal.SAFE to null
+
+        val healedByItemSeq = HashMap<ItemSeq, DrugSummary>()
+        val catalog = drugCatalogRepository
+        if (resolvedDrug.isMfdsVerified && catalog != null) {
+            val healCandidates = existingActiveMeds
+                .filter { med ->
+                    med.drug.isMfdsVerified &&
+                        med.drug.ingredientCode.value.startsWith("MFDS_") &&
+                        med.drug.itemSeq !in failedHealItemSeqs
+                }
+                .distinctBy { it.drug.itemSeq }
+                .take(MAX_BACKGROUND_HEAL_COUNT)
+
+            if (healCandidates.isNotEmpty()) {
+                val results = withTimeoutOrNull(3.seconds) {
+                    coroutineScope {
+                        healCandidates.map { med ->
+                            async {
+                                val healed = try {
+                                    catalog.enrichDrugForRegistration(med.drug)
+                                } catch (ce: CancellationException) {
+                                    throw ce
+                                } catch (_: Throwable) {
+                                    med.drug
+                                }
+                                med to healed
+                            }
+                        }.awaitAll()
+                    }
+                }.orEmpty()
+
+                val attemptedSeqs = healCandidates.map { it.drug.itemSeq }.toSet()
+                val succeededSeqs = mutableSetOf<ItemSeq>()
+                for ((med, healed) in results) {
+                    val stillUnresolved = healed.ingredientCode.value.startsWith("MFDS_")
+                    if (!stillUnresolved && healed != med.drug) {
+                        succeededSeqs += med.drug.itemSeq
+                        healedByItemSeq[med.drug.itemSeq] = healed
+                        try {
+                            medicationRepository.updateMedication(med.copy(drug = healed))
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Throwable) {
+                            // Best-effort heal must not block registration
+                        }
+                    } else if (!stillUnresolved) {
+                        succeededSeqs += med.drug.itemSeq
+                    }
+                }
+                failedHealItemSeqs.addAll(attemptedSeqs - succeededSeqs)
+            }
+        }
+
+        val refreshedExistingDrugs = existingActiveMeds.map { med ->
+            healedByItemSeq[med.drug.itemSeq] ?: med.drug
+        }
+        val durCheck = try {
+            evaluator(listOf(resolvedDrug), refreshedExistingDrugs)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        }
+        val topAlert = durCheck?.alerts?.firstOrNull()
+        val durSignal = durCheck?.overallSignal ?: DurSignal.SAFE
+        val durAlertSummary = if (topAlert != null) {
+            when {
+                topAlert.severity == DurSignal.DANGER ->
+                    "주의: '${topAlert.conflictingDrugName}'와(과) 병용금기 조합이에요"
+                topAlert.type == DurAlertType.EFFICACY_DUPLICATE ->
+                    "주의: '${topAlert.conflictingDrugName}'와(과) 같은 계열 약이에요"
+                else ->
+                    "주의: '${topAlert.conflictingDrugName}'와(과) 성분이 겹쳐요"
+            }
+        } else {
+            null
+        }
+        return durSignal to durAlertSummary
     }
 
     private fun rejectIfAlreadyInScannedBag(

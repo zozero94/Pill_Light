@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.defaultMinSize
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -85,6 +87,7 @@ import zero.pilllight.core.designsystem.YakBottomNavBar
 import zero.pilllight.core.designsystem.YakCheckBadgeIcon
 import zero.pilllight.core.designsystem.YakCollapsingTopBarContainer
 import zero.pilllight.core.designsystem.YakColors
+import zero.pilllight.core.designsystem.YakDurSignalIconBadge
 import zero.pilllight.core.designsystem.YakEmptyCardAction
 import zero.pilllight.core.designsystem.YakEmptyStateCard
 import zero.pilllight.core.designsystem.YakMainTab
@@ -97,6 +100,8 @@ import zero.pilllight.core.model.CalendarDaySummary
 import zero.pilllight.core.model.CardGroupId
 import zero.pilllight.core.model.DoseScheduleStatus
 import zero.pilllight.core.model.DoseTimelineSlot
+import zero.pilllight.core.model.DurAlertType
+import zero.pilllight.core.model.DurSignal
 import zero.pilllight.core.model.EpochDay
 import zero.pilllight.core.model.EpochMinute
 import zero.pilllight.core.model.ItemSeq
@@ -115,6 +120,7 @@ import zero.pilllight.domain.repository.AlarmScheduler
 import zero.pilllight.domain.repository.MedicationRepository
 import zero.pilllight.domain.usecase.CalendarStatsCalculator
 import zero.pilllight.domain.usecase.CompleteAlarmSlotUseCase
+import zero.pilllight.domain.usecase.EvaluateDurSignalUseCase
 import zero.pilllight.domain.usecase.ResyncUpcomingAlarmsUseCase
 import zero.pilllight.domain.usecase.DEFAULT_COLLAPSED_DRUG_LIMIT
 import zero.pilllight.domain.usecase.formatCombinedBagTitle
@@ -199,6 +205,23 @@ data class HomeDrugItem(
         }
 }
 
+data class HomeDoseBagGroup(
+    val id: String,
+    val title: String,
+    val drugs: List<HomeDrugItem>,
+    val bagDetailTarget: BagDetailTarget?,
+) {
+    val primaryThumbnailUrl: String?
+        get() = drugs.firstNotNullOfOrNull { it.pillImageUrl }
+
+    val summaryLine: String
+        get() = when {
+            drugs.isEmpty() -> ""
+            drugs.size == 1 -> drugs.first().name
+            else -> "${drugs.first().name} 외 ${drugs.size - 1}종"
+        }
+}
+
 data class HomeDoseCard(
     val id: DoseCardId,
     val status: DoseCardStatus,
@@ -212,6 +235,15 @@ data class HomeDoseCard(
     val bagDetailTarget: BagDetailTarget? = null,
     val bagTitle: String = "",
     val localEpochDay: EpochDay? = null,
+    val bagGroups: List<HomeDoseBagGroup> = emptyList(),
+) {
+    val isMultiBagSlot: Boolean get() = bagGroups.size >= 2
+}
+
+data class HomeDurBannerUi(
+    val severity: DurSignal,
+    val title: String,
+    val targetBag: BagDetailTarget,
 )
 
 data class HomeUiState(
@@ -231,6 +263,7 @@ data class HomeUiState(
     val selectedEpochDay: EpochDay? = null,
     val calendarMonthLabel: String = "",
     val calendarNotice: String? = null,
+    val durBanner: HomeDurBannerUi? = null,
 ) : UiState {
     val primaryMedication: ActiveMedication? get() = activeMedications.firstOrNull()
     val isEmpty: Boolean get() = doseCards.isEmpty()
@@ -288,6 +321,7 @@ class HomeViewModel(
         CompleteAlarmSlotUseCase(medicationRepository, alarmScheduler),
     private val resyncUpcomingAlarmsUseCase: ResyncUpcomingAlarmsUseCase =
         ResyncUpcomingAlarmsUseCase(medicationRepository, alarmScheduler),
+    private val evaluateDurSignalUseCase: EvaluateDurSignalUseCase? = null,
 ) : MviViewModel<HomeUiState, HomeIntent, HomeEffect>(HomeUiState()) {
 
     private var loadedSlots: List<DoseTimelineSlot> = emptyList()
@@ -300,6 +334,8 @@ class HomeViewModel(
     private var calendarWeekGeneration: Long = 0L
     private var lastStreakCacheKey: Pair<Long, EpochDay>? = null
     private var lastStreakValue: Int = 0
+    private var lastDurCacheKey: List<String>? = null
+    private var lastDurBannerValue: HomeDurBannerUi? = null
     private var preservedFocusMinute: EpochMinute? = null
 
     init {
@@ -471,6 +507,7 @@ class HomeViewModel(
             }
             computed
         }
+        val durBanner = computeHomeDurBanner(list)
         if (generation != windowGeneration) return
         val selectedDate = epochDayToCivilDate(selectedDay.value)
 
@@ -490,8 +527,46 @@ class HomeViewModel(
                 selectedEpochDay = selectedDay,
                 calendarMonthLabel = "${selectedDate.year}년 ${selectedDate.month}월",
                 calendarNotice = null,
+                durBanner = durBanner,
             )
         }
+    }
+
+    private suspend fun computeHomeDurBanner(medications: List<ActiveMedication>): HomeDurBannerUi? {
+        val evaluator = evaluateDurSignalUseCase ?: return null
+        val activeMeds = medications.filter { !it.isCompleted }
+        if (activeMeds.size < 2) {
+            lastDurCacheKey = null
+            lastDurBannerValue = null
+            return null
+        }
+        val cacheKey = activeMeds.map { med ->
+            "${med.effectiveCardGroupId.value}|${med.drug.itemSeq.value}|${med.drug.ingredientCode.value}|${med.drug.ingredientName}|${med.drug.efficacyGroup}"
+        }.sorted()
+        if (cacheKey == lastDurCacheKey) return lastDurBannerValue
+
+        val computed = withContext(calendarDispatcher) {
+            val grouped = activeMeds
+                .groupBy(ActiveMedication::effectiveCardGroupId)
+                .mapValues { (_, meds) -> meds.map(ActiveMedication::drug) }
+            val summary = evaluator.evaluateActiveGroups(grouped)
+            val topGroupId = summary.topAlertGroupId ?: return@withContext null
+            val topAlert = summary.topAlert ?: return@withContext null
+            val target = BagDetailTarget.ActiveGroup(topGroupId)
+            val title = when {
+                topAlert.severity == DurSignal.DANGER -> "함께 드시면 안 되는 약이 있어요"
+                topAlert.type == DurAlertType.EFFICACY_DUPLICATE -> "같은 계열 약이 겹쳐요"
+                else -> "성분이 겹치는 약이 있어요"
+            }
+            HomeDurBannerUi(
+                severity = topAlert.severity,
+                title = title,
+                targetBag = target,
+            )
+        }
+        lastDurCacheKey = cacheKey
+        lastDurBannerValue = computed
+        return computed
     }
 
     private suspend fun loadWeeklyWindowSummaries(
@@ -1022,6 +1097,11 @@ class HomeViewModel(
                 prescriptionIds = distinctRxIds,
                 medsByPrescription = medsByRx,
             )
+            val bagGroups = buildDoseBagGroups(
+                slot = slot,
+                prescriptionOrder = distinctRxIds,
+                medsByRx = medsByRx,
+            )
 
             HomeDoseCard(
                 id = DoseCardId("slot-${slot.scheduledAt}"),
@@ -1040,6 +1120,7 @@ class HomeViewModel(
                     todayEpochDay = todayEpochDay,
                     todayStart = todayStart,
                 ),
+                bagGroups = bagGroups,
             )
         }
     }
@@ -1051,6 +1132,58 @@ internal fun resolveMedicationDetailTarget(med: ActiveMedication): BagDetailTarg
     } else {
         BagDetailTarget.ActiveGroup(med.effectiveCardGroupId)
     }
+
+internal fun buildDoseBagGroups(
+    slot: DoseTimelineSlot,
+    prescriptionOrder: List<PrescriptionId>,
+    medsByRx: Map<PrescriptionId, List<ActiveMedication>>,
+): List<HomeDoseBagGroup> {
+    val rxByTarget = LinkedHashMap<BagDetailTarget, MutableList<PrescriptionId>>()
+    for (rxId in prescriptionOrder) {
+        val rxMeds = medsByRx[rxId].orEmpty()
+        if (rxMeds.isEmpty()) continue
+        val target = resolveMedicationDetailTarget(rxMeds.first())
+        rxByTarget.getOrPut(target) { mutableListOf() }.add(rxId)
+    }
+    return rxByTarget.map { (target, groupRxIds) ->
+        val title = formatCombinedBagTitle(
+            prescriptionIds = groupRxIds,
+            medsByPrescription = medsByRx,
+        )
+        val groupItemSeqs = groupRxIds
+            .flatMap { medsByRx[it].orEmpty() }
+            .map { it.drug.itemSeq }
+            .toSet()
+        val matchedDrugs = slot.drugs
+            .filter { it.itemSeq in groupItemSeqs }
+            .distinctBy { it.itemSeq }
+            .map {
+                HomeDrugItem(
+                    name = it.name,
+                    pillImageUrl = it.pillImageUrl,
+                    bagDetailTarget = target,
+                )
+            }
+        val drugs = matchedDrugs.ifEmpty {
+            groupRxIds
+                .flatMap { medsByRx[it].orEmpty() }
+                .distinctBy { it.drug.itemSeq }
+                .map {
+                    HomeDrugItem(
+                        name = it.drug.name,
+                        pillImageUrl = it.drug.pillImageUrl,
+                        bagDetailTarget = target,
+                    )
+                }
+        }
+        HomeDoseBagGroup(
+            id = target.storageKey,
+            title = title.ifBlank { drugs.firstOrNull()?.name.orEmpty() },
+            drugs = drugs,
+            bagDetailTarget = target,
+        )
+    }
+}
 
 internal fun orderSlotDrugsAcrossPrescriptions(
     slot: DoseTimelineSlot,
@@ -1204,6 +1337,57 @@ fun HomeScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp),
                 )
+
+                val durBanner = state.durBanner
+                if (durBanner != null) {
+                    val isDanger = durBanner.severity == DurSignal.DANGER
+                    val bg = if (isDanger) YakColors.DangerRedTint else YakColors.WarnYellowTint
+                    val ink = if (isDanger) YakColors.OnDangerRedTint else YakColors.OnWarnYellowTint
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(bg)
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = "약봉투 상세에서 확인",
+                            ) {
+                                onIntent(HomeIntent.OpenBagDetail(durBanner.targetBag))
+                            }
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                            .testTag(YakTestTags.HOME_DUR_BANNER),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            YakDurSignalIconBadge(
+                                severity = durBanner.severity,
+                                size = 24.dp,
+                            )
+                            Text(
+                                text = durBanner.title,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = ink,
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "확인 ›",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = ink,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.clearAndSetSemantics {},
+                        )
+                    }
+                }
 
                 if (state.isEmpty) {
                     val hasPrnMedications = state.activeMedications.isNotEmpty()
@@ -1431,10 +1615,12 @@ private fun DoseSchedulePagerCard(
     val iconBoxBg = if (isPast) YakColors.CardWhite else YakColors.SafeGreenTintSoft
     val drugTextColor = if (isPast) YakColors.TextSecondary else YakColors.TextPrimary
     var isDrugsExpanded by rememberSaveable(card.id.value) { mutableStateOf(false) }
+    var expandedBagIds by remember(card.id.value) { mutableStateOf(emptySet<String>()) }
 
     LaunchedEffect(isCurrentSettledPage) {
-        if (!isCurrentSettledPage && isDrugsExpanded) {
-            isDrugsExpanded = false
+        if (!isCurrentSettledPage) {
+            if (isDrugsExpanded) isDrugsExpanded = false
+            if (expandedBagIds.isNotEmpty()) expandedBagIds = emptySet()
         }
     }
 
@@ -1453,13 +1639,18 @@ private fun DoseSchedulePagerCard(
             .background(cardSurface)
             .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(20.dp))
             .testTag("${YakTestTags.HOME_DOSE_CARD_PREFIX}${card.id}")
-            .clickable(
-                enabled = card.bagDetailTarget != null,
-                role = Role.Button,
-                onClickLabel = "약봉투 상세 보기",
-            ) {
-                card.bagDetailTarget?.let(onOpenBagDetail)
-            }
+            .then(
+                if (!card.isMultiBagSlot && card.bagDetailTarget != null) {
+                    Modifier.clickable(
+                        role = Role.Button,
+                        onClickLabel = "약봉투 상세 보기",
+                    ) {
+                        onOpenBagDetail(card.bagDetailTarget)
+                    }
+                } else {
+                    Modifier
+                },
+            )
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -1493,7 +1684,22 @@ private fun DoseSchedulePagerCard(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    if (card.bagDetailTarget != null) {
+                    if (card.isMultiBagSlot) {
+                        Box(
+                            modifier = Modifier
+                                .padding(start = 8.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (isPast) YakColors.PastIconBoxBg else YakColors.SoftSurfaceChip)
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                        ) {
+                            Text(
+                                text = "${card.bagGroups.size}개 봉투",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = YakColors.TextSecondary,
+                            )
+                        }
+                    } else if (card.bagDetailTarget != null) {
                         Text(
                             text = "상세 ›",
                             fontSize = 12.sp,
@@ -1654,8 +1860,198 @@ private fun DoseSchedulePagerCard(
             )
         }
 
-        // 3. Divider + Compact Drug List (shows first 3 by default when >= 4 drugs)
-        if (card.drugs.isNotEmpty()) {
+        // 3. Divider + Multi-bag Summary Rows (Option 2) or Compact Drug List
+        if (card.isMultiBagSlot) {
+            val hiddenBagCount = hiddenDrugCountForHomeCard(card.bagGroups.size)
+            val visibleBagGroups = remember(card.bagGroups, effectiveExpanded) {
+                visibleCollapsedItems(card.bagGroups, effectiveExpanded, HOME_COLLAPSED_DRUG_LIMIT)
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(YakColors.DividerSubtle),
+            )
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (hiddenBagCount > 0) Modifier.animateContentSize() else Modifier),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                visibleBagGroups.forEachIndexed { groupIdx, group ->
+                    val isBagExpanded = group.id in expandedBagIds && isCurrentSettledPage
+                    val showSummaryLine = group.drugs.size > 1 ||
+                        (group.summaryLine.isNotBlank() && group.summaryLine != group.title)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(rowBg)
+                            .border(1.dp, YakColors.DividerSubtle, RoundedCornerShape(12.dp))
+                            .animateContentSize(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("${YakTestTags.HOME_DOSE_BAG_GROUP_PREFIX}${card.id}_$groupIdx")
+                                .let { base ->
+                                    if (group.bagDetailTarget != null) {
+                                        base.clickable(
+                                            role = Role.Button,
+                                            onClickLabel = "${group.title} 상세 보기",
+                                        ) {
+                                            onOpenBagDetail(group.bagDetailTarget)
+                                        }
+                                    } else {
+                                        base.semantics(mergeDescendants = true) {}
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 11.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            PillThumbnail(
+                                imageUrl = group.primaryThumbnailUrl,
+                                contentDescription = group.title,
+                                drugName = group.drugs.firstOrNull()?.name ?: group.title,
+                                containerColor = iconBoxBg,
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clearAndSetSemantics {},
+                                cornerRadius = 8.dp,
+                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = group.title,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    lineHeight = 1.32.em,
+                                    color = drugTextColor,
+                                    maxLines = if (showSummaryLine) 1 else 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (showSummaryLine) {
+                                    Text(
+                                        text = group.summaryLine,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = subColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            if (group.bagDetailTarget != null) {
+                                Text(
+                                    text = "상세 ›",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isPast) YakColors.TextSecondary else YakColors.TextMuted,
+                                    modifier = Modifier.clearAndSetSemantics {},
+                                )
+                            }
+                        }
+
+                        if (group.drugs.size > 1) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(1.dp)
+                                    .background(YakColors.DividerSubtle),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 44.dp)
+                                    .testTag("${YakTestTags.HOME_EXPAND_BAG_GROUP_BTN_PREFIX}${card.id}_$groupIdx")
+                                    .clickable(role = Role.Button) {
+                                        expandedBagIds = if (isBagExpanded) {
+                                            expandedBagIds - group.id
+                                        } else {
+                                            expandedBagIds + group.id
+                                        }
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                Text(
+                                    text = if (isBagExpanded) "약 목록 접기 ▴" else "${group.drugs.size}종 모두 보기 ▾",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isPast) YakColors.TextSecondary else YakColors.OnSafeGreenTint,
+                                )
+                            }
+                            if (isBagExpanded) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 14.dp, end = 12.dp, top = 2.dp, bottom = 12.dp),
+                                ) {
+                                    group.drugs.forEach { drug ->
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(6.dp)
+                                                    .clip(CircleShape)
+                                                    .background(if (isPast) YakColors.TextMuted else YakColors.SafeGreen),
+                                            )
+                                            Text(
+                                                text = drug.name,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                lineHeight = 1.35.em,
+                                                color = drugTextColor,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (hiddenBagCount > 0) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 44.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (isPast) YakColors.PastIconBoxBg else YakColors.SafeGreenTint)
+                            .testTag("${YakTestTags.HOME_EXPAND_DRUGS_BTN_PREFIX}${card.id}")
+                            .clickable(role = Role.Button) {
+                                isDrugsExpanded = !isDrugsExpanded
+                            }
+                            .clearAndSetSemantics {
+                                role = Role.Button
+                                contentDescription = if (effectiveExpanded) {
+                                    "약봉투 목록 접기"
+                                } else {
+                                    "약봉투 ${hiddenBagCount}개 더 보기"
+                                }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = if (effectiveExpanded) "접기 ▴" else "+ ${hiddenBagCount}개 더 보기 ▾",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isPast) YakColors.TextSecondary else YakColors.OnSafeGreenTint,
+                        )
+                    }
+                }
+            }
+        } else if (card.drugs.isNotEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1670,44 +2066,12 @@ private fun DoseSchedulePagerCard(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (hiddenCount > 0) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "이번에 드실 약 ${card.drugs.size}종",
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = YakColors.TextSecondary,
-                        )
-                        Box(
-                            modifier = Modifier
-                                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .testTag("${YakTestTags.HOME_EXPAND_DRUGS_BTN_PREFIX}${card.id}")
-                                .clickable(role = Role.Button) {
-                                    isDrugsExpanded = !isDrugsExpanded
-                                }
-                                .clearAndSetSemantics {
-                                    role = Role.Button
-                                    contentDescription = if (effectiveExpanded) {
-                                        "약 목록 접기"
-                                    } else {
-                                        "약 ${hiddenCount}종 더 보기"
-                                    }
-                                }
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = if (effectiveExpanded) "접기 ▴" else "+ ${hiddenCount}종 더 보기 ▾",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = YakColors.OnSafeGreenTint,
-                            )
-                        }
-                    }
+                    Text(
+                        text = "이번에 드실 약 ${card.drugs.size}종",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = YakColors.TextSecondary,
+                    )
                 }
 
                 visibleDrugs.forEachIndexed { drugIdx, drug ->
@@ -1749,6 +2113,37 @@ private fun DoseSchedulePagerCard(
                             color = drugTextColor,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                if (hiddenCount > 0) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 44.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (isPast) YakColors.PastIconBoxBg else YakColors.SafeGreenTint)
+                            .testTag("${YakTestTags.HOME_EXPAND_DRUGS_BTN_PREFIX}${card.id}")
+                            .clickable(role = Role.Button) {
+                                isDrugsExpanded = !isDrugsExpanded
+                            }
+                            .clearAndSetSemantics {
+                                role = Role.Button
+                                contentDescription = if (effectiveExpanded) {
+                                    "약 목록 접기"
+                                } else {
+                                    "약 ${hiddenCount}종 더 보기"
+                                }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = if (effectiveExpanded) "접기 ▴" else "+ ${hiddenCount}종 더 보기 ▾",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isPast) YakColors.TextSecondary else YakColors.OnSafeGreenTint,
                         )
                     }
                 }

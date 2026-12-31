@@ -4,6 +4,7 @@ import zero.pilllight.core.model.BagDetailTarget
 import zero.pilllight.core.model.BagFolder
 import zero.pilllight.core.model.CardGroupId
 import zero.pilllight.core.model.DrugSummary
+import zero.pilllight.core.model.DurSignal
 import zero.pilllight.core.model.FolderId
 import zero.pilllight.core.model.PrescriptionId
 import zero.pilllight.core.mvi.UiEffect
@@ -37,7 +38,7 @@ data class MyBagCardUi(
     val isCompleted: Boolean,
     val alarmChipText: String?,
     val mealRelation: String,
-    val cautionBadgeText: String?,
+    val cautionSeverity: DurSignal? = null,
     val folderId: FolderId?,
     val folderName: String?,
     val subGroups: List<MyBagSubGroupUi>,

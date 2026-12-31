@@ -17,6 +17,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
@@ -32,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
+import zero.pilllight.core.model.DurSignal
 
 @Composable
 fun YakCameraIcon(
@@ -452,5 +454,83 @@ fun YakChevronRightIcon(
                 drawPath(path = chevron, color = tint, style = stroke)
             }
         },
+    )
+}
+
+private val DANGER_ORB_STOPS = arrayOf(
+    0.00f to Color(0xFFFFB4B2),
+    0.38f to Color(0xFFFF5C58),
+    1.00f to Color(0xFFDA3437),
+)
+
+private val WARN_ORB_STOPS = arrayOf(
+    0.00f to Color(0xFFFFF3B0),
+    0.42f to Color(0xFFFED01B),
+    1.00f to Color(0xFFE5A900),
+)
+
+@Composable
+fun YakDurSignalIconBadge(
+    severity: DurSignal,
+    modifier: Modifier = Modifier,
+    size: Dp = 26.dp,
+    contentDescription: String? = null,
+) {
+    if (severity == DurSignal.SAFE) return
+    val isDanger = severity == DurSignal.DANGER
+    val glowColor = if (isDanger) Color(0xFFFF5C58) else Color(0xFFFED01B)
+    val haloPeakAlpha = if (isDanger) 0.42f else 0.45f
+    val sheenAlpha = if (isDanger) 0.52f else 0.62f
+    val orbStops = if (isDanger) DANGER_ORB_STOPS else WARN_ORB_STOPS
+    Spacer(
+        modifier = modifier
+            .then(
+                if (contentDescription == null) {
+                    Modifier.clearAndSetSemantics {}
+                } else {
+                    Modifier.semantics { this.contentDescription = contentDescription }
+                },
+            )
+            .size(size)
+            .drawWithCache {
+                val center = Offset(this.size.width * 0.5f, this.size.height * 0.5f)
+                val maxRadius = this.size.minDimension * 0.5f
+                val orbRadius = maxRadius * 0.62f
+                val lightCenter = Offset(
+                    x = center.x - orbRadius * 0.36f,
+                    y = center.y - orbRadius * 0.40f,
+                )
+                val sheenCenter = Offset(
+                    x = center.x - orbRadius * 0.28f,
+                    y = center.y - orbRadius * 0.36f,
+                )
+                val sheenRadius = orbRadius * 0.52f
+
+                val haloBrush = Brush.radialGradient(
+                    0.00f to glowColor.copy(alpha = haloPeakAlpha),
+                    0.58f to glowColor.copy(alpha = haloPeakAlpha),
+                    0.78f to glowColor.copy(alpha = haloPeakAlpha * 0.38f),
+                    1.00f to Color.Transparent,
+                    center = center,
+                    radius = maxRadius,
+                )
+                val orbBrush = Brush.radialGradient(
+                    colorStops = orbStops,
+                    center = lightCenter,
+                    radius = orbRadius * 1.55f,
+                )
+                val sheenBrush = Brush.radialGradient(
+                    0.00f to Color.White.copy(alpha = sheenAlpha),
+                    1.00f to Color.Transparent,
+                    center = sheenCenter,
+                    radius = sheenRadius,
+                )
+
+                onDrawBehind {
+                    drawCircle(brush = haloBrush, radius = maxRadius, center = center)
+                    drawCircle(brush = orbBrush, radius = orbRadius, center = center)
+                    drawCircle(brush = sheenBrush, radius = sheenRadius, center = sheenCenter)
+                }
+            },
     )
 }

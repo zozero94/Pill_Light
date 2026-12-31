@@ -105,3 +105,8 @@ sealed interface BagDetailEffect : UiEffect {
     data class OpenAddDrugSearch(val cardGroupId: CardGroupId) : BagDetailEffect
     data class ShowToast(val message: String) : BagDetailEffect
 }
+
+internal fun deduplicateDurAlertsForDisplay(alerts: List<DurAlert>): List<DurAlert> =
+    alerts.distinctBy {
+        listOf(it.type, it.severity, it.newDrugName, it.conflictingDrugName, it.isIntraPrescription)
+    }

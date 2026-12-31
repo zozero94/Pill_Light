@@ -560,8 +560,9 @@ class MyBagsViewModelTest {
         advanceUntilIdle()
 
         val cards = vm.state.value.activeCards.associateBy { it.cardGroupId }
-        assertEquals("약봉투 내 병용금기 주의", cards[CardGroupId("g-danger")]?.cautionBadgeText)
-        assertEquals("약봉투 내 성분 중복 주의", cards[CardGroupId("g-warn")]?.cautionBadgeText)
+        assertEquals(zero.pilllight.core.model.DurSignal.DANGER, cards[CardGroupId("g-danger")]?.cautionSeverity)
+        assertEquals(zero.pilllight.core.model.DurSignal.WARN, cards[CardGroupId("g-warn")]?.cautionSeverity)
+        assertEquals(null, cards[CardGroupId("g-vit")]?.cautionSeverity)
         assertEquals("10/30회 남음", cards[CardGroupId("g-vit")]?.doseProgressText)
     }
 
@@ -756,5 +757,92 @@ class MyBagsViewModelTest {
         val unlimitedSub = card.subGroups.first { it.prescriptionId == PrescriptionId("rx-unl-m") }
         assertEquals("계속 복용 중", unlimitedSub.remainingLabel)
         assertFalse(card.subGroups.any { it.remainingLabel.contains("/0회") })
+    }
+
+    @Test
+    fun setsCautionSeverityDangerForContraindicationAndWarnForEfficacyDuplicate() = runTest(dispatcher) {
+        val medRepo = FakeMedicationRepository()
+        medRepo.registerPrnMedication(
+            ActiveMedication(
+                id = MedicationId("d1"),
+                prescriptionId = PrescriptionId("rx-d1"),
+                cardGroupId = CardGroupId("g-d1"),
+                drug = DrugSummary(ItemSeq("1"), "모렘정", IngredientCode("D000297"), "돔페리돈"),
+                schedule = DosageSchedule.AsNeeded,
+            ),
+        )
+        medRepo.registerPrnMedication(
+            ActiveMedication(
+                id = MedicationId("d2"),
+                prescriptionId = PrescriptionId("rx-d2"),
+                cardGroupId = CardGroupId("g-d2"),
+                drug = DrugSummary(ItemSeq("2"), "클래리시드정", IngredientCode("D000373"), "클래리트로마이신"),
+                schedule = DosageSchedule.AsNeeded,
+            ),
+        )
+        medRepo.registerPrnMedication(
+            ActiveMedication(
+                id = MedicationId("w1"),
+                prescriptionId = PrescriptionId("rx-w1"),
+                cardGroupId = CardGroupId("g-w1"),
+                drug = DrugSummary(ItemSeq("10"), "이부펜정", IngredientCode("D000363"), "이부프로펜", "비스테로이드성 소염제"),
+                schedule = DosageSchedule.AsNeeded,
+            ),
+        )
+        medRepo.registerPrnMedication(
+            ActiveMedication(
+                id = MedicationId("w2"),
+                prescriptionId = PrescriptionId("rx-w2"),
+                cardGroupId = CardGroupId("g-w2"),
+                drug = DrugSummary(ItemSeq("11"), "록스코정", IngredientCode("D000525"), "록소프로펜", "비스테로이드성 소염제"),
+                schedule = DosageSchedule.AsNeeded,
+            ),
+        )
+        val catalog = FakeDrugCatalogRepository(
+            contraindications = setOf(IngredientCode("D000297") to IngredientCode("D000373")),
+        )
+        val vm = MyBagsViewModel(
+            medRepo,
+            EvaluateDurSignalUseCase(catalog),
+            FakeClockProvider(),
+            durDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+        val cards = vm.state.value.activeCards.associateBy { it.cardGroupId }
+        assertEquals(zero.pilllight.core.model.DurSignal.DANGER, cards[CardGroupId("g-d1")]?.cautionSeverity)
+        assertEquals(zero.pilllight.core.model.DurSignal.DANGER, cards[CardGroupId("g-d2")]?.cautionSeverity)
+        assertEquals(zero.pilllight.core.model.DurSignal.WARN, cards[CardGroupId("g-w1")]?.cautionSeverity)
+        assertEquals(zero.pilllight.core.model.DurSignal.WARN, cards[CardGroupId("g-w2")]?.cautionSeverity)
+    }
+
+    @Test
+    fun mixedDangerAndWarnOverlapsPrioritizeDangerWhileWarnOnlyStaysWarn() = runTest(dispatcher) {
+        val domperidone = DrugSummary(ItemSeq("1"), "모렘정", IngredientCode("D000297"), "돔페리돈")
+        val clarithromycin = DrugSummary(ItemSeq("2"), "클래리시드정", IngredientCode("D000373"), "클래리트로마이신")
+        val tylenol = DrugSummary(ItemSeq("3"), "타이레놀정", IngredientCode("INGR_ACET"), "아세트아미노펜")
+        val panpyrin = DrugSummary(ItemSeq("4"), "판피린티정", IngredientCode("INGR_ACET"), "아세트아미노펜")
+        val medRepo = FakeMedicationRepository(
+            initial = listOf(
+                ActiveMedication(MedicationId("m4"), panpyrin, DosageSchedule.AsNeeded, prescriptionId = PrescriptionId("rx-3"), cardGroupId = CardGroupId("g-warn-only")),
+                ActiveMedication(MedicationId("m1"), domperidone, DosageSchedule.AsNeeded, prescriptionId = PrescriptionId("rx-1"), cardGroupId = CardGroupId("g-mix")),
+                ActiveMedication(MedicationId("m2"), tylenol, DosageSchedule.AsNeeded, prescriptionId = PrescriptionId("rx-1"), cardGroupId = CardGroupId("g-mix")),
+                ActiveMedication(MedicationId("m3"), clarithromycin, DosageSchedule.AsNeeded, prescriptionId = PrescriptionId("rx-2"), cardGroupId = CardGroupId("g-danger-only")),
+            ),
+        )
+        val catalog = FakeDrugCatalogRepository(
+            contraindications = setOf(IngredientCode("D000297") to IngredientCode("D000373")),
+        )
+        val vm = MyBagsViewModel(
+            medRepo,
+            EvaluateDurSignalUseCase(catalog),
+            FakeClockProvider(),
+            durDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+
+        val cards = vm.state.value.activeCards.associateBy { it.cardGroupId }
+        assertEquals(zero.pilllight.core.model.DurSignal.DANGER, cards[CardGroupId("g-mix")]?.cautionSeverity)
+        assertEquals(zero.pilllight.core.model.DurSignal.DANGER, cards[CardGroupId("g-danger-only")]?.cautionSeverity)
+        assertEquals(zero.pilllight.core.model.DurSignal.WARN, cards[CardGroupId("g-warn-only")]?.cautionSeverity)
     }
 }

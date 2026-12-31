@@ -1308,4 +1308,150 @@ class HomeViewModelTest {
         val pastCard = vm.state.value.doseCards.first { it.status == DoseCardStatus.PAST }
         assertTrue(pastCard.subtitle.endsWith("1회차"), "Expected past '1회차', got: ${pastCard.subtitle}")
     }
+
+    @Test
+    fun computesDurBannerWithDangerPriorityOverWarn() = runTest(dispatcher) {
+        val medRepo = FakeMedicationRepository()
+        val now = EpochMinute(20_800L * 1440L + 8 * 60L)
+        medRepo.registerPrnMedication(
+            ActiveMedication(
+                id = MedicationId("w-1"),
+                prescriptionId = PrescriptionId("rx-w1"),
+                cardGroupId = CardGroupId("g-w1"),
+                drug = DrugSummary(ItemSeq("10"), "이부펜정", IngredientCode("D000363"), "이부프로펜", "비스테로이드성 소염제"),
+                schedule = DosageSchedule.AsNeeded,
+            ),
+        )
+        medRepo.registerPrnMedication(
+            ActiveMedication(
+                id = MedicationId("w-2"),
+                prescriptionId = PrescriptionId("rx-w2"),
+                cardGroupId = CardGroupId("g-w2"),
+                drug = DrugSummary(ItemSeq("11"), "록스코정", IngredientCode("D000525"), "록소프로펜", "비스테로이드성 소염제"),
+                schedule = DosageSchedule.AsNeeded,
+            ),
+        )
+        val catalog = zero.pilllight.core.testing.FakeDrugCatalogRepository(
+            contraindications = setOf(IngredientCode("D000297") to IngredientCode("D000373")),
+        )
+        val vm = HomeViewModel(
+            medicationRepository = medRepo,
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(epochMinutes = now, hour = 8, minute = 0),
+            calendarDispatcher = dispatcher,
+            evaluateDurSignalUseCase = zero.pilllight.domain.usecase.EvaluateDurSignalUseCase(catalog),
+        )
+        advanceUntilIdle()
+
+        val warnBanner = vm.state.value.durBanner
+        assertEquals(zero.pilllight.core.model.DurSignal.WARN, warnBanner?.severity)
+        assertEquals("같은 계열 약이 겹쳐요", warnBanner?.title)
+
+        // Add DANGER pair after WARN pair -> DANGER must win over WARN
+        medRepo.registerPrnMedication(
+            ActiveMedication(
+                id = MedicationId("m-1"),
+                prescriptionId = PrescriptionId("rx-1"),
+                cardGroupId = CardGroupId("g-1"),
+                drug = DrugSummary(ItemSeq("1"), "모렘정", IngredientCode("D000297"), "돔페리돈"),
+                schedule = DosageSchedule.AsNeeded,
+            ),
+        )
+        medRepo.registerPrnMedication(
+            ActiveMedication(
+                id = MedicationId("m-2"),
+                prescriptionId = PrescriptionId("rx-2"),
+                cardGroupId = CardGroupId("g-2"),
+                drug = DrugSummary(ItemSeq("2"), "클래리시드정", IngredientCode("D000373"), "클래리트로마이신"),
+                schedule = DosageSchedule.AsNeeded,
+            ),
+        )
+        advanceUntilIdle()
+
+        val dangerBanner = vm.state.value.durBanner
+        assertEquals(zero.pilllight.core.model.DurSignal.DANGER, dangerBanner?.severity)
+        assertEquals("함께 드시면 안 되는 약이 있어요", dangerBanner?.title)
+    }
+
+    @Test
+    fun buildsBagGroupsSeparatingDistinctBagsAndKeepingMergedCardGroupAsSingleBag() = runTest(dispatcher) {
+        val medRepo = FakeMedicationRepository()
+        val now = EpochMinute(20_800L * 1440L + 7 * 60L)
+        val slotMulti = EpochMinute(20_800L * 1440L + 8 * 60L)
+        val slotMerged = EpochMinute(20_800L * 1440L + 20 * 60L)
+
+        medRepo.registerPrescriptionSchedule(
+            medications = listOf("클래리시드정", "펠루비정", "타이레놀정", "스티렌정").mapIndexed { idx, name ->
+                ActiveMedication(
+                    id = MedicationId("o-$idx"),
+                    prescriptionId = PrescriptionId("rx-ortho"),
+                    cardGroupId = CardGroupId("g-ortho"),
+                    bagTitle = "정형외과 처방약",
+                    drug = DrugSummary(ItemSeq("o-$idx"), name),
+                    schedule = DosageSchedule.Scheduled(1, 1, 1, slotMulti),
+                )
+            },
+            alarmEpochMinutes = listOf(slotMulti),
+        )
+        medRepo.registerPrescriptionSchedule(
+            medications = listOf("리피토정", "아모잘탄정", "아스피린정").mapIndexed { idx, name ->
+                ActiveMedication(
+                    id = MedicationId("i-$idx"),
+                    prescriptionId = PrescriptionId("rx-internal"),
+                    cardGroupId = CardGroupId("g-internal"),
+                    bagTitle = "내과 처방약",
+                    drug = DrugSummary(ItemSeq("i-$idx"), name),
+                    schedule = DosageSchedule.Scheduled(1, 1, 1, slotMulti),
+                )
+            },
+            alarmEpochMinutes = listOf(slotMulti),
+        )
+        medRepo.registerPrescriptionSchedule(
+            medications = listOf(
+                ActiveMedication(
+                    id = MedicationId("m-1"),
+                    prescriptionId = PrescriptionId("rx-merged-a"),
+                    cardGroupId = CardGroupId("g-merged"),
+                    bagTitle = "저녁약 A",
+                    drug = DrugSummary(ItemSeq("m-1"), "약A"),
+                    schedule = DosageSchedule.Scheduled(1, 1, 1, slotMerged),
+                ),
+                ActiveMedication(
+                    id = MedicationId("m-2"),
+                    prescriptionId = PrescriptionId("rx-merged-b"),
+                    cardGroupId = CardGroupId("g-merged"),
+                    bagTitle = "저녁약 B",
+                    drug = DrugSummary(ItemSeq("m-2"), "약B"),
+                    schedule = DosageSchedule.Scheduled(1, 1, 1, slotMerged),
+                ),
+            ),
+            alarmEpochMinutes = listOf(slotMerged),
+        )
+
+        val vm = HomeViewModel(
+            medicationRepository = medRepo,
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(epochMinutes = now, hour = 7, minute = 0),
+            calendarDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+
+        val cards = vm.state.value.doseCards.associateBy { it.scheduledAt }
+        val multiCard = cards.getValue(slotMulti)
+        assertTrue(multiCard.isMultiBagSlot)
+        assertEquals(2, multiCard.bagGroups.size)
+        val groupsByTitle = multiCard.bagGroups.associateBy { it.title }
+        val orthoGroup = groupsByTitle.getValue("정형외과 처방약")
+        assertEquals(4, orthoGroup.drugs.size)
+        assertEquals("클래리시드정 외 3종", orthoGroup.summaryLine)
+        assertEquals(BagDetailTarget.ActiveGroup(CardGroupId("g-ortho")), orthoGroup.bagDetailTarget)
+        val internalGroup = groupsByTitle.getValue("내과 처방약")
+        assertEquals(3, internalGroup.drugs.size)
+        assertEquals("리피토정 외 2종", internalGroup.summaryLine)
+        assertEquals(BagDetailTarget.ActiveGroup(CardGroupId("g-internal")), internalGroup.bagDetailTarget)
+
+        val mergedCard = cards.getValue(slotMerged)
+        assertEquals(1, mergedCard.bagGroups.size)
+        assertTrue(!mergedCard.isMultiBagSlot)
+    }
 }

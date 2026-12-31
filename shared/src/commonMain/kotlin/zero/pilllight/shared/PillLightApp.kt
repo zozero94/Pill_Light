@@ -8,11 +8,16 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.Text
@@ -63,6 +68,7 @@ import zero.pilllight.core.designsystem.yakBottomSystemBarInsets
 import zero.pilllight.core.model.AlarmAlertLaunch
 import zero.pilllight.core.model.AppThemeMode
 import zero.pilllight.core.model.BagDetailTarget
+import zero.pilllight.core.model.DurSignal
 import zero.pilllight.core.model.BagDrugRef
 import zero.pilllight.core.model.BatteryOptimizationStatus
 import zero.pilllight.core.model.CameraPermissionStatus
@@ -137,6 +143,7 @@ import zero.pilllight.shared.di.AppComponent
 private data class AppToastMessage(
     val id: Long,
     val message: String,
+    val severity: DurSignal? = null,
 )
 
 private enum class AppRootRoute(val analyticsName: String) {
@@ -491,18 +498,19 @@ fun PillLightApp(
     var activeToast by remember { mutableStateOf<AppToastMessage?>(null) }
     var toastSeq by remember { mutableStateOf(0L) }
     var retainedToastMessage by remember { mutableStateOf("") }
-    val showAppToast: (String) -> Unit = { message ->
+    val showAppToast: (String, DurSignal?) -> Unit = { message, severity ->
         val trimmed = message.trim()
         if (trimmed.isNotEmpty()) {
             toastSeq += 1L
             retainedToastMessage = trimmed
-            activeToast = AppToastMessage(id = toastSeq, message = trimmed)
+            activeToast = AppToastMessage(id = toastSeq, message = trimmed, severity = severity)
         }
     }
     LaunchedEffect(activeToast?.id) {
-        val currentId = activeToast?.id ?: return@LaunchedEffect
-        delay(2600L)
-        if (activeToast?.id == currentId) {
+        val current = activeToast ?: return@LaunchedEffect
+        val isAlertToast = current.severity in listOf(DurSignal.DANGER, DurSignal.WARN)
+        delay(if (isAlertToast) 4800L else 2600L)
+        if (activeToast?.id == current.id) {
             activeToast = null
         }
     }
@@ -939,7 +947,7 @@ fun PillLightApp(
                                     mainSubRouteName = MainSubRoute.BAG_DETAIL.name
                                 }
 
-                                is MyBagsEffect.ShowToast -> showAppToast(eff.message)
+                                is MyBagsEffect.ShowToast -> showAppToast(eff.message, null)
                             }
                         }
                     }
@@ -1019,7 +1027,7 @@ fun PillLightApp(
                                                 cardGroupId = eff.cardGroupId,
                                             )
                                         }
-                                        is BagDetailEffect.ShowToast -> showAppToast(eff.message)
+                                        is BagDetailEffect.ShowToast -> showAppToast(eff.message, null)
                                     }
                                 }
                             }
@@ -1650,6 +1658,10 @@ fun PillLightApp(
                         when (result) {
                             is DrugSelectionResult.Added -> {
                                 AnalyticsRegistry.current().logEvent("quick_add_drug_saved")
+                                val durAlertSummary = result.durAlertSummary
+                                if (durAlertSummary != null) {
+                                    showAppToast(durAlertSummary, result.durSignal)
+                                }
                                 quickSearchModal = QuickSearchModalState.Hidden
                             }
 
@@ -1690,7 +1702,13 @@ fun PillLightApp(
                         if (eff.sessionId != sessionId) return@collect
                         when (eff) {
                             is MedicineSearchEffect.DrugAdded -> {
-                                completeModal(DrugSelectionResult.Added(eff.drugName))
+                                completeModal(
+                                    DrugSelectionResult.Added(
+                                        drugName = eff.drugName,
+                                        durSignal = eff.durSignal,
+                                        durAlertSummary = eff.durAlertSummary,
+                                    ),
+                                )
                             }
 
                             is MedicineSearchEffect.DrugSelectedForScannedBag -> {
@@ -1738,14 +1756,32 @@ fun PillLightApp(
                 enter = fadeIn(animationSpec = tween(180)) + slideInVertically(animationSpec = tween(220)) { it / 2 },
                 exit = fadeOut(animationSpec = tween(180)),
                 modifier = Modifier
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                     .windowInsetsPadding(yakBottomSystemBarInsets(excludeIme = false))
                     .padding(start = 20.dp, end = 20.dp, bottom = 92.dp),
             ) {
+                val toastSeverity = activeToast?.severity
+                val toastBg = when (toastSeverity) {
+                    DurSignal.DANGER -> YakColors.DangerRedTint
+                    DurSignal.WARN -> YakColors.WarnYellowTint
+                    else -> YakColors.TrafficHousing
+                }
+                val toastBorder = when (toastSeverity) {
+                    DurSignal.DANGER -> YakColors.OnDangerRedTint.copy(alpha = 0.25f)
+                    DurSignal.WARN -> YakColors.OnWarnYellowTint.copy(alpha = 0.25f)
+                    else -> YakColors.TrafficHousingBorder
+                }
+                val toastInk = when (toastSeverity) {
+                    DurSignal.DANGER -> YakColors.OnDangerRedTint
+                    DurSignal.WARN -> YakColors.OnWarnYellowTint
+                    else -> Color.White
+                }
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(14.dp))
-                        .background(YakColors.TrafficHousing)
-                        .border(1.dp, YakColors.TrafficHousingBorder, RoundedCornerShape(14.dp))
+                        .background(toastBg)
+                        .border(1.dp, toastBorder, RoundedCornerShape(14.dp))
+                        .clickable { activeToast = null }
                         .padding(horizontal = 16.dp, vertical = 12.dp)
                         .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }
                         .testTag(YakTestTags.APP_TOAST_BANNER),
@@ -1755,7 +1791,7 @@ fun PillLightApp(
                         text = activeToast?.message ?: retainedToastMessage,
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
+                        color = toastInk,
                         textAlign = TextAlign.Center,
                     )
                 }

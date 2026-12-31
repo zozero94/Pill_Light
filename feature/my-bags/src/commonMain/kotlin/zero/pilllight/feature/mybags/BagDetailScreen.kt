@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -55,9 +56,12 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import zero.pilllight.core.designsystem.PillThumbnail
@@ -67,6 +71,7 @@ import zero.pilllight.core.designsystem.YakChevronDownIcon
 import zero.pilllight.core.designsystem.YakCloseIconButton
 import zero.pilllight.core.designsystem.YakColors
 import zero.pilllight.core.designsystem.YakCustomScheduleScreen
+import zero.pilllight.core.designsystem.YakDurSignalIconBadge
 import zero.pilllight.core.designsystem.YakEditPencilIcon
 import zero.pilllight.core.designsystem.YakSingleLineInputRow
 import zero.pilllight.core.designsystem.YakTestTags
@@ -74,6 +79,8 @@ import zero.pilllight.core.designsystem.yakTopSystemBarInsets
 import zero.pilllight.core.model.BagFolder
 import zero.pilllight.core.model.CustomScheduleSpec
 import zero.pilllight.core.model.DrugSummary
+import zero.pilllight.core.model.DurAlert
+import zero.pilllight.core.model.DurAlertType
 import zero.pilllight.core.model.DurSignal
 import zero.pilllight.core.model.FolderId
 import zero.pilllight.core.model.ScheduleDuration
@@ -265,40 +272,12 @@ fun BagDetailScreen(
                     }
                 }
 
-                // 2. Live DUR Alert Banner (strictly #1F2937 ink on #FEF9C3 yellow!)
-                if (state.durAlerts.isNotEmpty()) {
-                    val hasDanger = state.durAlerts.any { it.severity == DurSignal.DANGER }
-                    val isIntraOnly = state.durAlerts.all { it.isIntraPrescription }
-                    val bg = if (hasDanger) YakColors.DangerRedTint else YakColors.WarnYellowTint
-                    val ink = if (hasDanger) YakColors.OnDangerRedTint else YakColors.OnWarnYellowTint
-                    val firstAlert = state.durAlerts.first()
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(bg)
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Text(
-                            text = when {
-                                hasDanger && isIntraOnly -> "⚠ 이 약봉투 안에 함께 드시면 안 되는 약이 있어요"
-                                hasDanger -> "⚠ 복용 중인 약과 함께 드시면 안 돼요"
-                                isIntraOnly -> "⚠ 이 약봉투 안에 성분이 겹치는 약이 있어요"
-                                else -> "⚠ 복용 중인 약과 확인이 필요해요"
-                            },
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = ink,
-                        )
-                        Text(
-                            text = "${firstAlert.newDrugName} + ${firstAlert.conflictingDrugName}" +
-                                if (state.durAlerts.size > 1) " 외 ${state.durAlerts.size - 1}건" else "",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = ink,
-                        )
-                    }
+                // 2. Live DUR Alert Section (shows explanation & every overlapping drug pair without truncation)
+                val displayDurAlerts = remember(state.durAlerts) {
+                    deduplicateDurAlertsForDisplay(state.durAlerts)
+                }
+                if (displayDurAlerts.isNotEmpty()) {
+                    BagDetailDurAlertSection(alerts = displayDurAlerts)
                 }
 
                 // 3. Alarm & Progress Card
@@ -539,7 +518,7 @@ fun BagDetailScreen(
                     if (state.isCompleted) {
                         Box(
                             modifier = Modifier
-                                .weight(1.35f)
+                                .weight(1f)
                                 .fillMaxHeight()
                                 .heightIn(min = 52.dp)
                                 .clip(RoundedCornerShape(14.dp))
@@ -564,7 +543,7 @@ fun BagDetailScreen(
                     } else {
                         Box(
                             modifier = Modifier
-                                .weight(1.35f)
+                                .weight(1f)
                                 .fillMaxHeight()
                                 .heightIn(min = 52.dp)
                                 .clip(RoundedCornerShape(14.dp))
@@ -659,6 +638,182 @@ fun BagDetailScreen(
                 currentMinuteOfDay = state.currentMinuteOfDay,
                 onApply = { spec -> onIntent(BagDetailIntent.ApplySchedule(spec)) },
                 onBack = { onIntent(BagDetailIntent.DismissSheet) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun BagDetailDurAlertSection(
+    alerts: List<DurAlert>,
+    modifier: Modifier = Modifier,
+) {
+    val hasDanger = alerts.any { it.severity == DurSignal.DANGER }
+    val isIntraOnly = alerts.all(DurAlert::isIntraPrescription)
+    val containerBg = if (hasDanger) YakColors.DangerRedTint else YakColors.WarnYellowTint
+    val headerInk = if (hasDanger) YakColors.OnDangerRedTint else YakColors.OnWarnYellowTint
+    val headline = when {
+        hasDanger && isIntraOnly -> "이 약봉투 안에 함께 드시면 안 되는 약이 있어요"
+        hasDanger -> "함께 드시면 안 되는 약이 있어요"
+        isIntraOnly -> "이 약봉투 안에 겹치는 약이 있어요"
+        else -> "복용 중인 약과 겹치는 약이 있어요"
+    }
+    val subline = if (hasDanger) {
+        "아래 조합을 확인하고, 복용 전 의사·약사와 상의하세요."
+    } else {
+        "같은 성분이나 계열이 겹쳐 부작용이 커질 수 있어요."
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(containerBg)
+            .padding(14.dp)
+            .testTag(YakTestTags.BAG_DETAIL_DUR_BANNER),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Top,
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                YakDurSignalIconBadge(
+                    severity = if (hasDanger) DurSignal.DANGER else DurSignal.WARN,
+                    size = 28.dp,
+                    modifier = Modifier.padding(top = 0.dp),
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = headline,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = headerInk,
+                    )
+                    Text(
+                        text = subline,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = headerInk,
+                        lineHeight = 17.sp,
+                    )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(YakColors.CardWhite)
+                    .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(999.dp))
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+            ) {
+                Text(
+                    text = "${alerts.size}건",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = YakColors.TextPrimary,
+                )
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            alerts.forEachIndexed { index, alert ->
+                BagDetailDurAlertItemCard(
+                    alert = alert,
+                    modifier = Modifier.testTag("${YakTestTags.BAG_DETAIL_DUR_ALERT_ITEM_PREFIX}$index"),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BagDetailDurAlertItemCard(
+    alert: DurAlert,
+    modifier: Modifier = Modifier,
+) {
+    val isDanger = alert.severity == DurSignal.DANGER
+    val pillBg = if (isDanger) YakColors.DangerRedTint else YakColors.WarnYellowTint
+    val pillInk = if (isDanger) YakColors.OnDangerRedTint else YakColors.OnWarnYellowTint
+    val typeLabel = when {
+        isDanger -> "병용금기"
+        alert.type == DurAlertType.EFFICACY_DUPLICATE -> "계열 중복"
+        else -> "성분 중복"
+    }
+    val scopeLabel = if (alert.isIntraPrescription) "이 봉투 안" else "다른 복용 약"
+    val connector = if (isDanger) " ↔ " else " + "
+    val connectorColor = if (isDanger) YakColors.OnDangerRedTint else YakColors.TextMuted
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(YakColors.CardWhite)
+            .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(12.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(pillBg)
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                YakDurSignalIconBadge(
+                    severity = alert.severity,
+                    size = 14.dp,
+                )
+                Text(
+                    text = typeLabel,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = pillInk,
+                )
+            }
+            Text(
+                text = scopeLabel,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = YakColors.TextMuted,
+            )
+        }
+
+        val pairText = buildAnnotatedString {
+            append(alert.newDrugName)
+            withStyle(SpanStyle(color = connectorColor, fontWeight = FontWeight.ExtraBold)) {
+                append(connector)
+            }
+            append(alert.conflictingDrugName)
+        }
+        Text(
+            text = pairText,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.ExtraBold,
+            color = YakColors.TextPrimary,
+            lineHeight = 19.sp,
+        )
+
+        if (alert.reason.isNotBlank()) {
+            Text(
+                text = alert.reason,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Normal,
+                color = YakColors.TextSecondary,
+                lineHeight = 18.sp,
             )
         }
     }
