@@ -98,7 +98,7 @@ class IosDebugToolsController(
             appVersionName = version,
             adUnitId = "",
             isTestAdUnit = false,
-            databaseVersion = 7,
+            databaseVersion = 1,
             allowBackupEnabled = false,
             isCrashlyticsEnabled = false,
         )

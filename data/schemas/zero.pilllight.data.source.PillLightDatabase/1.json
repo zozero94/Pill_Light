@@ -2,11 +2,11 @@
   "formatVersion": 1,
   "database": {
     "version": 1,
-    "identityHash": "d2339ccb3ccdb8864f010f89ce220b5e",
+    "identityHash": "f05fe69b3ed5f8cd1725e124b02803bc",
     "entities": [
       {
         "tableName": "active_medication",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `itemSeq` TEXT NOT NULL, `name` TEXT NOT NULL, `ingredientCode` TEXT NOT NULL, `ingredientName` TEXT NOT NULL, `efficacyGroup` TEXT NOT NULL, `oneLineEfficacy` TEXT NOT NULL, `cautionTag` TEXT, `isExtendedRelease` INTEGER NOT NULL, `pillImageUrl` TEXT, `catalogRevision` TEXT, `remainingDoses` INTEGER NOT NULL, `totalDoses` INTEGER NOT NULL, `dailyCount` INTEGER NOT NULL, `nextAlarmEpochMinute` INTEGER NOT NULL, `syncedAtEpochMinute` INTEGER NOT NULL, `prescriptionId` TEXT NOT NULL, `mealRelation` TEXT NOT NULL, PRIMARY KEY(`id`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `itemSeq` TEXT NOT NULL, `name` TEXT NOT NULL, `ingredientCode` TEXT NOT NULL, `ingredientName` TEXT NOT NULL, `efficacyGroup` TEXT NOT NULL, `oneLineEfficacy` TEXT NOT NULL, `cautionTag` TEXT, `isExtendedRelease` INTEGER NOT NULL, `pillImageUrl` TEXT, `catalogRevision` TEXT, `drugClass` TEXT NOT NULL, `remainingDoses` INTEGER NOT NULL, `totalDoses` INTEGER NOT NULL, `dailyCount` INTEGER NOT NULL, `nextAlarmEpochMinute` INTEGER NOT NULL, `syncedAtEpochMinute` INTEGER NOT NULL, `prescriptionId` TEXT NOT NULL, `mealRelation` TEXT NOT NULL, `bagTitle` TEXT NOT NULL, `cardGroupId` TEXT NOT NULL, `folderId` TEXT, `originalFolderId` TEXT, `sortOrder` INTEGER NOT NULL, `alarmEnabled` INTEGER NOT NULL, `lastTakenAtEpochMinute` INTEGER, `completedAtEpochMinute` INTEGER, `scheduleSpecJson` TEXT NOT NULL, PRIMARY KEY(`id`))",
         "fields": [
           {
             "fieldPath": "id",
@@ -72,6 +72,12 @@
             "affinity": "TEXT"
           },
           {
+            "fieldPath": "drugClass",
+            "columnName": "drugClass",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
             "fieldPath": "remainingDoses",
             "columnName": "remainingDoses",
             "affinity": "INTEGER",
@@ -112,6 +118,56 @@
             "columnName": "mealRelation",
             "affinity": "TEXT",
             "notNull": true
+          },
+          {
+            "fieldPath": "bagTitle",
+            "columnName": "bagTitle",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "cardGroupId",
+            "columnName": "cardGroupId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "folderId",
+            "columnName": "folderId",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "originalFolderId",
+            "columnName": "originalFolderId",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "sortOrder",
+            "columnName": "sortOrder",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "alarmEnabled",
+            "columnName": "alarmEnabled",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastTakenAtEpochMinute",
+            "columnName": "lastTakenAtEpochMinute",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "completedAtEpochMinute",
+            "columnName": "completedAtEpochMinute",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "scheduleSpecJson",
+            "columnName": "scheduleSpecJson",
+            "affinity": "TEXT",
+            "notNull": true
           }
         ],
         "primaryKey": {
@@ -138,6 +194,24 @@
             ],
             "orders": [],
             "createSql": "CREATE INDEX IF NOT EXISTS `index_active_medication_prescriptionId` ON `${TABLE_NAME}` (`prescriptionId`)"
+          },
+          {
+            "name": "index_active_medication_cardGroupId",
+            "unique": false,
+            "columnNames": [
+              "cardGroupId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_active_medication_cardGroupId` ON `${TABLE_NAME}` (`cardGroupId`)"
+          },
+          {
+            "name": "index_active_medication_folderId",
+            "unique": false,
+            "columnNames": [
+              "folderId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_active_medication_folderId` ON `${TABLE_NAME}` (`folderId`)"
           }
         ]
       },
@@ -240,7 +314,7 @@
       },
       {
         "tableName": "app_meta",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`key` TEXT NOT NULL, `streakDays` INTEGER NOT NULL, PRIMARY KEY(`key`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`key` TEXT NOT NULL, `streakDays` INTEGER NOT NULL, `themeMode` TEXT NOT NULL, `alarmMode` TEXT NOT NULL, `alarmRingBehavior` TEXT NOT NULL, `alarmSoundType` TEXT NOT NULL, `alarmSoundValue` TEXT NOT NULL, `alarmSoundTitle` TEXT NOT NULL, `alarmSnoozeMinutes` INTEGER NOT NULL, `alarmVibrateEnabled` INTEGER NOT NULL, `alarmStrongBypassSilent` INTEGER NOT NULL, `alarmShowDrugNamesOnLockScreen` INTEGER NOT NULL, PRIMARY KEY(`key`))",
         "fields": [
           {
             "fieldPath": "key",
@@ -253,6 +327,66 @@
             "columnName": "streakDays",
             "affinity": "INTEGER",
             "notNull": true
+          },
+          {
+            "fieldPath": "themeMode",
+            "columnName": "themeMode",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "alarmMode",
+            "columnName": "alarmMode",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "alarmRingBehavior",
+            "columnName": "alarmRingBehavior",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "alarmSoundType",
+            "columnName": "alarmSoundType",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "alarmSoundValue",
+            "columnName": "alarmSoundValue",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "alarmSoundTitle",
+            "columnName": "alarmSoundTitle",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "alarmSnoozeMinutes",
+            "columnName": "alarmSnoozeMinutes",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "alarmVibrateEnabled",
+            "columnName": "alarmVibrateEnabled",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "alarmStrongBypassSilent",
+            "columnName": "alarmStrongBypassSilent",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "alarmShowDrugNamesOnLockScreen",
+            "columnName": "alarmShowDrugNamesOnLockScreen",
+            "affinity": "INTEGER",
+            "notNull": true
           }
         ],
         "primaryKey": {
@@ -261,11 +395,84 @@
             "key"
           ]
         }
+      },
+      {
+        "tableName": "bag_folder",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `sortOrder` INTEGER NOT NULL, `createdAtEpochMinute` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sortOrder",
+            "columnName": "sortOrder",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "createdAtEpochMinute",
+            "columnName": "createdAtEpochMinute",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        }
+      },
+      {
+        "tableName": "dur_contraindication_rule",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`codeA` TEXT NOT NULL, `codeB` TEXT NOT NULL, `reason` TEXT NOT NULL, `updatedAtEpochSeconds` INTEGER NOT NULL, PRIMARY KEY(`codeA`, `codeB`))",
+        "fields": [
+          {
+            "fieldPath": "codeA",
+            "columnName": "codeA",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "codeB",
+            "columnName": "codeB",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "reason",
+            "columnName": "reason",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAtEpochSeconds",
+            "columnName": "updatedAtEpochSeconds",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "codeA",
+            "codeB"
+          ]
+        }
       }
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'd2339ccb3ccdb8864f010f89ce220b5e')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'f05fe69b3ed5f8cd1725e124b02803bc')"
     ]
   }
 }

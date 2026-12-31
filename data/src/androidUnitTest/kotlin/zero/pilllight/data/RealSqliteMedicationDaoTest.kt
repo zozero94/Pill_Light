@@ -1,8 +1,6 @@
 package zero.pilllight.data
 
-import android.database.sqlite.SQLiteDatabase
 import androidx.room.Room
-import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
 import org.junit.runner.RunWith
@@ -39,11 +37,6 @@ import zero.pilllight.data.remote.DrugCatalogRemoteDataSource
 import zero.pilllight.data.remote.RemoteBagParseResult
 import zero.pilllight.data.remote.RemoteContraindicationRule
 import zero.pilllight.data.remote.RemoteDrugEnrichResult
-import zero.pilllight.data.source.MIGRATION_3_4
-import zero.pilllight.data.source.MIGRATION_4_5
-import zero.pilllight.data.source.MIGRATION_5_6
-import zero.pilllight.data.source.MIGRATION_6_7
-import zero.pilllight.data.source.MIGRATION_7_8
 import zero.pilllight.data.source.PillLightDatabase
 import zero.pilllight.data.source.dao.DurRuleDao
 import zero.pilllight.data.source.entity.DurContraindicationRuleEntity
@@ -61,8 +54,7 @@ import kotlin.time.Duration.Companion.minutes
 
 /**
  * Real SQLite regression tests (via Robolectric's native host SQLite engine) for [PillLightDatabase],
- * [zero.pilllight.data.source.dao.MedicationDao] SQL queries, @Transaction atomicity,
- * and schema migrations. Zero emulator required.
+ * [zero.pilllight.data.source.dao.MedicationDao] SQL queries, and @Transaction atomicity. Zero emulator required.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -80,7 +72,6 @@ class RealSqliteMedicationDaoTest {
         val context = RuntimeEnvironment.getApplication()
         db = Room.inMemoryDatabaseBuilder(context, PillLightDatabase::class.java)
             .allowMainThreadQueries()
-            .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
             .build()
         repo = RoomMedicationRepository(db.medicationDao())
     }
@@ -344,108 +335,6 @@ class RealSqliteMedicationDaoTest {
     }
 
     @Test
-    fun migration3To4PreservesExistingRowsAndAddsDefaultScheduleSpecJson() = runTest {
-        val context = RuntimeEnvironment.getApplication()
-        val tempFile = File.createTempFile("pilllight_mig_3_4_", ".db", context.cacheDir)
-        try {
-            // Seed exact v3 schema from data/schemas/zero.pilllight.data.source.PillLightDatabase/3.json
-            SQLiteDatabase.openOrCreateDatabase(tempFile, null).use { rawDb ->
-                rawDb.execSQL(
-                    "CREATE TABLE IF NOT EXISTS `active_medication` (`id` TEXT NOT NULL, `itemSeq` TEXT NOT NULL, `name` TEXT NOT NULL, `ingredientCode` TEXT NOT NULL, `ingredientName` TEXT NOT NULL, `efficacyGroup` TEXT NOT NULL, `oneLineEfficacy` TEXT NOT NULL, `cautionTag` TEXT, `isExtendedRelease` INTEGER NOT NULL, `pillImageUrl` TEXT, `catalogRevision` TEXT, `drugClass` TEXT NOT NULL, `remainingDoses` INTEGER NOT NULL, `totalDoses` INTEGER NOT NULL, `dailyCount` INTEGER NOT NULL, `nextAlarmEpochMinute` INTEGER NOT NULL, `syncedAtEpochMinute` INTEGER NOT NULL, `prescriptionId` TEXT NOT NULL, `mealRelation` TEXT NOT NULL, `bagTitle` TEXT NOT NULL, `cardGroupId` TEXT NOT NULL, `folderId` TEXT, `originalFolderId` TEXT, `sortOrder` INTEGER NOT NULL, `alarmEnabled` INTEGER NOT NULL, `lastTakenAtEpochMinute` INTEGER, `completedAtEpochMinute` INTEGER, PRIMARY KEY(`id`))",
-                )
-                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_active_medication_nextAlarmEpochMinute` ON `active_medication` (`nextAlarmEpochMinute`)")
-                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_active_medication_prescriptionId` ON `active_medication` (`prescriptionId`)")
-                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_active_medication_cardGroupId` ON `active_medication` (`cardGroupId`)")
-                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_active_medication_folderId` ON `active_medication` (`folderId`)")
-                rawDb.execSQL(
-                    "CREATE TABLE IF NOT EXISTS `dose_schedule` (`id` TEXT NOT NULL, `prescriptionId` TEXT NOT NULL, `doseNumber` INTEGER NOT NULL, `totalDoses` INTEGER NOT NULL, `dailyCount` INTEGER NOT NULL, `mealRelation` TEXT NOT NULL, `scheduledEpochMinute` INTEGER NOT NULL, `status` TEXT NOT NULL, `takenAtEpochMinute` INTEGER, PRIMARY KEY(`id`))",
-                )
-                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_dose_schedule_scheduledEpochMinute` ON `dose_schedule` (`scheduledEpochMinute`)")
-                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_dose_schedule_status_scheduledEpochMinute` ON `dose_schedule` (`status`, `scheduledEpochMinute`)")
-                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_dose_schedule_prescriptionId_status_scheduledEpochMinute` ON `dose_schedule` (`prescriptionId`, `status`, `scheduledEpochMinute`)")
-                rawDb.execSQL("CREATE TABLE IF NOT EXISTS `app_meta` (`key` TEXT NOT NULL, `streakDays` INTEGER NOT NULL, PRIMARY KEY(`key`))")
-                rawDb.execSQL("CREATE TABLE IF NOT EXISTS `bag_folder` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `sortOrder` INTEGER NOT NULL, `createdAtEpochMinute` INTEGER NOT NULL, PRIMARY KEY(`id`))")
-                rawDb.execSQL("CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY, identity_hash TEXT)")
-                rawDb.execSQL("INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES(42, 'd8c2e4ca7e89e31ae934e5064c44022a')")
-                rawDb.execSQL(
-                    "INSERT INTO active_medication (id, itemSeq, name, ingredientCode, ingredientName, efficacyGroup, oneLineEfficacy, cautionTag, isExtendedRelease, pillImageUrl, catalogRevision, drugClass, remainingDoses, totalDoses, dailyCount, nextAlarmEpochMinute, syncedAtEpochMinute, prescriptionId, mealRelation, bagTitle, cardGroupId, folderId, originalFolderId, sortOrder, alarmEnabled, lastTakenAtEpochMinute, completedAtEpochMinute) " +
-                        "VALUES ('m1', '202100001', '타이레놀정', 'INGR_1', '아세트아미노펜', '해열진통', '두통 완화', NULL, 0, NULL, 'v1', '일반의약품', 3, 9, 3, 1000, 900, 'rx1', '식후 30분', '감기 봉투', 'grp1', NULL, NULL, 0, 1, NULL, NULL)",
-                )
-                rawDb.version = 3
-            }
-
-            // Reopen with Room v6 + MIGRATION_3_4 -> MIGRATION_4_5 -> MIGRATION_5_6 (validates full schema hash + preserved row)
-            val migratedDb = Room.databaseBuilder(context, PillLightDatabase::class.java, tempFile.absolutePath)
-                .allowMainThreadQueries()
-                .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
-                .build()
-            try {
-                val migratedRepo = RoomMedicationRepository(migratedDb.medicationDao())
-                val rows = migratedRepo.getActiveMedications()
-                assertEquals(1, rows.size)
-                assertEquals(MedicationId("m1"), rows.single().id)
-                assertEquals("타이레놀정", rows.single().drug.name)
-                assertNull(rows.single().customScheduleSpec)
-                assertEquals(AppThemeMode.SYSTEM, migratedRepo.getThemeMode())
-            } finally {
-                migratedDb.close()
-            }
-        } finally {
-            tempFile.delete()
-            File("${tempFile.absolutePath}-wal").delete()
-            File("${tempFile.absolutePath}-shm").delete()
-        }
-    }
-
-    @Test
-    fun migration4To5PreservesStreakAndAddsDefaultThemeMode() = runTest {
-        val context = RuntimeEnvironment.getApplication()
-        val tempFile = File.createTempFile("pilllight_mig_4_5_", ".db", context.cacheDir)
-        try {
-            SQLiteDatabase.openOrCreateDatabase(tempFile, null).use { rawDb ->
-                rawDb.execSQL(
-                    "CREATE TABLE IF NOT EXISTS `active_medication` (`id` TEXT NOT NULL, `itemSeq` TEXT NOT NULL, `name` TEXT NOT NULL, `ingredientCode` TEXT NOT NULL, `ingredientName` TEXT NOT NULL, `efficacyGroup` TEXT NOT NULL, `oneLineEfficacy` TEXT NOT NULL, `cautionTag` TEXT, `isExtendedRelease` INTEGER NOT NULL, `pillImageUrl` TEXT, `catalogRevision` TEXT, `drugClass` TEXT NOT NULL, `remainingDoses` INTEGER NOT NULL, `totalDoses` INTEGER NOT NULL, `dailyCount` INTEGER NOT NULL, `nextAlarmEpochMinute` INTEGER NOT NULL, `syncedAtEpochMinute` INTEGER NOT NULL, `prescriptionId` TEXT NOT NULL, `mealRelation` TEXT NOT NULL, `bagTitle` TEXT NOT NULL, `cardGroupId` TEXT NOT NULL, `folderId` TEXT, `originalFolderId` TEXT, `sortOrder` INTEGER NOT NULL, `alarmEnabled` INTEGER NOT NULL, `lastTakenAtEpochMinute` INTEGER, `completedAtEpochMinute` INTEGER, `scheduleSpecJson` TEXT NOT NULL, PRIMARY KEY(`id`))",
-                )
-                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_active_medication_nextAlarmEpochMinute` ON `active_medication` (`nextAlarmEpochMinute`)")
-                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_active_medication_prescriptionId` ON `active_medication` (`prescriptionId`)")
-                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_active_medication_cardGroupId` ON `active_medication` (`cardGroupId`)")
-                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_active_medication_folderId` ON `active_medication` (`folderId`)")
-                rawDb.execSQL(
-                    "CREATE TABLE IF NOT EXISTS `dose_schedule` (`id` TEXT NOT NULL, `prescriptionId` TEXT NOT NULL, `doseNumber` INTEGER NOT NULL, `totalDoses` INTEGER NOT NULL, `dailyCount` INTEGER NOT NULL, `mealRelation` TEXT NOT NULL, `scheduledEpochMinute` INTEGER NOT NULL, `status` TEXT NOT NULL, `takenAtEpochMinute` INTEGER, PRIMARY KEY(`id`))",
-                )
-                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_dose_schedule_scheduledEpochMinute` ON `dose_schedule` (`scheduledEpochMinute`)")
-                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_dose_schedule_status_scheduledEpochMinute` ON `dose_schedule` (`status`, `scheduledEpochMinute`)")
-                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_dose_schedule_prescriptionId_status_scheduledEpochMinute` ON `dose_schedule` (`prescriptionId`, `status`, `scheduledEpochMinute`)")
-                rawDb.execSQL("CREATE TABLE IF NOT EXISTS `app_meta` (`key` TEXT NOT NULL, `streakDays` INTEGER NOT NULL, PRIMARY KEY(`key`))")
-                rawDb.execSQL("CREATE TABLE IF NOT EXISTS `bag_folder` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `sortOrder` INTEGER NOT NULL, `createdAtEpochMinute` INTEGER NOT NULL, PRIMARY KEY(`id`))")
-                rawDb.execSQL("CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY, identity_hash TEXT)")
-                rawDb.execSQL("INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES(42, '62618260f9805b171f92128d3c245b80')")
-                rawDb.execSQL("INSERT INTO app_meta (`key`, streakDays) VALUES ('singleton', 7)")
-                rawDb.version = 4
-            }
-
-            val migratedDb = Room.databaseBuilder(context, PillLightDatabase::class.java, tempFile.absolutePath)
-                .allowMainThreadQueries()
-                .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
-                .build()
-            try {
-                val migratedRepo = RoomMedicationRepository(migratedDb.medicationDao())
-                assertEquals(7, migratedRepo.getStreakDays())
-                assertEquals(AppThemeMode.SYSTEM, migratedRepo.getThemeMode())
-                migratedRepo.updateThemeMode(AppThemeMode.DARK)
-                assertEquals(7, migratedRepo.getStreakDays())
-                assertEquals(AppThemeMode.DARK, migratedRepo.getThemeMode())
-            } finally {
-                migratedDb.close()
-            }
-        } finally {
-            tempFile.delete()
-            File("${tempFile.absolutePath}-wal").delete()
-            File("${tempFile.absolutePath}-shm").delete()
-        }
-    }
-
-    @Test
     fun clearAllMedicationDataDeletesRecordsResetsStreakAndPreservesThemeMode() = runTest {
         val slot = kstDayStart + 8.hours
         val med = ActiveMedication(
@@ -492,125 +381,6 @@ class RealSqliteMedicationDaoTest {
         assertEquals(expected, repo.getAlarmPreferences())
         assertEquals(AppThemeMode.DARK, repo.getThemeMode())
         assertEquals(0, repo.getStreakDays())
-    }
-
-    @Test
-    fun migration6To7AddsAlarmPreferencesAndPreservesMetaAndDurRules() = runTest {
-        val context = RuntimeEnvironment.getApplication()
-        val tempFile = File.createTempFile("pilllight_mig_6_7_", ".db", context.cacheDir)
-        try {
-            SQLiteDatabase.openOrCreateDatabase(tempFile, null).use { rawDb ->
-                rawDb.execSQL(
-                    "CREATE TABLE IF NOT EXISTS `active_medication` (`id` TEXT NOT NULL, `itemSeq` TEXT NOT NULL, `name` TEXT NOT NULL, `ingredientCode` TEXT NOT NULL, `ingredientName` TEXT NOT NULL, `efficacyGroup` TEXT NOT NULL, `oneLineEfficacy` TEXT NOT NULL, `cautionTag` TEXT, `isExtendedRelease` INTEGER NOT NULL, `pillImageUrl` TEXT, `catalogRevision` TEXT, `drugClass` TEXT NOT NULL, `remainingDoses` INTEGER NOT NULL, `totalDoses` INTEGER NOT NULL, `dailyCount` INTEGER NOT NULL, `nextAlarmEpochMinute` INTEGER NOT NULL, `syncedAtEpochMinute` INTEGER NOT NULL, `prescriptionId` TEXT NOT NULL, `mealRelation` TEXT NOT NULL, `bagTitle` TEXT NOT NULL, `cardGroupId` TEXT NOT NULL, `folderId` TEXT, `originalFolderId` TEXT, `sortOrder` INTEGER NOT NULL, `alarmEnabled` INTEGER NOT NULL, `lastTakenAtEpochMinute` INTEGER, `completedAtEpochMinute` INTEGER, `scheduleSpecJson` TEXT NOT NULL, PRIMARY KEY(`id`))",
-                )
-                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_active_medication_nextAlarmEpochMinute` ON `active_medication` (`nextAlarmEpochMinute`)")
-                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_active_medication_prescriptionId` ON `active_medication` (`prescriptionId`)")
-                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_active_medication_cardGroupId` ON `active_medication` (`cardGroupId`)")
-                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_active_medication_folderId` ON `active_medication` (`folderId`)")
-                rawDb.execSQL(
-                    "CREATE TABLE IF NOT EXISTS `dose_schedule` (`id` TEXT NOT NULL, `prescriptionId` TEXT NOT NULL, `doseNumber` INTEGER NOT NULL, `totalDoses` INTEGER NOT NULL, `dailyCount` INTEGER NOT NULL, `mealRelation` TEXT NOT NULL, `scheduledEpochMinute` INTEGER NOT NULL, `status` TEXT NOT NULL, `takenAtEpochMinute` INTEGER, PRIMARY KEY(`id`))",
-                )
-                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_dose_schedule_scheduledEpochMinute` ON `dose_schedule` (`scheduledEpochMinute`)")
-                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_dose_schedule_status_scheduledEpochMinute` ON `dose_schedule` (`status`, `scheduledEpochMinute`)")
-                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_dose_schedule_prescriptionId_status_scheduledEpochMinute` ON `dose_schedule` (`prescriptionId`, `status`, `scheduledEpochMinute`)")
-                rawDb.execSQL("CREATE TABLE IF NOT EXISTS `app_meta` (`key` TEXT NOT NULL, `streakDays` INTEGER NOT NULL, `themeMode` TEXT NOT NULL, PRIMARY KEY(`key`))")
-                rawDb.execSQL("CREATE TABLE IF NOT EXISTS `bag_folder` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `sortOrder` INTEGER NOT NULL, `createdAtEpochMinute` INTEGER NOT NULL, PRIMARY KEY(`id`))")
-                rawDb.execSQL("CREATE TABLE IF NOT EXISTS `dur_contraindication_rule` (`codeA` TEXT NOT NULL, `codeB` TEXT NOT NULL, `reason` TEXT NOT NULL, `updatedAtEpochSeconds` INTEGER NOT NULL, PRIMARY KEY(`codeA`, `codeB`))")
-                rawDb.execSQL("CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY, identity_hash TEXT)")
-                rawDb.execSQL("INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES(42, 'b6f3daae219ae1765a964555e646a678')")
-                rawDb.execSQL("INSERT INTO app_meta (`key`, streakDays, themeMode) VALUES ('singleton', 12, 'DARK')")
-                rawDb.execSQL("INSERT INTO dur_contraindication_rule (codeA, codeB, reason, updatedAtEpochSeconds) VALUES ('D1', 'D2', '병용금기', 100)")
-                rawDb.version = 6
-            }
-
-            val migratedDb = Room.databaseBuilder(context, PillLightDatabase::class.java, tempFile.absolutePath)
-                .allowMainThreadQueries()
-                .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
-                .build()
-            try {
-                val migratedRepo = RoomMedicationRepository(migratedDb.medicationDao())
-                assertEquals(12, migratedRepo.getStreakDays())
-                assertEquals(AppThemeMode.DARK, migratedRepo.getThemeMode())
-                assertEquals(AlarmPreferences(), migratedRepo.getAlarmPreferences())
-                assertEquals(1, migratedDb.durRuleDao().getAll().size)
-
-                val deviceSound = AlarmSound.DeviceUri(uri = "content://media/internal/audio/media/42", displayName = "아침 벨")
-                val updated = AlarmPreferences(
-                    mode = AlarmMode.STRONG,
-                    sound = deviceSound,
-                    snoozeMinutes = 20,
-                )
-                migratedRepo.updateAlarmPreferences(updated)
-                assertEquals(updated, migratedRepo.getAlarmPreferences())
-                assertEquals(12, migratedRepo.getStreakDays())
-                assertEquals(AppThemeMode.DARK, migratedRepo.getThemeMode())
-            } finally {
-                migratedDb.close()
-            }
-        } finally {
-            tempFile.delete()
-            File("${tempFile.absolutePath}-wal").delete()
-            File("${tempFile.absolutePath}-shm").delete()
-        }
-    }
-
-    @Test
-    fun migration7To8DeletesD000147RulesAndTrimsQuotes() = runTest {
-        val context = RuntimeEnvironment.getApplication()
-        val tempFile = File.createTempFile("pilllight_mig_7_8_", ".db", context.cacheDir)
-        try {
-            SQLiteDatabase.openOrCreateDatabase(tempFile, null).use { rawDb ->
-                rawDb.execSQL(
-                    "CREATE TABLE IF NOT EXISTS `active_medication` (`id` TEXT NOT NULL, `itemSeq` TEXT NOT NULL, `name` TEXT NOT NULL, `ingredientCode` TEXT NOT NULL, `ingredientName` TEXT NOT NULL, `efficacyGroup` TEXT NOT NULL, `oneLineEfficacy` TEXT NOT NULL, `cautionTag` TEXT, `isExtendedRelease` INTEGER NOT NULL, `pillImageUrl` TEXT, `catalogRevision` TEXT, `drugClass` TEXT NOT NULL, `remainingDoses` INTEGER NOT NULL, `totalDoses` INTEGER NOT NULL, `dailyCount` INTEGER NOT NULL, `nextAlarmEpochMinute` INTEGER NOT NULL, `syncedAtEpochMinute` INTEGER NOT NULL, `prescriptionId` TEXT NOT NULL, `mealRelation` TEXT NOT NULL, `bagTitle` TEXT NOT NULL, `cardGroupId` TEXT NOT NULL, `folderId` TEXT, `originalFolderId` TEXT, `sortOrder` INTEGER NOT NULL, `alarmEnabled` INTEGER NOT NULL, `lastTakenAtEpochMinute` INTEGER, `completedAtEpochMinute` INTEGER, `scheduleSpecJson` TEXT NOT NULL, PRIMARY KEY(`id`))",
-                )
-                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_active_medication_nextAlarmEpochMinute` ON `active_medication` (`nextAlarmEpochMinute`)")
-                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_active_medication_prescriptionId` ON `active_medication` (`prescriptionId`)")
-                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_active_medication_cardGroupId` ON `active_medication` (`cardGroupId`)")
-                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_active_medication_folderId` ON `active_medication` (`folderId`)")
-                rawDb.execSQL(
-                    "CREATE TABLE IF NOT EXISTS `dose_schedule` (`id` TEXT NOT NULL, `prescriptionId` TEXT NOT NULL, `doseNumber` INTEGER NOT NULL, `totalDoses` INTEGER NOT NULL, `dailyCount` INTEGER NOT NULL, `mealRelation` TEXT NOT NULL, `scheduledEpochMinute` INTEGER NOT NULL, `status` TEXT NOT NULL, `takenAtEpochMinute` INTEGER, PRIMARY KEY(`id`))",
-                )
-                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_dose_schedule_scheduledEpochMinute` ON `dose_schedule` (`scheduledEpochMinute`)")
-                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_dose_schedule_status_scheduledEpochMinute` ON `dose_schedule` (`status`, `scheduledEpochMinute`)")
-                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_dose_schedule_prescriptionId_status_scheduledEpochMinute` ON `dose_schedule` (`prescriptionId`, `status`, `scheduledEpochMinute`)")
-                rawDb.execSQL(
-                    "CREATE TABLE IF NOT EXISTS `app_meta` (`key` TEXT NOT NULL, `streakDays` INTEGER NOT NULL, `themeMode` TEXT NOT NULL, `alarmMode` TEXT NOT NULL, `alarmRingBehavior` TEXT NOT NULL, `alarmSoundType` TEXT NOT NULL, `alarmSoundValue` TEXT NOT NULL, `alarmSoundTitle` TEXT NOT NULL, `alarmSnoozeMinutes` INTEGER NOT NULL, `alarmVibrateEnabled` INTEGER NOT NULL, `alarmStrongBypassSilent` INTEGER NOT NULL, `alarmShowDrugNamesOnLockScreen` INTEGER NOT NULL, PRIMARY KEY(`key`))",
-                )
-                rawDb.execSQL("CREATE TABLE IF NOT EXISTS `bag_folder` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `sortOrder` INTEGER NOT NULL, `createdAtEpochMinute` INTEGER NOT NULL, PRIMARY KEY(`id`))")
-                rawDb.execSQL("CREATE TABLE IF NOT EXISTS `dur_contraindication_rule` (`codeA` TEXT NOT NULL, `codeB` TEXT NOT NULL, `reason` TEXT NOT NULL, `updatedAtEpochSeconds` INTEGER NOT NULL, PRIMARY KEY(`codeA`, `codeB`))")
-                rawDb.execSQL("CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY, identity_hash TEXT)")
-                rawDb.execSQL("INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES(42, 'f05fe69b3ed5f8cd1725e124b02803bc')")
-                rawDb.execSQL(
-                    "INSERT INTO dur_contraindication_rule (codeA, codeB, reason, updatedAtEpochSeconds) VALUES " +
-                        "('D000147', 'D000515', '복합제 오탐', 100), " +
-                        "('D000001', 'D000147', '역순 복합제 오탐', 100), " +
-                        "('D000297', 'D000769', '\"병용 시 혈중농도 상승\"', 100), " +
-                        "('D000259', 'D000515', '“중증 이상반응”', 100), " +
-                        "('D000035', 'D000139', '세로토닌 증후군', 100)",
-                )
-                rawDb.version = 7
-            }
-
-            val migratedDb = Room.databaseBuilder(context, PillLightDatabase::class.java, tempFile.absolutePath)
-                .allowMainThreadQueries()
-                .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
-                .build()
-            try {
-                val rules = migratedDb.durRuleDao().getAll()
-                assertEquals(3, rules.size)
-                assertTrue(rules.none { it.codeA == "D000147" || it.codeB == "D000147" })
-                val byPair = rules.associateBy { it.codeA to it.codeB }
-                assertEquals("병용 시 혈중농도 상승", byPair["D000297" to "D000769"]?.reason)
-                assertEquals("중증 이상반응", byPair["D000259" to "D000515"]?.reason)
-                assertEquals("세로토닌 증후군", byPair["D000035" to "D000139"]?.reason)
-            } finally {
-                migratedDb.close()
-            }
-        } finally {
-            tempFile.delete()
-            File("${tempFile.absolutePath}-wal").delete()
-            File("${tempFile.absolutePath}-shm").delete()
-        }
     }
 
     @Test
@@ -737,52 +507,6 @@ class RealSqliteMedicationDaoTest {
         val row = repo.getSchedulesInRange(kstDayStart, kstDayStart + 1.days).single()
         assertEquals(1, row.doseNumber)
         assertEquals(1, row.totalDoses)
-    }
-
-    @Test
-    fun migration5To6AddsDurContraindicationRuleTableAndPreservesExistingRows() = runTest {
-        val context = RuntimeEnvironment.getApplication()
-        val tempFile = File.createTempFile("pilllight_mig_5_6_", ".db", context.cacheDir)
-        try {
-            SQLiteDatabase.openOrCreateDatabase(tempFile, null).use { rawDb ->
-                rawDb.execSQL(
-                    "CREATE TABLE IF NOT EXISTS `active_medication` (`id` TEXT NOT NULL, `itemSeq` TEXT NOT NULL, `name` TEXT NOT NULL, `ingredientCode` TEXT NOT NULL, `ingredientName` TEXT NOT NULL, `efficacyGroup` TEXT NOT NULL, `oneLineEfficacy` TEXT NOT NULL, `cautionTag` TEXT, `isExtendedRelease` INTEGER NOT NULL, `pillImageUrl` TEXT, `catalogRevision` TEXT, `drugClass` TEXT NOT NULL, `remainingDoses` INTEGER NOT NULL, `totalDoses` INTEGER NOT NULL, `dailyCount` INTEGER NOT NULL, `nextAlarmEpochMinute` INTEGER NOT NULL, `syncedAtEpochMinute` INTEGER NOT NULL, `prescriptionId` TEXT NOT NULL, `mealRelation` TEXT NOT NULL, `bagTitle` TEXT NOT NULL, `cardGroupId` TEXT NOT NULL, `folderId` TEXT, `originalFolderId` TEXT, `sortOrder` INTEGER NOT NULL, `alarmEnabled` INTEGER NOT NULL, `lastTakenAtEpochMinute` INTEGER, `completedAtEpochMinute` INTEGER, `scheduleSpecJson` TEXT NOT NULL, PRIMARY KEY(`id`))",
-                )
-                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_active_medication_nextAlarmEpochMinute` ON `active_medication` (`nextAlarmEpochMinute`)")
-                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_active_medication_prescriptionId` ON `active_medication` (`prescriptionId`)")
-                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_active_medication_cardGroupId` ON `active_medication` (`cardGroupId`)")
-                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_active_medication_folderId` ON `active_medication` (`folderId`)")
-                rawDb.execSQL(
-                    "CREATE TABLE IF NOT EXISTS `dose_schedule` (`id` TEXT NOT NULL, `prescriptionId` TEXT NOT NULL, `doseNumber` INTEGER NOT NULL, `totalDoses` INTEGER NOT NULL, `dailyCount` INTEGER NOT NULL, `mealRelation` TEXT NOT NULL, `scheduledEpochMinute` INTEGER NOT NULL, `status` TEXT NOT NULL, `takenAtEpochMinute` INTEGER, PRIMARY KEY(`id`))",
-                )
-                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_dose_schedule_scheduledEpochMinute` ON `dose_schedule` (`scheduledEpochMinute`)")
-                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_dose_schedule_status_scheduledEpochMinute` ON `dose_schedule` (`status`, `scheduledEpochMinute`)")
-                rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_dose_schedule_prescriptionId_status_scheduledEpochMinute` ON `dose_schedule` (`prescriptionId`, `status`, `scheduledEpochMinute`)")
-                rawDb.execSQL("CREATE TABLE IF NOT EXISTS `app_meta` (`key` TEXT NOT NULL, `streakDays` INTEGER NOT NULL, `themeMode` TEXT NOT NULL, PRIMARY KEY(`key`))")
-                rawDb.execSQL("CREATE TABLE IF NOT EXISTS `bag_folder` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `sortOrder` INTEGER NOT NULL, `createdAtEpochMinute` INTEGER NOT NULL, PRIMARY KEY(`id`))")
-                rawDb.execSQL("CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY, identity_hash TEXT)")
-                rawDb.execSQL("INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES(42, '2778b2aadf9abeea01b7ab808ccd2ff3')")
-                rawDb.execSQL("INSERT INTO app_meta (`key`, streakDays, themeMode) VALUES ('singleton', 9, 'DARK')")
-                rawDb.version = 5
-            }
-
-            val migratedDb = Room.databaseBuilder(context, PillLightDatabase::class.java, tempFile.absolutePath)
-                .allowMainThreadQueries()
-                .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
-                .build()
-            try {
-                val migratedRepo = RoomMedicationRepository(migratedDb.medicationDao())
-                assertEquals(9, migratedRepo.getStreakDays())
-                assertEquals(AppThemeMode.DARK, migratedRepo.getThemeMode())
-                assertTrue(migratedDb.durRuleDao().getAll().isEmpty())
-            } finally {
-                migratedDb.close()
-            }
-        } finally {
-            tempFile.delete()
-            File("${tempFile.absolutePath}-wal").delete()
-            File("${tempFile.absolutePath}-shm").delete()
-        }
     }
 
     @Test

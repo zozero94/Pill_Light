@@ -132,7 +132,7 @@ class AndroidDebugToolsController(
             appVersionName = BuildConfig.VERSION_NAME,
             adUnitId = "",
             isTestAdUnit = false,
-            databaseVersion = 7,
+            databaseVersion = 1,
             allowBackupEnabled = allowBackup,
             isCrashlyticsEnabled = !BuildConfig.DEBUG,
         )

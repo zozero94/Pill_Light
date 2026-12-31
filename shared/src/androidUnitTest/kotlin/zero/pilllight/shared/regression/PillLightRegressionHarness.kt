@@ -18,10 +18,6 @@ import zero.pilllight.core.testing.FakeAlarmScheduler
 import zero.pilllight.core.testing.FakeBagScannerRepository
 import zero.pilllight.core.testing.FakeDrugCatalogRepository
 import zero.pilllight.data.RoomMedicationRepository
-import zero.pilllight.data.source.MIGRATION_3_4
-import zero.pilllight.data.source.MIGRATION_4_5
-import zero.pilllight.data.source.MIGRATION_5_6
-import zero.pilllight.data.source.MIGRATION_6_7
 import zero.pilllight.data.source.PillLightDatabase
 import zero.pilllight.domain.repository.DrugCatalogRepository
 import zero.pilllight.domain.usecase.CompleteAlarmSlotUseCase
@@ -78,7 +74,6 @@ class PillLightRegressionHarness(
         .allowMainThreadQueries()
         .setQueryExecutor { command -> command.run() }
         .setTransactionExecutor { command -> command.run() }
-        .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
         .build()
 
     val medicationRepository = RoomMedicationRepository(database.medicationDao())

@@ -62,7 +62,7 @@ class DebugViewModelTest {
             appVersionName = "1.0.0",
             adUnitId = "ca-app-pub-3940256099942544/2247696110",
             isTestAdUnit = true,
-            databaseVersion = 7,
+            databaseVersion = 1,
             allowBackupEnabled = false,
             isCrashlyticsEnabled = false,
         )
