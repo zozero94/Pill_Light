@@ -3,11 +3,10 @@
 <!-- 덮어쓰기 방식으로 최대 80줄 이내를 유지한다. 최신 커밋 해시는 세션 시작 훅의 git log에 위임한다. -->
 
 - **기준일:** 2026-12-31
-- **현재 단계:** 비대 파일 14개 1차 구조 분리(`AGENTS.md` 단일 책임 규칙 추가, Workers 비순환 모듈화, `PillLightApp` 호스트 분리, 4개 병렬 코드리뷰 및 수정 반영) 완료 → **2차 단일 책임 클래스 분리 후 GitHub APK 릴리즈(`v0.1.0-debug.3`) 및 스토어 등록·제출 단계**
+- **현재 단계:** 1차·2차 단일 책임 파일·클래스 분리 및 2회 병렬 코드리뷰 수정 완료(프로덕션 파일 194개 중 188개·97%가 800줄 이하) → **실기기(`SM-S931N`, `SM-S911N`) 최종 검증 및 스토어 등록·제출 단계**
 
 ## 다음 할 일 (출시 전 점검)
 
-- [ ] 2차 단일 책임 클래스 분리 — `Workers`(`drug-normalizer`, `mfds-client`), `Data`(`RoomMedicationRepository`), `Feature`(`HomeViewModel`, `DurResultViewModel`, `DurScheduleAndDrugCards`, `BagDetailViewModel`, `MyBagsViewModel`), `DesignSystem`(`YakCustomScheduleScreen`)
 - [ ] 실기기 최종 확인 (`SM-S931N`, `SM-S911N`) — `v0.1.0-debug.3` APK 기준 Room `v7→v8` 마이그레이션, DUR 3D 신호등·로띠 전환, DUR 충돌 약 포함 등록·병용금기 확인 창, 바텀시트 드래그 닫기, 약봉투 상세 복용 일정 버튼(ON/OFF), 약 검색 로딩 로띠, `싱귤레어정` 약봉투 재스캔, 알람 발화·잠금화면 인증 열람·재부팅 복구 확인
 - [ ] 라이브 관찰 2건 선택 점검 — `뷁뷂뷃` 0건 검색 시 MFDS 응답 지연(~5.4s)으로 네거티브 캐시 미적용, `프리아정` 검색 시 정확 부분일치 3건(`프리아제정`·`프리아틸정`·`타프리아정`)만 반환되고 오타 `프리야정` 미포함
 - [ ] 공용 Google Drive 폴더 생성 및 약봉투 사진 업로드 (OCR + 조합별 DUR 자동 검증용; 케이스는 `workers/test/fixtures/dur-regressions.json`에 추가)
@@ -17,14 +16,14 @@
 
 ## 최근 완료 (최대 8건)
 
+- `6677b1d` Cloudflare Workers 엔트리·검증기를 비순환 도메인 모듈로 분리
+- `b694379` Fakes·RepositoriesImpl을 저장소별 단일 책임 파일로 분리
+- `e99a466` 대형 Compose 화면 및 PillLightApp 라우트 호스트를 역할별 파일로 분리
+- `381d5af` MVI 단일 파일 5개를 Contract·ViewModel·Screen·컴포넌트로 분리
+- `624496a` `AGENTS.md` 단일 책임 파일 분리 규칙 추가 및 진행 현황 갱신
 - `25f3830` DUR 충돌 약 포함 전체 알람 등록(A안) 및 병용금기 확인 다이얼로그 추가
 - `bfff949` OCR 오독 경합 시 2차 정밀 재판독 후보 힌트 전달 및 괄호 성분 필터 개선
 - `80717f4` UI 교훈 및 진행 현황 문서 갱신
-- `41ab73e` 복용 일정 스테퍼·바텀시트 드래그 닫기·약 검색 신호등 로딩 로띠 개선
-- `ca60f6d` 홈·내 약봉투 펼침 상태 유지 및 약봉투 상세 복용 일정 진입 버튼 개선
-- `84924d3` DUR 3D 발광 신호등·공용 칩·로띠 4종 통일 및 퇴장 애니메이션 보강
-- `c24b15f` `AGENTS.md`에 작업 마무리 잔여물 정리 규칙 추가
-- `6c3b021` 완료된 일회성 D1 패치 스크립트(`patch:master`) 제거
 
 ## 보류 · 운영 결정
 
