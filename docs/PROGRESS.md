@@ -2,26 +2,28 @@
 
 <!-- 덮어쓰기 방식으로 최대 80줄 이내를 유지한다. 최신 커밋 해시는 세션 시작 훅의 git log에 위임한다. -->
 
-- **기준일:** 2026-12-30
-- **현재 단계:** 요청 기능 4종(회차 괄호 제거 · 없는 약 직접 추가/빈 검색 바텀시트 · 약봉투 삭제 · 복용일정 무제한 반복) 구현·리뷰·검증 완료 → **실기기 검증 및 스토어 등록·제출 단계**
+- **기준일:** 2026-12-31
+- **현재 단계:** 11개 에이전트 `/code-review` 근본 원인 일괄 수정 커밋 완료 + 원격 D1 `drug_master_fts`(31,835건) 적재·`pill-light-edge` `v4` 배포(`072896e9-0b03-4530-98e6-31ea117001c0`)·라이브 API 검증 완료 → **실기기 재설치 검증 및 스토어 등록·제출 단계**
 
 ## 다음 할 일 (출시 전 점검)
 
-- [ ] 실기기 최종 검증 (`SM-S931N` Android + `SM-F776N` + iPhone) — 무제한 일정 등록/리필/혼합 병합 카드, 약봉투 삭제, 빈 검색 직접 추가 시트, 알람 즉시/5초 발화, 잠금화면 인증 열람, 재부팅 복구, 릴리즈 Crashlytics 확인
+- [ ] 실기기 재설치 및 검증 (`SM-S931N`, `SM-S911N`) — Room `v7→v8` 마이그레이션, 새 DUR 토스트·배너 UI, 검색·따로 등록 경고, 알람 발화, 잠금화면 인증 열람, 재부팅 복구, 릴리즈 Crashlytics 확인
+- [ ] 라이브 관찰 2건 선택 점검 — `뷁뷂뷃` 0건 검색 시 MFDS 응답 지연(~5.4s)으로 네거티브 캐시 미적용, `프리아정` 검색 시 정확 부분일치 3건(`프리아제정`·`프리아틸정`·`타프리아정`)만 반환되고 오타 `프리야정` 미포함
+- [ ] 공용 Google Drive 폴더 생성 및 약봉투 사진 업로드 (OCR + 조합별 DUR 자동 검증용; 케이스는 `workers/test/fixtures/dur-regressions.json`에 추가)
 - [ ] 스토어 등록 문구·이미지 에셋 준비 (UI 최종 확정 후: 설명·출시 노트·키워드·심사 메모, 512×512 아이콘, 1024×500 그래픽 이미지, 실기기 스크린샷)
 - [ ] Google Play Console 등록 및 `app-release.aab` 업로드 — 개인정보처리방침 URL(`https://zozero94.github.io/Pill_Light/privacy`), 데이터 보안(`1.0.0` 무광고·광고 ID 미사용), 콘텐츠 등급 제출 ([STORE_LAUNCH_CHECKLIST.md](./STORE_LAUNCH_CHECKLIST.md))
 - [ ] App Store Connect 등록 및 Xcode `Archive` 업로드 — 개인정보처리방침·지원 URL(`https://zozero94.github.io/Pill_Light/`), 앱 개인정보 보호 4개 항목 제출 ([STORE_LAUNCH_CHECKLIST.md](./STORE_LAUNCH_CHECKLIST.md))
 
 ## 최근 완료 (최대 8건)
 
-- (이번 작업) 복용일정 무제한 반복 추가(옵션 A `무제한` 알약 스위치, `totalDoses = 0` + 90일/45일 롤링 자동 리필, `PrescriptionScheduleStats` 집계 쿼리, 전 호출부 `localHourMinute`/`refillNow` 전달, 혼합 병합 카드 보존, WCAG 대비·TalkBack 개선)
+- `83b3c92` 홈·내 약봉투·약 검색 DUR 즉시 경고 UI 및 접근성 개선
+- `03172a0` Room `v7→v8` 마이그레이션·DUR 규칙 스코프 교체 및 `enrich` 폴백 보호
+- `95a157c` Domain DUR 판정 단일화·성분 정규화 보강 및 초성 검색 우선순위 개선
+- `0b32d32` Workers DUR 정제·FTS5 검색·캐시 가드 개선 및 회귀 테스트 구축 (`drug_master_fts` 31,835행·`v4` 배포 `072896e9-0b03-4530-98e6-31ea117001c0` 완료)
+- `434522c` `AGENTS.md`와 `PROGRESS.md`에서 `SM-S911N` 기기 설치 제한 규칙 제거
+- `a2efe0e` 복용일정 무제한 반복 추가 및 롤링 자동 리필·혼합 병합 카드·접근성 개선
 - `f74110e` 약봉투 개별 약 삭제·복용 중 영구 삭제 기능 추가 및 미사용 `CardQuickAction` 정리
 - `f1bf0fb` 약 검색 빈 화면 직접 추가 바텀시트 구현 및 공용 바텀시트 인셋·포커스 정리
-- `b6a3b08` 홈·월간·일정 설정 캘린더 버튼 리플을 시각적 칩 외곽선과 일치시킴
-- `5e5afda` 없는 약 이름으로 직접 추가 기능 및 약 검색 하단 Edge-to-Edge 대응
-- `3753bd0` 복약 캘린더 하단 스크롤 Edge-to-Edge 대응 및 진행도 문서 갱신
-- `2221a73` `PROGRESS.md` 최신화 및 진행도 갱신·무광고 규칙 `AGENTS.md` 반영
-- `7a803ca` iOS 서명 팀 설정 및 Firebase Analytics·Crashlytics SPM 연동
 
 ## 보류 · 운영 결정
 
