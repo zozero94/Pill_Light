@@ -9,6 +9,7 @@
 - **DI & 로컬 DB:** `kotlin-inject` + KSP 2단 구조(`DataComponent` in `:data` → `AppComponent` in `:shared` / `AndroidAppComponent` in `:app`)와 `Room KMP` (`BundledSQLiteDriver`)를 사용한다. 플랫폼 전용 기능(알람, 광고 등)은 `DelegatingRegistry`로 연결한다.
 - **서버리스 무료 플랜 원칙:** 상시 서버(EC2/RDS 등)를 두지 않는다. `GEMINI_API_KEY`와 식약처 키는 앱 코드에 절대 넣지 않고 `workers/`(Cloudflare Workers Secret)에만 둔다.
 - **타입 중심 상태·식별자 설계 (임시 플래그·마법값 금지):** 상호 배타적이거나 단계가 나뉘는 상태는 여러 `Boolean`·`nullable` 변수 조합이나 `Long.MAX_VALUE` 같은 마법값 대신 `sealed interface` / `sealed class`로 표현해 불가능한 상태를 컴파일 단계에서 차단한다. 도메인 식별자(`ItemSeq`, `IngredientCode`, `MedicationId`, `PrescriptionId`, `CardGroupId`, `FolderId`, `ScheduleId`)와 시간·오프셋 단위(`EpochMinute`, `UtcOffsetMinutes`)는 원시 `String`·`Long` 대신 `@JvmInline value class`를 사용한다.
+- **단일 책임 파일·클래스 분리 (`*Mvi.kt`·범용 이름 금지):** 한 파일에 Contract·ViewModel·Screen·컴포넌트를 합친 `*Mvi.kt`를 두지 않고 `*Contract.kt`, `*ViewModel.kt`, `*Screen.kt` 및 역할별 파일로 분리한다. `Mvi`, `Manager`, `Helper`, `Util` 같은 범용 이름이나 ViewModel에 세부 비즈니스 로직을 몰아넣는 구조를 피하고, 문제가 생겼을 때 해당 책임을 가진 클래스·파일 하나만 수정할 수 있게 구체적인 도메인 이름을 부여한다. 프로덕션 파일은 원칙적으로 **200~600줄(최대 800줄 이하)**을 지향한다.
 
 ## 2. 테스트 원칙 (필수)
 - **의미 있는 단위 테스트:** `:domain` 비즈니스 규칙(DUR 판정, 최소 복용 간격 자동 보정, `T₀` 첫 복용 추천/툴팁, 초성 검색)과 `:feature:*` MVI ViewModel 상태·이펙트 전이를 `Fake` 구현체(`:core:testing`)로 검증한다.
