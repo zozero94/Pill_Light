@@ -94,10 +94,13 @@ class SearchDrugsByChoseongUseCase(
         val all = drugCatalogRepository.getAllDrugs()
         val localMatches = all
             .filter { ChoseongMatcher.matches(it.name, normalized) || ChoseongMatcher.matches(it.ingredientName, normalized) }
-            .sortedWith(compareBy({ ChoseongMatcher.rankMatch(it.name, normalized) }, { it.name }))
+            .sortedWith(compareBy({ ChoseongMatcher.rankMatch(it.name, normalized) }, DrugSummary::name))
 
-        if (normalized.length < 2 || localMatches.size >= 5) {
-            return localMatches
+        val nonSeedLocal = localMatches.filterNot { it.itemSeq.value in SEEDED_DEMO_ITEM_SEQS }
+        val seedLocal = localMatches.filter { it.itemSeq.value in SEEDED_DEMO_ITEM_SEQS }
+
+        if (normalized.length < 2 || nonSeedLocal.size >= 5) {
+            return nonSeedLocal + seedLocal
         }
 
         val remoteMatches = try {
@@ -108,11 +111,17 @@ class SearchDrugsByChoseongUseCase(
             emptyList()
         }
 
-        if (remoteMatches.isEmpty()) return localMatches
+        if (remoteMatches.isEmpty()) return nonSeedLocal + seedLocal
         val seen = HashSet<ItemSeq>(localMatches.size + remoteMatches.size)
         return buildList {
-            localMatches.forEach { if (seen.add(it.itemSeq)) add(it) }
+            // Prioritize real catalog matches (non-seed local & remote MFDS) over bundled demo samples.
+            nonSeedLocal.forEach { if (seen.add(it.itemSeq)) add(it) }
             remoteMatches.forEach { if (seen.add(it.itemSeq)) add(it) }
+            seedLocal.forEach { if (seen.add(it.itemSeq)) add(it) }
         }
+    }
+
+    private companion object {
+        val SEEDED_DEMO_ITEM_SEQS = (1..10).map { "2021${it.toString().padStart(5, '0')}" }.toSet()
     }
 }

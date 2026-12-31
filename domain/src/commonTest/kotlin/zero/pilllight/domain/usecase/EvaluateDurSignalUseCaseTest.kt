@@ -299,4 +299,204 @@ class EvaluateDurSignalUseCaseTest {
         assertEquals(DurSignal.SAFE, intraResult.overallSignal)
         assertTrue(intraResult.alerts.isEmpty())
     }
+
+    @Test
+    fun detectsIntraBagAndCrossBagNsaidAndStatinDuplicatesIncludingEnglishIngredients() = runTest {
+        val pelubi = DrugSummary(ItemSeq("201501350"), "펠루비서방정(펠루비프로펜)", IngredientCode("D000206"), "펠루비프로펜", "비스테로이드성 소염제")
+        val diburufen = DrugSummary(ItemSeq("200302482"), "디부루펜정400밀리그램(덱시부프로펜디.씨)", IngredientCode("D000086"), "덱시부프로펜", "")
+        val celebrex = DrugSummary(ItemSeq("200603815"), "쎄레브렉스캡슐100밀리그램(세레콕시브)", IngredientCode("D000138"), "세레콕시브", "비스테로이드성 소염제")
+        val acetaminophen = DrugSummary(ItemSeq("199601312"), "삼남아세트아미노펜정500밀리그람", IngredientCode("D000147"), "아세트아미노펜", "아닐리드계 해열진통제")
+        val ibufen = DrugSummary(ItemSeq("198800776"), "이부펜정400mg(이부프로펜)", IngredientCode("D000363"), "이부프로펜", "비스테로이드성 소염제")
+        val loxco = DrugSummary(ItemSeq("201502705"), "록스코정(록소프로펜나트륨수화물)", IngredientCode("D000525"), "록소프로펜나트륨수화물", "비스테로이드성 소염제")
+        val atojet = DrugSummary(ItemSeq("201500367"), "아토젯정10/10밀리그램", IngredientCode("DUR_NONE_201500367"), "Atorvastatin Calcium Trihydrate·Ezetimibe", "")
+        val lipitor = DrugSummary(ItemSeq("200410090"), "리피토정10밀리그램(아토르바스타틴칼슘삼수화물)", IngredientCode("D000152"), "아토르바스타틴칼슘삼수화물", "HMG-CoA 환원효소 저해제")
+
+        // 펠루비서방정 + 디부루펜정 (both intra and cross bag)
+        val pelubiDibuIntra = useCase(listOf(pelubi, diburufen), emptyList())
+        assertEquals(DurSignal.WARN, pelubiDibuIntra.overallSignal)
+        assertEquals(DurAlertType.EFFICACY_DUPLICATE, pelubiDibuIntra.alerts.single().type)
+        val pelubiDibuCross = useCase(listOf(pelubi), listOf(diburufen))
+        assertEquals(DurSignal.WARN, pelubiDibuCross.overallSignal)
+
+        // 쎄레브렉스 + 펠루비서방정
+        assertEquals(DurSignal.WARN, useCase(listOf(celebrex, pelubi), emptyList()).overallSignal)
+
+        // 디부루펜정 + 삼남아세트아미노펜 + 이부펜정 -> ONLY NSAIDs pair warns, never acetaminophen
+        val tripleResult = useCase(listOf(diburufen, acetaminophen, ibufen), emptyList())
+        assertEquals(DurSignal.WARN, tripleResult.overallSignal)
+        assertEquals(1, tripleResult.alerts.size)
+        val nsaidAlert = tripleResult.alerts.single()
+        assertEquals(DurAlertType.EFFICACY_DUPLICATE, nsaidAlert.type)
+        assertTrue(setOf(nsaidAlert.newDrugItemSeq, nsaidAlert.conflictingDrugItemSeq) == setOf(diburufen.itemSeq, ibufen.itemSeq))
+
+        // 이부펜정 + 록스코정
+        assertEquals(DurSignal.WARN, useCase(listOf(ibufen, loxco), emptyList()).overallSignal)
+        assertEquals(DurSignal.WARN, useCase(listOf(ibufen), listOf(loxco)).overallSignal)
+
+        // 아토젯정(영문) + 리피토정(한글) -> ingredient duplicate with Korean label
+        val statinResult = useCase(listOf(atojet), listOf(lipitor))
+        assertEquals(DurSignal.WARN, statinResult.overallSignal)
+        assertEquals(DurAlertType.INGREDIENT_DUPLICATE, statinResult.alerts.single().type)
+        assertTrue(statinResult.alerts.single().reason.contains("아토르바스타틴"))
+    }
+
+    @Test
+    fun detectsAllReportedContraindicationPairsAsDanger() = runTest {
+        val reportedCatalog = object : DrugCatalogRepository {
+            override suspend fun getAllDrugs() = emptyList<DrugSummary>()
+            override suspend fun getContraindicationPairs() = setOf(
+                IngredientCode("D000297") to IngredientCode("D000373"), // 돔페리돈 + 클래리트로마이신
+                IngredientCode("D000246") to IngredientCode("D000498"), // 실데나필 + 니트로글리세린
+                IngredientCode("D000758") to IngredientCode("D000158"), // 이소트레티노인 + 독시사이클린
+                IngredientCode("D000139") to IngredientCode("D000084"), // 셀레길린 + 다폭세틴
+            )
+        }
+        val reportedUseCase = EvaluateDurSignalUseCase(reportedCatalog)
+        val pairs = listOf(
+            DrugSummary(ItemSeq("1"), "모렘정", IngredientCode("D000297"), "돔페리돈") to
+                DrugSummary(ItemSeq("2"), "클래리시드정", IngredientCode("D000373"), "클래리트로마이신"),
+            DrugSummary(ItemSeq("3"), "팔팔정50mg", IngredientCode("D000246"), "실데나필") to
+                DrugSummary(ItemSeq("4"), "하나니트로글리세린", IngredientCode("D000498"), "니트로글리세린"),
+            DrugSummary(ItemSeq("5"), "이소티논", IngredientCode("D000758"), "이소트레티노인") to
+                DrugSummary(ItemSeq("6"), "독시사이클린", IngredientCode("D000158"), "독시사이클린"),
+            DrugSummary(ItemSeq("7"), "마오비정(셀레길린)", IngredientCode("D000139"), "셀레길린") to
+                DrugSummary(ItemSeq("8"), "프릴리지정(다폭세틴)", IngredientCode("D000084"), "다폭세틴"),
+        )
+        for ((a, b) in pairs) {
+            val cross = reportedUseCase(listOf(a), listOf(b))
+            assertEquals(DurSignal.DANGER, cross.overallSignal, "Expected DANGER for ${a.name} + ${b.name}")
+            val intra = reportedUseCase(listOf(a, b), emptyList())
+            assertEquals(DurSignal.DANGER, intra.overallSignal, "Expected intra DANGER for ${a.name} + ${b.name}")
+        }
+    }
+
+    @Test
+    fun regressionMatrixMatchesExpectedSignalsForReportedAndAuditCases() = runTest {
+        data class RegressionPairCase(
+            val label: String,
+            val first: DrugSummary,
+            val second: DrugSummary,
+            val expectedSignal: DurSignal,
+        )
+
+        // Mirrors post-fix D1 rules (D000147 bystander pairs excluded, clinical supplements retained)
+        val auditCatalog = object : DrugCatalogRepository {
+            override suspend fun getAllDrugs() = emptyList<DrugSummary>()
+            override suspend fun getContraindicationPairs() = setOf(
+                IngredientCode("D000139") to IngredientCode("D000773"), // 셀레길린 + 트라마돌
+                IngredientCode("D000035") to IngredientCode("D000139"), // 에스시탈로프람 + 셀레길린
+                IngredientCode("D000527") to IngredientCode("D000712"), // 리바록사반 + 리토나비르
+                IngredientCode("D000246") to IngredientCode("D001723"), // 실데나필 + 이소소르비드이질산염
+                IngredientCode("D000297") to IngredientCode("D000373"), // 돔페리돈 + 클래리트로마이신
+                IngredientCode("D000297") to IngredientCode("D000769"), // 돔페리돈 + 케토코나졸
+            )
+        }
+        val auditUseCase = EvaluateDurSignalUseCase(auditCatalog)
+
+        val cases = listOf(
+            RegressionPairCase(
+                label = "타이레놀정500mg + 마오비정 -> SAFE (D000147 오탐 차단)",
+                first = DrugSummary(ItemSeq("202106092"), "타이레놀정500밀리그람", IngredientCode("D000147"), "아세트아미노펜"),
+                second = DrugSummary(ItemSeq("200100001"), "마오비정(셀레길린염산염)", IngredientCode("D000139"), "셀레길린"),
+                expectedSignal = DurSignal.SAFE,
+            ),
+            RegressionPairCase(
+                label = "타이레놀정500mg + 메토트렉세이트 -> SAFE (D000147 오탐 차단)",
+                first = DrugSummary(ItemSeq("202106092"), "타이레놀정500밀리그람", IngredientCode("D000147"), "아세트아미노펜"),
+                second = DrugSummary(ItemSeq("200100002"), "메토트렉세이트정", IngredientCode("D000716"), "메토트렉세이트"),
+                expectedSignal = DurSignal.SAFE,
+            ),
+            RegressionPairCase(
+                label = "울트라셋정(복합 트라마돌) + 마오비정 -> DANGER",
+                first = DrugSummary(ItemSeq("200400001"), "울트라셋정", IngredientCode("D000147|D000773"), "아세트아미노펜·트라마돌"),
+                second = DrugSummary(ItemSeq("200100001"), "마오비정(셀레길린염산염)", IngredientCode("D000139"), "셀레길린"),
+                expectedSignal = DurSignal.DANGER,
+            ),
+            RegressionPairCase(
+                label = "크린조 + 팔팔정50mg -> SAFE (stale 오염 제거)",
+                first = DrugSummary(ItemSeq("198400096"), "크린조(염화나트륨)", IngredientCode("DUR_NONE_198400096"), "염화나트륨"),
+                second = DrugSummary(ItemSeq("201203612"), "팔팔정50밀리그램", IngredientCode("D000246"), "실데나필"),
+                expectedSignal = DurSignal.SAFE,
+            ),
+            RegressionPairCase(
+                label = "니조랄2%액(외용) + 모렘정 -> SAFE (외용 케토코나졸 제외)",
+                first = DrugSummary(ItemSeq("201802157"), "니조랄2%액(케토코나졸)", IngredientCode("DUR_NONE_201802157"), "케토코나졸"),
+                second = DrugSummary(ItemSeq("200500001"), "모렘정(돔페리돈)", IngredientCode("D000297"), "돔페리돈"),
+                expectedSignal = DurSignal.SAFE,
+            ),
+            RegressionPairCase(
+                label = "마오비정 + 렉사프로정 -> DANGER (임상 보강)",
+                first = DrugSummary(ItemSeq("200100001"), "마오비정(셀레길린염산염)", IngredientCode("D000139"), "셀레길린"),
+                second = DrugSummary(ItemSeq("200500002"), "렉사프로정10밀리그램", IngredientCode("D000035"), "에스시탈로프람"),
+                expectedSignal = DurSignal.DANGER,
+            ),
+            RegressionPairCase(
+                label = "한화리바록사반정20mg + 팍스로비드정 -> DANGER",
+                first = DrugSummary(ItemSeq("202001861"), "한화리바록사반정20밀리그램", IngredientCode("D000527"), "리바록사반"),
+                second = DrugSummary(ItemSeq("202200001"), "팍스로비드정", IngredientCode("D000712|D001650"), "리토나비르·니르마트렐비르"),
+                expectedSignal = DurSignal.DANGER,
+            ),
+            RegressionPairCase(
+                label = "부광이소맥지속성캡슐 + 팔팔정50mg -> DANGER",
+                first = DrugSummary(ItemSeq("198300603"), "부광이소맥지속성캡슐", IngredientCode("D001723"), "이소소르비드이질산염"),
+                second = DrugSummary(ItemSeq("201203612"), "팔팔정50밀리그램", IngredientCode("D000246"), "실데나필"),
+                expectedSignal = DurSignal.DANGER,
+            ),
+            RegressionPairCase(
+                label = "광동클래리트로마이신건조시럽 + 모렘정 -> DANGER",
+                first = DrugSummary(ItemSeq("201206325"), "광동클래리트로마이신건조시럽125mg/5mL", IngredientCode("D000373"), "클래리트로마이신"),
+                second = DrugSummary(ItemSeq("200500001"), "모렘정(돔페리돈)", IngredientCode("D000297"), "돔페리돈"),
+                expectedSignal = DurSignal.DANGER,
+            ),
+        )
+
+        for (tc in cases) {
+            val cross = auditUseCase(listOf(tc.first), listOf(tc.second))
+            assertEquals(tc.expectedSignal, cross.overallSignal, "Cross-bag mismatch: ${tc.label}")
+            val intra = auditUseCase(listOf(tc.first, tc.second), emptyList())
+            assertEquals(tc.expectedSignal, intra.overallSignal, "Intra-bag mismatch: ${tc.label}")
+        }
+    }
+
+    @Test
+    fun clearsLegacyBroadGroupsMapsAliasesMatchesBidirectionallyAndExcludesTopicalKetoconazole() = runTest {
+        val catalog = object : DrugCatalogRepository {
+            override suspend fun getAllDrugs() = emptyList<DrugSummary>()
+            override suspend fun getContraindicationPairs() = setOf(
+                IngredientCode("D000297") to IngredientCode("D000769"),
+            )
+        }
+        val uc = EvaluateDurSignalUseCase(catalog)
+
+        // Legacy alias ("소염진통" == "비스테로이드성 소염제") & legacy broad group cleared -> NSAID inferred
+        val oldLoxo = DrugSummary(ItemSeq("1"), "록소정", IngredientCode("D000525"), "록소프로펜", "소염진통")
+        val oldBroadIbufen = DrugSummary(ItemSeq("2"), "이부펜정", IngredientCode("D000363"), "이부프로펜", "기타의 중추신경용약")
+        assertEquals(DurSignal.WARN, uc(listOf(oldLoxo, oldBroadIbufen), emptyList()).overallSignal)
+
+        // Bidirectional token overlap (bracket-only A vs ingredientName B)
+        val bracketOnly = DrugSummary(ItemSeq("3"), "디부루펜정(덱시부프로펜)", IngredientCode("DUR_NONE_3"), "")
+        val plainIngr = DrugSummary(ItemSeq("4"), "다른약", IngredientCode("DUR_NONE_4"), "덱시부프로펜")
+        assertEquals(DurSignal.WARN, uc(listOf(bracketOnly), listOf(plainIngr)).overallSignal)
+        assertEquals(DurSignal.WARN, uc(listOf(plainIngr), listOf(bracketOnly)).overallSignal)
+
+        // Defense-in-depth: old Room topical ketoconazole with stale D000769 must not trigger DANGER
+        val oldNizoral = DrugSummary(ItemSeq("201802157"), "니조랄2%액(케토코나졸)", IngredientCode("D000769"), "케토코나졸")
+        val morem = DrugSummary(ItemSeq("200500001"), "모렘정(돔페리돈)", IngredientCode("D000297"), "돔페리돈")
+        assertEquals(DurSignal.SAFE, uc(listOf(oldNizoral), listOf(morem)).overallSignal)
+
+        // evaluateActiveGroups computes cautions, blockedMergePairs, and DANGER > WARN priority in one pass
+        val summary = uc.evaluateActiveGroups(
+            mapOf(
+                zero.pilllight.core.model.CardGroupId("g-warn") to listOf(oldLoxo, oldBroadIbufen),
+                zero.pilllight.core.model.CardGroupId("g-a") to listOf(morem),
+                zero.pilllight.core.model.CardGroupId("g-b") to listOf(
+                    DrugSummary(ItemSeq("9"), "케토정", IngredientCode("D000769"), "케토코나졸"),
+                ),
+            ),
+        )
+        assertEquals(DurSignal.WARN, summary.cautionByGroupId[zero.pilllight.core.model.CardGroupId("g-warn")])
+        assertEquals(DurSignal.DANGER, summary.cautionByGroupId[zero.pilllight.core.model.CardGroupId("g-a")])
+        assertEquals(DurSignal.DANGER, summary.topAlert?.severity)
+        assertTrue(summary.blockedMergePairs.contains(zero.pilllight.core.model.CardGroupId("g-a") to zero.pilllight.core.model.CardGroupId("g-b")))
+    }
 }

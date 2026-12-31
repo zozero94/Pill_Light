@@ -65,4 +65,30 @@ class ChoseongMatcherTest {
         assertFalse(ChoseongMatcher.isValidManualDrugName("--"))
         assertFalse(ChoseongMatcher.isValidManualDrugName("..."))
     }
+
+    @Test
+    fun prioritizesNonSeedLocalAndRemoteMatchesOverDemoSeedEvenWhenLocalHasFiveItems() = runTest {
+        val demoItems = (1..5).map { idx ->
+            DrugSummary(
+                ItemSeq("2021${idx.toString().padStart(5, '0')}"),
+                "타이레놀 데모$idx",
+                IngredientCode("INGR_ACET"),
+                "아세트아미노펜",
+            )
+        }
+        val realLocal = DrugSummary(ItemSeq("202106092"), "타이레놀정500밀리그람", IngredientCode("D000147"), "아세트아미노펜")
+        val remoteItem = DrugSummary(ItemSeq("199901234"), "타이레놀콜드정", IngredientCode("D000147"), "아세트아미노펜")
+        val repo = object : DrugCatalogRepository {
+            override suspend fun getAllDrugs() = demoItems + realLocal
+            override suspend fun getContraindicationPairs() = emptySet<Pair<IngredientCode, IngredientCode>>()
+            override suspend fun searchRemoteDrugs(query: String) = listOf(remoteItem)
+        }
+        val results = SearchDrugsByChoseongUseCase(repo)("타이레놀")
+        assertEquals("202106092", results[0].itemSeq.value)
+        assertEquals("199901234", results[1].itemSeq.value)
+        assertTrue(results.takeLast(5).all { it.itemSeq.value.startsWith("20210000") })
+
+        val ingrResults = SearchDrugsByChoseongUseCase(repo)("아세트아미노펜")
+        assertTrue(ingrResults.any { it.itemSeq.value == "202106092" })
+    }
 }
