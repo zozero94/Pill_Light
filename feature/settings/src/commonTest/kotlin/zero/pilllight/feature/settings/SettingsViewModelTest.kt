@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -93,7 +94,7 @@ class SettingsViewModelTest {
         vm.onIntent(
             SettingsIntent.SyncPlatformEnvironment(
                 permissions = DeviceSettingsPermissions(
-                    notificationGranted = true,
+                    notificationPermission = NotificationPermissionStatus.Granted,
                     cameraPermission = CameraPermissionStatus.Denied,
                     batteryOptimization = BatteryOptimizationStatus.Restricted,
                 ),
@@ -132,7 +133,7 @@ class SettingsViewModelTest {
         vm.onIntent(
             SettingsIntent.SyncPlatformEnvironment(
                 permissions = DeviceSettingsPermissions(
-                    notificationGranted = true,
+                    notificationPermission = NotificationPermissionStatus.Granted,
                     cameraPermission = CameraPermissionStatus.NotDetermined,
                     batteryOptimization = BatteryOptimizationStatus.NotApplicable,
                 ),
@@ -146,7 +147,7 @@ class SettingsViewModelTest {
         vm.onIntent(
             SettingsIntent.SyncPlatformEnvironment(
                 permissions = DeviceSettingsPermissions(
-                    notificationGranted = true,
+                    notificationPermission = NotificationPermissionStatus.Granted,
                     cameraPermission = CameraPermissionStatus.Granted,
                     batteryOptimization = BatteryOptimizationStatus.NotApplicable,
                 ),
@@ -164,7 +165,7 @@ class SettingsViewModelTest {
         vm.onIntent(
             SettingsIntent.SyncPlatformEnvironment(
                 permissions = DeviceSettingsPermissions(
-                    notificationGranted = true,
+                    notificationPermission = NotificationPermissionStatus.Granted,
                     cameraPermission = CameraPermissionStatus.NotApplicable,
                     batteryOptimization = BatteryOptimizationStatus.Restricted,
                 ),
@@ -183,12 +184,15 @@ class SettingsViewModelTest {
     @Test
     fun clickNotificationPermissionRequestsPromptWhenNotDeterminedAndOpensSettingsOtherwise() = runTest(dispatcher) {
         val vm = SettingsViewModel(FakeMedicationRepository(), FakeAlarmScheduler())
+        val effects = mutableListOf<SettingsEffect>()
+        val collectJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.effect.collect(effects::add)
+        }
         advanceUntilIdle()
 
         vm.onIntent(
             SettingsIntent.SyncPlatformEnvironment(
                 permissions = DeviceSettingsPermissions(
-                    notificationGranted = false,
                     notificationPermission = NotificationPermissionStatus.NotDetermined,
                 ),
                 appVersionName = "1.0.0",
@@ -196,12 +200,11 @@ class SettingsViewModelTest {
             ),
         )
         vm.onIntent(SettingsIntent.ClickNotificationPermission)
-        assertEquals(SettingsEffect.RequestNotificationPermission, vm.effect.first())
+        advanceUntilIdle()
 
         vm.onIntent(
             SettingsIntent.SyncPlatformEnvironment(
                 permissions = DeviceSettingsPermissions(
-                    notificationGranted = false,
                     notificationPermission = NotificationPermissionStatus.Denied,
                 ),
                 appVersionName = "1.0.0",
@@ -209,15 +212,11 @@ class SettingsViewModelTest {
             ),
         )
         vm.onIntent(SettingsIntent.ClickNotificationPermission)
-        assertEquals(
-            SettingsEffect.OpenSystemSettings(SystemSettingsDestination.NOTIFICATION_SETTINGS),
-            vm.effect.first(),
-        )
+        advanceUntilIdle()
 
         vm.onIntent(
             SettingsIntent.SyncPlatformEnvironment(
                 permissions = DeviceSettingsPermissions(
-                    notificationGranted = true,
                     notificationPermission = NotificationPermissionStatus.Granted,
                 ),
                 appVersionName = "1.0.0",
@@ -225,10 +224,17 @@ class SettingsViewModelTest {
             ),
         )
         vm.onIntent(SettingsIntent.ClickNotificationPermission)
+        advanceUntilIdle()
+
         assertEquals(
-            SettingsEffect.OpenSystemSettings(SystemSettingsDestination.NOTIFICATION_SETTINGS),
-            vm.effect.first(),
+            listOf<SettingsEffect>(
+                SettingsEffect.RequestNotificationPermission,
+                SettingsEffect.OpenSystemSettings(SystemSettingsDestination.NOTIFICATION_SETTINGS),
+                SettingsEffect.OpenSystemSettings(SystemSettingsDestination.NOTIFICATION_SETTINGS),
+            ),
+            effects,
         )
+        collectJob.cancel()
     }
 
     @Test
@@ -455,7 +461,7 @@ class SettingsViewModelTest {
         vm.onIntent(
             SettingsIntent.SyncPlatformEnvironment(
                 permissions = DeviceSettingsPermissions(
-                    notificationGranted = true,
+                    notificationPermission = NotificationPermissionStatus.Granted,
                     fullScreenIntent = FullScreenIntentPermissionStatus.Denied,
                 ),
                 appVersionName = "1.0.0",
@@ -537,7 +543,7 @@ class SettingsViewModelTest {
         vm.onIntent(
             SettingsIntent.SyncPlatformEnvironment(
                 permissions = DeviceSettingsPermissions(
-                    notificationGranted = false,
+                    notificationPermission = NotificationPermissionStatus.Denied,
                     exactAlarm = ExactAlarmPermissionStatus.Denied,
                     fullScreenIntent = FullScreenIntentPermissionStatus.NotApplicable,
                     batteryOptimization = BatteryOptimizationStatus.Restricted,
@@ -552,7 +558,7 @@ class SettingsViewModelTest {
         vm.onIntent(
             SettingsIntent.SyncPlatformEnvironment(
                 permissions = DeviceSettingsPermissions(
-                    notificationGranted = true,
+                    notificationPermission = NotificationPermissionStatus.Granted,
                     exactAlarm = ExactAlarmPermissionStatus.Granted,
                     fullScreenIntent = FullScreenIntentPermissionStatus.Denied,
                     batteryOptimization = BatteryOptimizationStatus.Unrestricted,

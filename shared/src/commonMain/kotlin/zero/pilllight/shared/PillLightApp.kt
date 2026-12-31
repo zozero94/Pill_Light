@@ -50,9 +50,8 @@ fun PillLightApp(
     appComponent: AppComponent,
     initialCameraGranted: Boolean = false,
     cameraSettingsStatus: CameraPermissionStatus = CameraPermissionStatus.NotApplicable,
-    initialNotificationGranted: Boolean = false,
-    notificationPermissionStatus: NotificationPermissionStatus =
-        if (initialNotificationGranted) NotificationPermissionStatus.Granted else NotificationPermissionStatus.Denied,
+    notificationPermissionStatus: NotificationPermissionStatus = NotificationPermissionStatus.Denied,
+    isNotificationPermissionResolved: Boolean = true,
     batteryOptimizationStatus: BatteryOptimizationStatus = BatteryOptimizationStatus.NotApplicable,
     exactAlarmStatus: ExactAlarmPermissionStatus = ExactAlarmPermissionStatus.NotApplicable,
     fullScreenIntentStatus: FullScreenIntentPermissionStatus = FullScreenIntentPermissionStatus.NotApplicable,
@@ -129,9 +128,13 @@ fun PillLightApp(
     var pendingDurDrugMutation by remember {
         mutableStateOf<PendingDurDrugMutation>(PendingDurDrugMutation.None)
     }
+    val notificationGranted = notificationPermissionStatus is NotificationPermissionStatus.Granted
     var cameraPermissionFlowName by rememberSaveable { mutableStateOf(InAppCameraPermissionFlow.IDLE.name) }
-    var notificationPermissionFlowName by rememberSaveable { mutableStateOf(InAppNotificationPermissionFlow.IDLE.name) }
-    var previousNotificationGranted by remember { mutableStateOf(initialNotificationGranted) }
+    var notificationPermissionFlowName by rememberSaveable(stateSaver = NotificationPermissionFlowSaver) {
+        mutableStateOf(InAppNotificationPermissionFlow.IDLE.name)
+    }
+    var previousNotificationGranted by remember { mutableStateOf<Boolean?>(null) }
+    var pendingNotificationPermissionAfterToast by remember { mutableStateOf(false) }
 
     val mainSubRoute = MainSubRoute.entries.firstOrNull { it.name == mainSubRouteName } ?: MainSubRoute.HOME
     val safeBagDetailReturnRoute = when (bagDetailReturnRouteName) {
@@ -237,10 +240,11 @@ fun PillLightApp(
     val latestStartBagScan by rememberUpdatedState(startBagScan)
     val latestCameraSettingsStatus by rememberUpdatedState(cameraSettingsStatus)
     val latestCameraPermissionFlow by rememberUpdatedState(cameraPermissionFlow)
-    val latestNotificationGranted by rememberUpdatedState(initialNotificationGranted)
+    val latestNotificationGranted by rememberUpdatedState(notificationGranted)
     val latestNotificationPermissionStatus by rememberUpdatedState(notificationPermissionStatus)
     val latestNotificationPermissionFlow by rememberUpdatedState(notificationPermissionFlow)
-    val ensureNotificationPermissionForAlarm: () -> Unit = {
+    val latestActiveToast by rememberUpdatedState(activeToast)
+    val triggerNotificationPermissionRequestOrDialog: () -> Unit = {
         if (!latestNotificationGranted) {
             val requester = currentOnRequestNotificationPermission
             if (latestNotificationPermissionStatus is NotificationPermissionStatus.NotDetermined &&
@@ -257,6 +261,22 @@ fun PillLightApp(
             }
         }
     }
+    val ensureNotificationPermissionForAlarm: () -> Unit = {
+        if (!latestNotificationGranted) {
+            if (latestActiveToast != null) {
+                pendingNotificationPermissionAfterToast = true
+            } else {
+                triggerNotificationPermissionRequestOrDialog()
+            }
+        }
+    }
+
+    LaunchedEffect(activeToast, pendingNotificationPermissionAfterToast) {
+        if (pendingNotificationPermissionAfterToast && activeToast == null) {
+            pendingNotificationPermissionAfterToast = false
+            triggerNotificationPermissionRequestOrDialog()
+        }
+    }
 
     LaunchedEffect(initialCameraGranted) {
         if (initialCameraGranted) {
@@ -264,23 +284,31 @@ fun PillLightApp(
         }
     }
 
-    LaunchedEffect(initialNotificationGranted) {
+    LaunchedEffect(isNotificationPermissionResolved, notificationGranted) {
+        if (!isNotificationPermissionResolved) return@LaunchedEffect
         val wasGranted = previousNotificationGranted
-        previousNotificationGranted = initialNotificationGranted
-        if (initialNotificationGranted) {
+        previousNotificationGranted = notificationGranted
+        if (notificationGranted) {
             notificationPermissionFlowName = InAppNotificationPermissionFlow.IDLE.name
-            if (!wasGranted) {
+            pendingNotificationPermissionAfterToast = false
+            if (wasGranted == false) {
                 runCatching {
                     appComponent.resyncUpcomingAlarmsUseCase(
                         now = appComponent.clockProvider.nowEpochMinutes(),
                         localHourMinute = appComponent.clockProvider.currentHourMinute(),
+                    )
+                }.onFailure { error ->
+                    AnalyticsRegistry.current().recordNonFatal(
+                        tag = "permission_grant_resync_error",
+                        message = error::class.simpleName ?: "Throwable",
+                        throwable = error,
                     )
                 }
             }
         }
         onboardingVm.onIntent(
             OnboardingIntent.SyncInitialPermissions(
-                notificationGranted = initialNotificationGranted,
+                notificationGranted = notificationGranted,
             ),
         )
     }
@@ -289,20 +317,23 @@ fun PillLightApp(
         if (notificationPermissionResultSeq > 0) {
             AnalyticsRegistry.current().logEvent(
                 name = "permission_result",
-                params = mapOf("notification_granted" to initialNotificationGranted),
+                params = mapOf("notification_granted" to notificationGranted),
             )
-            if (notificationPermissionFlow == InAppNotificationPermissionFlow.AWAITING_SYSTEM_RESULT) {
-                notificationPermissionFlowName = if (initialNotificationGranted) {
+            if (latestNotificationPermissionFlow == InAppNotificationPermissionFlow.AWAITING_SYSTEM_RESULT) {
+                notificationPermissionFlowName = if (notificationGranted) {
                     InAppNotificationPermissionFlow.IDLE.name
                 } else {
                     InAppNotificationPermissionFlow.SETTINGS_DIALOG_VISIBLE.name
                 }
             }
-            onboardingVm.onIntent(
-                OnboardingIntent.OnPermissionsResult(
-                    notificationGranted = initialNotificationGranted,
-                ),
-            )
+            val currentOnboarding = onboardingVm.state.value
+            if (currentOnboarding.splashCompleted && !currentOnboarding.canEnterMainApp) {
+                onboardingVm.onIntent(
+                    OnboardingIntent.OnPermissionsResult(
+                        notificationGranted = notificationGranted,
+                    ),
+                )
+            }
         }
     }
 
@@ -374,7 +405,6 @@ fun PillLightApp(
         AppThemeMode.DARK -> true
     }
     val platformPermissions = remember(
-        initialNotificationGranted,
         notificationPermissionStatus,
         cameraSettingsStatus,
         batteryOptimizationStatus,
@@ -387,7 +417,6 @@ fun PillLightApp(
         supportsLockScreenDrugPrivacyToggle,
     ) {
         DeviceSettingsPermissions(
-            notificationGranted = initialNotificationGranted,
             notificationPermission = notificationPermissionStatus,
             cameraPermission = cameraSettingsStatus,
             batteryOptimization = batteryOptimizationStatus,
@@ -673,7 +702,7 @@ fun PillLightApp(
                     isCurrentRouteActive = route == currentRoute && !isQuickSearchOpen,
                     latestCurrentRoute = { latestCurrentRoute },
                     openSystemSettings = openSystemSettings,
-                    onRequestNotificationPermission = { currentOnRequestNotificationPermission?.invoke() },
+                    onRequestNotificationPermission = triggerNotificationPermissionRequestOrDialog,
                     onRequestCameraPermission = { currentOnRequestCameraPermission?.invoke() },
                     onLaunchDeviceRingtonePicker = { uri, onPicked ->
                         currentOnLaunchDeviceRingtonePicker?.invoke(uri, onPicked)
@@ -721,8 +750,8 @@ fun PillLightApp(
         }
 
         if (notificationPermissionFlow == InAppNotificationPermissionFlow.SETTINGS_DIALOG_VISIBLE &&
-            currentRoute != AppRootRoute.SPLASH &&
-            currentRoute != AppRootRoute.ONBOARDING
+            currentRoute !in listOf(AppRootRoute.SPLASH, AppRootRoute.ONBOARDING) &&
+            pendingAlarmSlot == null
         ) {
             AlarmNotificationPermissionDialog(
                 onOpenSettings = {

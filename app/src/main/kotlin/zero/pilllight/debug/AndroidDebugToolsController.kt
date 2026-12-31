@@ -48,6 +48,10 @@ class AndroidDebugToolsController(
             DebugAlarmFireOverride.SNOOZE,
             -> payload.preferences
         }
+        val targetChannelId = AlarmChannelInitializer.channelIdForStrong(effectivePrefs.mode == AlarmMode.STRONG)
+        if (!AlarmChannelInitializer.isNotificationChannelEnabled(context, targetChannelId)) {
+            return false
+        }
         val serviceIntent = AlarmRingingService.startIntent(
             context = context,
             scheduledAt = scheduledAt,

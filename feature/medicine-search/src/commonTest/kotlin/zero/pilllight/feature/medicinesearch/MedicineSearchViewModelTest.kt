@@ -344,6 +344,9 @@ class MedicineSearchViewModelTest {
         val saved = medRepo.getActiveMedications().single()
         assertEquals(DosageSchedule.AsNeeded, saved.schedule)
         assertEquals(FolderId("f-prn"), saved.folderId)
+        val completed = vm.state.value.selectionState as DrugSelectionState.Completed
+        val addedResult = completed.result as DrugSelectionResult.Added
+        assertFalse(addedResult.scheduledAlarm)
 
         vm.onIntent(
             MedicineSearchIntent.ResetSession(

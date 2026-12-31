@@ -61,8 +61,9 @@ class AlarmRingingService : Service() {
             .ifBlank { "복약 시간" }
         val prefs = readPreferencesFromIntent(intent)
 
-        val notificationsEnabled = NotificationManagerCompat.from(this).areNotificationsEnabled()
-        if (!notificationsEnabled) {
+        val targetChannelId = AlarmChannelInitializer.channelIdForStrong(prefs.mode == AlarmMode.STRONG)
+        val canPostAlarm = AlarmChannelInitializer.isNotificationChannelEnabled(this, targetChannelId)
+        if (!canPostAlarm) {
             // Avoid ringing invisibly for 60s when the user has no way to see or dismiss the notification.
             // Still promote briefly to satisfy startForegroundService() contract on targetSdk 36.
             promoteMinimalForegroundAndStop(startId)
@@ -168,12 +169,18 @@ class AlarmRingingService : Service() {
                 AlarmNotificationFactory.buildMinimalSilentForegroundNotification(this),
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
             )
+        }.onFailure { error ->
+            Timber.e(error, "Failed minimal foreground promotion before stop")
+            AnalyticsRegistry.current().recordNonFatal(
+                tag = "alarm_fgs_minimal_stop_error",
+                message = error::class.simpleName ?: "Throwable",
+                throwable = error,
+            )
         }
-        stopAndClear(removeNotification = true)
-        stopSelf(startId)
+        stopAndClear(removeNotification = true, startId = startId)
     }
 
-    private fun stopAndClear(removeNotification: Boolean) {
+    private fun stopAndClear(removeNotification: Boolean, startId: Int? = null) {
         serviceGeneration += 1L
         audioController.stop()
         currentNotifId = null
@@ -184,7 +191,11 @@ class AlarmRingingService : Service() {
             ServiceCompat.STOP_FOREGROUND_DETACH
         }
         ServiceCompat.stopForeground(this, stopMode)
-        stopSelf()
+        if (startId != null) {
+            stopSelf(startId)
+        } else {
+            stopSelf()
+        }
     }
 
     override fun onDestroy() {

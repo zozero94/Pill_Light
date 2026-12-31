@@ -1,8 +1,10 @@
 package zero.pilllight.alarm
 
+import android.app.NotificationManager
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.RingtoneManager
+import android.os.Build
 import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationManagerCompat
 
@@ -58,4 +60,16 @@ object AlarmChannelInitializer {
 
     fun channelIdForStrong(isStrong: Boolean): String =
         if (isStrong) AlarmConstants.CHANNEL_STRONG_ID else AlarmConstants.CHANNEL_STANDARD_ID
+
+    fun isNotificationChannelEnabled(context: Context, channelId: String): Boolean {
+        val manager = NotificationManagerCompat.from(context)
+        if (!manager.areNotificationsEnabled()) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = manager.getNotificationChannel(channelId)
+            if (channel != null && channel.importance == NotificationManager.IMPORTANCE_NONE) {
+                return false
+            }
+        }
+        return true
+    }
 }

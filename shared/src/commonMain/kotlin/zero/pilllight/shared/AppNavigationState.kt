@@ -285,6 +285,24 @@ internal enum class InAppNotificationPermissionFlow {
     SETTINGS_DIALOG_VISIBLE,
 }
 
+// Never persist in-flight OS prompt state across process death where the callback is lost.
+internal val NotificationPermissionFlowSaver: Saver<String, String> = Saver(
+    save = { current ->
+        if (current == InAppNotificationPermissionFlow.AWAITING_SYSTEM_RESULT.name) {
+            InAppNotificationPermissionFlow.IDLE.name
+        } else {
+            current
+        }
+    },
+    restore = { saved ->
+        if (saved == InAppNotificationPermissionFlow.SETTINGS_DIALOG_VISIBLE.name) {
+            saved
+        } else {
+            InAppNotificationPermissionFlow.IDLE.name
+        }
+    },
+)
+
 internal enum class DurResultLogStage {
     WAITING_FOR_SPIN,
     SPINNING_SEEN,

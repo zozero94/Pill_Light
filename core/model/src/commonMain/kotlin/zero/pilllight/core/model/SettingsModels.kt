@@ -46,9 +46,7 @@ sealed interface FullScreenIntentPermissionStatus {
 }
 
 data class DeviceSettingsPermissions(
-    val notificationGranted: Boolean = false,
-    val notificationPermission: NotificationPermissionStatus =
-        if (notificationGranted) NotificationPermissionStatus.Granted else NotificationPermissionStatus.Denied,
+    val notificationPermission: NotificationPermissionStatus = NotificationPermissionStatus.Denied,
     val cameraPermission: CameraPermissionStatus = CameraPermissionStatus.NotApplicable,
     val batteryOptimization: BatteryOptimizationStatus = BatteryOptimizationStatus.NotApplicable,
     val exactAlarm: ExactAlarmPermissionStatus = ExactAlarmPermissionStatus.NotApplicable,
@@ -58,7 +56,10 @@ data class DeviceSettingsPermissions(
     val supportsSilentModeBypass: Boolean = true,
     val supportsVibrateToggle: Boolean = true,
     val supportsLockScreenDrugPrivacyToggle: Boolean = true,
-)
+) {
+    val notificationGranted: Boolean
+        get() = notificationPermission is NotificationPermissionStatus.Granted
+}
 
 enum class SystemSettingsDestination {
     NOTIFICATION_SETTINGS,

@@ -46,7 +46,6 @@ import zero.pilllight.shared.PillLightApp
 
 class MainActivity : ComponentActivity() {
     private var cameraGrantedState by mutableStateOf(false)
-    private var notificationGrantedState by mutableStateOf(false)
     private var notificationPermissionStatusState by mutableStateOf<NotificationPermissionStatus>(
         NotificationPermissionStatus.NotDetermined,
     )
@@ -141,8 +140,8 @@ class MainActivity : ComponentActivity() {
                     appComponent = (application as PillLightApplication).appComponent,
                     initialCameraGranted = cameraGrantedState,
                     cameraSettingsStatus = CameraPermissionStatus.NotApplicable,
-                    initialNotificationGranted = notificationGrantedState,
                     notificationPermissionStatus = notificationPermissionStatusState,
+                    isNotificationPermissionResolved = true,
                     batteryOptimizationStatus = batteryOptimizationState,
                     exactAlarmStatus = exactAlarmState,
                     fullScreenIntentStatus = fullScreenIntentState,
@@ -155,11 +154,14 @@ class MainActivity : ComponentActivity() {
                         if (isRequestingNotificationPermission) return@PillLightApp
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             isRequestingNotificationPermission = true
-                            markNotificationPermissionRequestedOnce()
                             runCatching {
                                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }.onSuccess {
+                                markNotificationPermissionRequestedOnce()
                             }.onFailure {
                                 isRequestingNotificationPermission = false
+                                refreshNotificationPermissionState()
+                                notificationPermissionResultSeq += 1
                             }
                         } else {
                             refreshNotificationPermissionState()
@@ -291,9 +293,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun refreshNotificationPermissionState() {
-        val status = readNotificationPermissionStatus()
-        notificationPermissionStatusState = status
-        notificationGrantedState = status is NotificationPermissionStatus.Granted
+        notificationPermissionStatusState = readNotificationPermissionStatus()
     }
 
     private fun readNotificationPermissionStatus(): NotificationPermissionStatus {

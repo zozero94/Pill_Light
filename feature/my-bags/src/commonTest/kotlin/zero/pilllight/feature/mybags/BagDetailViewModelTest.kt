@@ -1574,7 +1574,9 @@ class BagDetailViewModelTest {
             durDispatcher = dispatcher,
         )
         val effects = mutableListOf<BagDetailEffect>()
-        val collectJob = launch { vm.effect.collect { effects += it } }
+        val collectJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.effect.collect(effects::add)
+        }
         advanceUntilIdle()
 
         vm.onIntent(BagDetailIntent.ToggleAlarm(false))
@@ -1610,12 +1612,46 @@ class BagDetailViewModelTest {
             durDispatcher = dispatcher,
         )
         val restoreEffects = mutableListOf<BagDetailEffect>()
-        val restoreCollectJob = launch { completedVm.effect.collect { restoreEffects += it } }
+        val restoreCollectJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            completedVm.effect.collect(restoreEffects::add)
+        }
         advanceUntilIdle()
 
         completedVm.onIntent(BagDetailIntent.RestoreCompletedBag)
         advanceUntilIdle()
         assertEquals(1, restoreEffects.count { it == BagDetailEffect.AlarmEnabled })
         restoreCollectJob.cancel()
+
+        // PRN (AsNeeded) completed bag restore must NOT emit AlarmEnabled.
+        val prnRx = PrescriptionId("rx-prn")
+        medRepo.registerPrnMedication(
+            ActiveMedication(
+                id = MedicationId("m-prn"),
+                prescriptionId = prnRx,
+                drug = vitamin,
+                schedule = DosageSchedule.AsNeeded,
+                bagTitle = "상비 비타민",
+                cardGroupId = CardGroupId("g-prn"),
+            ),
+        )
+        medRepo.completeCardGroup(CardGroupId("g-prn"), EpochMinute(9 * 60L))
+        val prnCompletedVm = BagDetailViewModel(
+            target = BagDetailTarget.CompletedBag(prnRx),
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(9 * 60L), hour = 9, minute = 0),
+            alarmScheduler = FakeAlarmScheduler(),
+            durDispatcher = dispatcher,
+        )
+        val prnEffects = mutableListOf<BagDetailEffect>()
+        val prnCollectJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            prnCompletedVm.effect.collect(prnEffects::add)
+        }
+        advanceUntilIdle()
+
+        prnCompletedVm.onIntent(BagDetailIntent.RestoreCompletedBag)
+        advanceUntilIdle()
+        assertEquals(0, prnEffects.count { it == BagDetailEffect.AlarmEnabled })
+        prnCollectJob.cancel()
     }
 }

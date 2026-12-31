@@ -361,11 +361,11 @@ class BagDetailViewModel(
                 medicationRepository.restoreCompletedBag(completedBag.prescriptionId, schedule)
                 syncUpcomingAlarms(nowMin)
             }
+            isNavigatingBack = true
+            sendEffect(BagDetailEffect.ShowToast("복용 중 목록으로 되돌렸어요"))
             if (schedule is RestoreBagSchedule.Scheduled) {
                 sendEffect(BagDetailEffect.AlarmEnabled)
             }
-            isNavigatingBack = true
-            sendEffect(BagDetailEffect.ShowToast("복용 중 목록으로 되돌렸어요"))
             sendEffect(BagDetailEffect.NavigateBack)
         }
     }

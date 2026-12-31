@@ -39,21 +39,31 @@ class AlarmTriggerReceiver : BroadcastReceiver() {
                     AlarmChannelInitializer.ensureChannels(context)
                     val payload = app.appComponent.loadAlarmTriggerPayloadUseCase(scheduledAt)
                     if (payload != null) {
-                        val notificationsEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
-                        if (!notificationsEnabled) {
-                            Timber.i("Skipping alarm firing: notifications disabled")
-                        } else {
-                            val effectivePreferences = if (BuildConfig.DEBUG) {
-                                val overrideRaw = intent.getStringExtra(AlarmConstants.EXTRA_DEBUG_MODE_OVERRIDE)
-                                val overrideMode = AlarmMode.entries.firstOrNull { it.name == overrideRaw }
-                                if (overrideMode != null) {
-                                    payload.preferences.copy(mode = overrideMode)
-                                } else {
-                                    payload.preferences
-                                }
+                        val effectivePreferences = if (BuildConfig.DEBUG) {
+                            val overrideRaw = intent.getStringExtra(AlarmConstants.EXTRA_DEBUG_MODE_OVERRIDE)
+                            val overrideMode = AlarmMode.entries.firstOrNull { it.name == overrideRaw }
+                            if (overrideMode != null) {
+                                payload.preferences.copy(mode = overrideMode)
                             } else {
                                 payload.preferences
                             }
+                        } else {
+                            payload.preferences
+                        }
+                        val targetChannelId = AlarmChannelInitializer.channelIdForStrong(
+                            effectivePreferences.mode == AlarmMode.STRONG,
+                        )
+                        val canPostAlarm = AlarmChannelInitializer.isNotificationChannelEnabled(
+                            context = context,
+                            channelId = targetChannelId,
+                        )
+                        if (!canPostAlarm) {
+                            Timber.i("Skipping alarm firing: notifications or channel disabled (%s)", targetChannelId)
+                            AnalyticsRegistry.current().logEvent(
+                                name = "alarm_skipped_notifications_disabled",
+                                params = mapOf("channel" to targetChannelId),
+                            )
+                        } else {
                             val serviceIntent = AlarmRingingService.startIntent(
                                 context = context,
                                 scheduledAt = scheduledAt,

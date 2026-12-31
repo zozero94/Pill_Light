@@ -38,6 +38,7 @@ import zero.pilllight.core.model.CameraPermissionStatus
 import zero.pilllight.core.model.DeviceSettingsPermissions
 import zero.pilllight.core.model.ExactAlarmPermissionStatus
 import zero.pilllight.core.model.FullScreenIntentPermissionStatus
+import zero.pilllight.core.model.NotificationPermissionStatus
 
 internal val THEME_MODE_OPTIONS = listOf(
     AppThemeMode.SYSTEM to "시스템 설정",
@@ -85,14 +86,17 @@ internal fun PermissionsCheckCard(
 
         Spacer(Modifier.height(6.dp))
 
+        val (notificationSubtitle, notificationBadge) = when (permissions.notificationPermission) {
+            NotificationPermissionStatus.Granted -> null to StatusBadgeSpec.Safe("허용됨")
+            NotificationPermissionStatus.NotDetermined ->
+                "누르면 알림 권한을 요청해요" to StatusBadgeSpec.Neutral("허용 필요")
+            NotificationPermissionStatus.Denied ->
+                "시스템 설정에서 알림을 켜야 울려요" to StatusBadgeSpec.Caution("꺼짐")
+        }
         SettingsStatusRow(
             title = "복약 알림",
-            subtitle = null,
-            badge = if (permissions.notificationGranted) {
-                StatusBadgeSpec.Safe("허용됨")
-            } else {
-                StatusBadgeSpec.Caution("꺼짐")
-            },
+            subtitle = notificationSubtitle,
+            badge = notificationBadge,
             testTag = YakTestTags.SETTINGS_NOTIFICATION_ROW,
             onClick = onClickNotification,
         )

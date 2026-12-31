@@ -149,7 +149,7 @@ fun MainViewController(
         var notificationStatus by remember {
             mutableStateOf<NotificationPermissionStatus>(NotificationPermissionStatus.NotDetermined)
         }
-        val notificationGranted = notificationStatus is NotificationPermissionStatus.Granted
+        var notificationStatusResolved by remember { mutableStateOf(false) }
         var notificationPermissionResultSeq by remember { mutableIntStateOf(0) }
         var cameraPermissionResultSeq by remember { mutableIntStateOf(0) }
         var isRequestingNotificationPermission by remember { mutableStateOf(false) }
@@ -163,6 +163,7 @@ fun MainViewController(
                         val mapped = mapIosNotificationStatus(settings?.authorizationStatus)
                         dispatch_async(dispatch_get_main_queue()) {
                             notificationStatus = mapped
+                            notificationStatusResolved = true
                         }
                     }
             }
@@ -199,8 +200,8 @@ fun MainViewController(
             appComponent = sharedAppComponent,
             initialCameraGranted = cameraGranted,
             cameraSettingsStatus = cameraSettingsStatus,
-            initialNotificationGranted = notificationGranted,
             notificationPermissionStatus = notificationStatus,
+            isNotificationPermissionResolved = notificationStatusResolved,
             batteryOptimizationStatus = BatteryOptimizationStatus.NotApplicable,
             supportsSystemRingtonePicker = false,
             supportsFullScreenAlarm = false,
@@ -225,27 +226,29 @@ fun MainViewController(
                 val center = UNUserNotificationCenter.currentNotificationCenter()
                 center.getNotificationSettingsWithCompletionHandler { settings ->
                     val latestStatus = mapIosNotificationStatus(settings?.authorizationStatus)
-                    if (latestStatus != NotificationPermissionStatus.NotDetermined) {
+                    val publishResult: (NotificationPermissionStatus) -> Unit = { resolved ->
                         dispatch_async(dispatch_get_main_queue()) {
                             isRequestingNotificationPermission = false
-                            notificationStatus = latestStatus
+                            notificationStatus = resolved
+                            notificationStatusResolved = true
                             notificationPermissionResultSeq += 1
                         }
+                    }
+                    if (latestStatus != NotificationPermissionStatus.NotDetermined) {
+                        publishResult(latestStatus)
                     } else {
                         val options = UNAuthorizationOptionAlert or UNAuthorizationOptionSound or UNAuthorizationOptionBadge
                         center.requestAuthorizationWithOptions(options) { notifOk, _ ->
                             center.getNotificationSettingsWithCompletionHandler { updatedSettings ->
-                                val mapped = updatedSettings?.authorizationStatus?.let(::mapIosNotificationStatus)
-                                    ?: if (notifOk) {
-                                        NotificationPermissionStatus.Granted
-                                    } else {
-                                        NotificationPermissionStatus.Denied
-                                    }
-                                dispatch_async(dispatch_get_main_queue()) {
-                                    isRequestingNotificationPermission = false
-                                    notificationStatus = mapped
-                                    notificationPermissionResultSeq += 1
+                                val updatedStatus = updatedSettings?.authorizationStatus
+                                val mapped = if (updatedStatus != null) {
+                                    mapIosNotificationStatus(updatedStatus)
+                                } else if (notifOk) {
+                                    NotificationPermissionStatus.Granted
+                                } else {
+                                    NotificationPermissionStatus.Denied
                                 }
+                                publishResult(mapped)
                             }
                         }
                     }

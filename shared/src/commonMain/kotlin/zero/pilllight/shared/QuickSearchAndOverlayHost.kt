@@ -15,11 +15,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.AlertDialog
 import androidx.compose.material.Button
 import androidx.compose.material.ButtonDefaults
@@ -509,21 +512,27 @@ internal fun AlarmNotificationPermissionDialog(
         },
         text = {
             Text(
-                text = "약은 저장됐지만 알림 권한이 꺼져 있어 제시간에 알람이 울리지 않아요. 설정에서 알림을 켜면 예약된 복약 알람을 바로 받을 수 있어요.",
+                text = "복약 일정은 저장됐지만 알림 권한이 꺼져 있어 제시간에 알람이 울리지 않아요. 설정에서 알림을 켜면 예약된 복약 알람을 바로 받을 수 있어요.",
                 fontSize = 14.sp,
                 color = YakColors.TextSecondary,
                 lineHeight = 20.sp,
+                modifier = Modifier
+                    .heightIn(max = 260.dp)
+                    .verticalScroll(rememberScrollState()),
             )
         },
         confirmButton = {
             Button(
                 onClick = onOpenSettings,
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(16.dp),
+                elevation = ButtonDefaults.elevation(0.dp, 0.dp),
                 colors = ButtonDefaults.buttonColors(
                     backgroundColor = YakColors.SafeGreen,
                     contentColor = Color.White,
                 ),
-                modifier = Modifier.testTag(YakTestTags.ALARM_NOTIFICATION_PERMISSION_SETTINGS_BTN),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag(YakTestTags.ALARM_NOTIFICATION_PERMISSION_SETTINGS_BTN),
             ) {
                 Text("알림 설정 열기", fontWeight = FontWeight.Bold)
             }
@@ -531,7 +540,9 @@ internal fun AlarmNotificationPermissionDialog(
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
-                modifier = Modifier.testTag(YakTestTags.ALARM_NOTIFICATION_PERMISSION_DISMISS_BTN),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag(YakTestTags.ALARM_NOTIFICATION_PERMISSION_DISMISS_BTN),
             ) {
                 Text("나중에", color = YakColors.TextSecondary, fontWeight = FontWeight.SemiBold)
             }
