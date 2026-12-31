@@ -91,7 +91,9 @@ import kotlin.concurrent.Volatile
 import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import zero.pilllight.core.designsystem.CapturedBagThumbnail
 import zero.pilllight.core.designsystem.CapturedBagZoomDialog
 import zero.pilllight.core.designsystem.DurRouletteLottie
@@ -155,6 +157,7 @@ sealed interface DurSheetState {
     data object CustomSchedule : DurSheetState
     data object MixedDosageGuideDialog : DurSheetState
     data object CapturedBagPreview : DurSheetState
+    data object ConfirmIncludeConflictDialog : DurSheetState
 }
 
 private fun DurAlert.isRegistrationBlocking(): Boolean =
@@ -242,7 +245,11 @@ sealed interface DurAnalysisPhase {
         val generation: Int,
         val registrationError: String? = null,
     ) : DurAnalysisPhase
-    data class RegisteringAlarms(val content: DurEvaluatedContent, val generation: Int) : DurAnalysisPhase
+    data class RegisteringAlarms(
+        val content: DurEvaluatedContent,
+        val generation: Int,
+        val includeConflicting: Boolean = false,
+    ) : DurAnalysisPhase
     data class Failed(val userMessage: String) : DurAnalysisPhase
     data object Exiting : DurAnalysisPhase
 }
@@ -280,6 +287,18 @@ data class DurResultUiState(
 
     val isRegisteringAlarms: Boolean
         get() = phase is DurAnalysisPhase.RegisteringAlarms
+
+    val isRegisteringSafeOnly: Boolean
+        get() = when (val p = phase) {
+            is DurAnalysisPhase.RegisteringAlarms -> !p.includeConflicting
+            else -> false
+        }
+
+    val isRegisteringWithConflicts: Boolean
+        get() = when (val p = phase) {
+            is DurAnalysisPhase.RegisteringAlarms -> p.includeConflicting
+            else -> false
+        }
 
     val durCheckGeneration: Int
         get() = when (val p = phase) {
@@ -337,10 +356,16 @@ sealed interface DurResultIntent : UiIntent {
     data object DismissWithoutAlarms : DurResultIntent
     data object OpenQuickAdd : DurResultIntent
     data object ConfirmRegisterAlarms : DurResultIntent
+    data object RequestRegisterAllWithConflicts : DurResultIntent
+    data object DismissIncludeConflictDialog : DurResultIntent
+    data object ConfirmRegisterAllWithConflicts : DurResultIntent
 }
 
 sealed interface DurResultEffect : UiEffect {
-    data class AlarmsRegistered(val totalDoses: Int) : DurResultEffect
+    data class AlarmsRegistered(
+        val totalDoses: Int,
+        val includedConflicting: Boolean = false,
+    ) : DurResultEffect
     data class NavigateBackToCamera(val leaveCurrentResult: Boolean = false) : DurResultEffect
     data object Dismissed : DurResultEffect
     data object NavigateToQuickAdd : DurResultEffect
@@ -482,7 +507,24 @@ class DurResultViewModel(
                 sendEffect(DurResultEffect.NavigateToQuickAdd)
             }
 
-            DurResultIntent.ConfirmRegisterAlarms -> registerAlarms()
+            DurResultIntent.ConfirmRegisterAlarms -> registerAlarms(includeConflicting = false)
+            DurResultIntent.RequestRegisterAllWithConflicts -> requestRegisterAllWithConflicts()
+            DurResultIntent.DismissIncludeConflictDialog -> {
+                if (currentState.sheetState is DurSheetState.ConfirmIncludeConflictDialog) {
+                    updateState { copy(sheetState = DurSheetState.Hidden) }
+                }
+            }
+            DurResultIntent.ConfirmRegisterAllWithConflicts -> {
+                if (reevaluateJob?.isActive == true) return
+                if (currentState.sheetState !is DurSheetState.ConfirmIncludeConflictDialog) return
+                if (currentState.phase !is DurAnalysisPhase.SpinningToResult &&
+                    currentState.phase !is DurAnalysisPhase.Settled
+                ) {
+                    return
+                }
+                updateState { copy(sheetState = DurSheetState.Hidden) }
+                registerAlarms(includeConflicting = true)
+            }
         }
     }
 
@@ -609,8 +651,20 @@ class DurResultViewModel(
     }
 
     private fun dismissMixedDosageGuideIfResolved() {
-        if (currentState.sheetState is DurSheetState.MixedDosageGuideDialog && !currentState.hasMixedDrugDosages) {
-            updateState { copy(sheetState = DurSheetState.Hidden) }
+        updateState {
+            when (sheetState) {
+                DurSheetState.MixedDosageGuideDialog -> if (!hasMixedDrugDosages) {
+                    copy(sheetState = DurSheetState.Hidden)
+                } else {
+                    this
+                }
+                DurSheetState.ConfirmIncludeConflictDialog -> if (!hasDanger) {
+                    copy(sheetState = DurSheetState.Hidden)
+                } else {
+                    this
+                }
+                else -> this
+            }
         }
     }
 
@@ -677,7 +731,14 @@ class DurResultViewModel(
         ).withSyncedPresetAlarmPlan(nowMin, hour to minute)
         reevaluateJob?.cancel()
         updateState {
-            copy(phase = DurAnalysisPhase.Reevaluating(content = updatedContent, generation = nextGeneration))
+            copy(
+                phase = DurAnalysisPhase.Reevaluating(content = updatedContent, generation = nextGeneration),
+                sheetState = if (sheetState is DurSheetState.ConfirmIncludeConflictDialog) {
+                    DurSheetState.Hidden
+                } else {
+                    sheetState
+                },
+            )
         }
         dismissMixedDosageGuideIfResolved()
         launchDurReevaluation(nextGeneration)
@@ -727,7 +788,14 @@ class DurResultViewModel(
         ).withSyncedPresetAlarmPlan(nowMin, hour to minute)
         reevaluateJob?.cancel()
         updateState {
-            copy(phase = DurAnalysisPhase.Reevaluating(content = updatedContent, generation = nextGeneration))
+            copy(
+                phase = DurAnalysisPhase.Reevaluating(content = updatedContent, generation = nextGeneration),
+                sheetState = if (sheetState is DurSheetState.ConfirmIncludeConflictDialog) {
+                    DurSheetState.Hidden
+                } else {
+                    sheetState
+                },
+            )
         }
         dismissMixedDosageGuideIfResolved()
         launchDurReevaluation(nextGeneration)
@@ -748,7 +816,7 @@ class DurResultViewModel(
 
         if (remaining.isEmpty()) {
             analyzeJob?.cancel()
-            updateState { copy(phase = DurAnalysisPhase.Exiting) }
+            updateState { copy(phase = DurAnalysisPhase.Exiting, sheetState = DurSheetState.Hidden) }
             sendEffect(
                 DurResultEffect.WrongDrugRemoved(
                     remainingCount = 0,
@@ -768,6 +836,9 @@ class DurResultViewModel(
                 prescription = this.prescription.withUpdatedDrugs(remaining),
                 isTooltipVisible = false,
             ).withSyncedPresetAlarmPlan(nowMin, hour to minute)
+        }
+        if (currentState.sheetState is DurSheetState.ConfirmIncludeConflictDialog) {
+            updateState { copy(sheetState = DurSheetState.Hidden) }
         }
         dismissMixedDosageGuideIfResolved()
 
@@ -877,7 +948,23 @@ class DurResultViewModel(
         }
     }
 
-    private fun registerAlarms() {
+    private fun requestRegisterAllWithConflicts() {
+        if (reevaluateJob?.isActive == true) return
+        val content = when (val p = currentState.phase) {
+            is DurAnalysisPhase.SpinningToResult -> p.content
+            is DurAnalysisPhase.Settled -> p.content
+            else -> return
+        }
+        if (content.prescription.drugs.isEmpty()) return
+        if (content.hasDanger) {
+            updateEvaluatedContent { if (isTooltipVisible) copy(isTooltipVisible = false) else this }
+            updateState { copy(sheetState = DurSheetState.ConfirmIncludeConflictDialog) }
+        } else {
+            registerAlarms(includeConflicting = true)
+        }
+    }
+
+    private fun registerAlarms(includeConflicting: Boolean = false) {
         if (reevaluateJob?.isActive == true) return
         val currentPhase = currentState.phase
         val content = when (currentPhase) {
@@ -885,19 +972,44 @@ class DurResultViewModel(
             is DurAnalysisPhase.Settled -> currentPhase.content
             else -> return
         }
-        val targetDrugs = content.safeDrugs
+        val targetDrugs = if (includeConflicting) content.prescription.drugs else content.safeDrugs
         if (targetDrugs.isEmpty()) {
             sendEffect(DurResultEffect.Dismissed)
             return
         }
         val generation = currentState.durCheckGeneration
-        val plan = content.alarmPlan
+        val nowMin = clockProvider.nowEpochMinutes()
+        val localHourMinute = clockProvider.currentHourMinute()
+        val plan = if (includeConflicting && content.scheduleSelection is DurScheduleSelection.Preset) {
+            val (allDaily, allDays) = content.prescription.representativeScheduleFor(targetDrugs)
+            val allTotalDoses = (allDaily * allDays).coerceAtLeast(1)
+            if (content.alarmPlan.dailyCount == allDaily && content.alarmPlan.totalDoses == allTotalDoses) {
+                content.alarmPlan
+            } else {
+                DoseScheduleCalculator.buildAlarmPlan(
+                    firstSlot = content.selectedSlot,
+                    now = nowMin,
+                    dailyCount = allDaily,
+                    totalDoses = allTotalDoses,
+                    localHourMinute = localHourMinute,
+                )
+            }
+        } else {
+            content.alarmPlan
+        }
+        val includedConflicting = includeConflicting && content.hasBlockingConflicts
         updateState {
-            copy(phase = DurAnalysisPhase.RegisteringAlarms(content.copy(isTooltipVisible = false), generation))
+            copy(
+                phase = DurAnalysisPhase.RegisteringAlarms(
+                    content = content.copy(isTooltipVisible = false),
+                    generation = generation,
+                    includeConflicting = includeConflicting,
+                ),
+                sheetState = DurSheetState.Hidden,
+            )
         }
         viewModelScope.launch {
             try {
-                val nowMin = clockProvider.nowEpochMinutes()
                 val seq = ++processPrescriptionSeq
                 val suffix = Random.nextInt(1000, 10000)
                 val prescriptionId = PrescriptionId("rx-$nowMin-$seq-$suffix")
@@ -930,21 +1042,28 @@ class DurResultViewModel(
                     alarmEpochMinutes = plan.alarmEpochMinutes,
                     mealRelation = mealRelation,
                 )
-                val cappedPlan = if (plan.alarmEpochMinutes.size > MAX_SCHEDULE_PLAN_SLOTS) {
-                    plan.copy(alarmEpochMinutes = plan.alarmEpochMinutes.take(MAX_SCHEDULE_PLAN_SLOTS))
-                } else {
-                    plan
+                withContext(NonCancellable) {
+                    val cappedPlan = if (plan.alarmEpochMinutes.size > MAX_SCHEDULE_PLAN_SLOTS) {
+                        plan.copy(alarmEpochMinutes = plan.alarmEpochMinutes.take(MAX_SCHEDULE_PLAN_SLOTS))
+                    } else {
+                        plan
+                    }
+                    alarmScheduler.schedulePlan(prescriptionId, cappedPlan)
+                    val upcomingUnifiedSlots = medicationRepository.getUpcomingPendingAlarmMinutes(
+                        from = nowMin,
+                        limit = MAX_SCHEDULE_PLAN_SLOTS,
+                    )
+                    alarmScheduler.syncUnifiedSlotAlarms(
+                        upcomingUnifiedSlots.ifEmpty { cappedPlan.alarmEpochMinutes },
+                    )
                 }
-                alarmScheduler.schedulePlan(prescriptionId, cappedPlan)
-                val upcomingUnifiedSlots = medicationRepository.getUpcomingPendingAlarmMinutes(
-                    from = nowMin,
-                    limit = MAX_SCHEDULE_PLAN_SLOTS,
-                )
-                alarmScheduler.syncUnifiedSlotAlarms(
-                    upcomingUnifiedSlots.ifEmpty { cappedPlan.alarmEpochMinutes },
-                )
                 updateState { copy(phase = DurAnalysisPhase.Exiting) }
-                sendEffect(DurResultEffect.AlarmsRegistered(totalDoses = plan.totalDoses))
+                sendEffect(
+                    DurResultEffect.AlarmsRegistered(
+                        totalDoses = plan.totalDoses,
+                        includedConflicting = includedConflicting,
+                    ),
+                )
             } catch (ce: CancellationException) {
                 restoreSettledIfRegistering(generation)
                 throw ce
@@ -1126,7 +1245,7 @@ fun DurResultScreen(
                             }
                         }
 
-                        if (!state.hasConflicts || state.safeDrugs.isNotEmpty()) {
+                        if (state.prescription?.drugs?.isNotEmpty() == true) {
                             FirstDoseSelectionCard(
                                 state = state,
                                 isCompactConflictMode = state.hasConflicts,
@@ -1217,6 +1336,9 @@ fun DurResultScreen(
                 DurBottomActionBar(
                     state = state,
                     onConfirmRegisterAlarms = { onIntent(DurResultIntent.ConfirmRegisterAlarms) },
+                    onRequestRegisterAllWithConflicts = {
+                        onIntent(DurResultIntent.RequestRegisterAllWithConflicts)
+                    },
                     onDismissWithoutAlarms = { onIntent(DurResultIntent.DismissWithoutAlarms) },
                 )
             }
@@ -1292,6 +1414,115 @@ fun DurResultScreen(
                     onDismiss = { onIntent(DurResultIntent.DismissCapturedBagPreview) },
                 )
             }
+        }
+
+        if (state.sheetState is DurSheetState.ConfirmIncludeConflictDialog) {
+            val prescription = state.prescription
+            val totalDrugCount = prescription?.drugs?.size ?: 0
+            val actionsEnabled = !state.isRegisteringAlarms
+            val dangerAlerts = state.durResult.alerts.filter { it.severity == DurSignal.DANGER }
+            val pairSummary = if (dangerAlerts.isNotEmpty()) {
+                val preview = dangerAlerts.take(2)
+                    .joinToString("\n") { "• ${it.newDrugName} ↔ ${it.conflictingDrugName}" }
+                val extra = if (dangerAlerts.size > 2) "\n외 ${dangerAlerts.size - 2}건" else ""
+                "$preview$extra"
+            } else {
+                ""
+            }
+            val scheduleChangeNotice = if (
+                prescription != null &&
+                state.scheduleSelection is DurScheduleSelection.Preset &&
+                state.safeDrugs.isNotEmpty()
+            ) {
+                val (allDaily, allDays) = prescription.representativeScheduleFor(prescription.drugs)
+                if (allDaily != state.effectiveDailyCount || allDays != state.effectiveTotalDays) {
+                    "전체 약 포함 시 1일 ${allDaily}회 · ${allDays}일 일정으로 알람이 맞춰집니다."
+                } else {
+                    ""
+                }
+            } else {
+                ""
+            }
+            val dialogBody = buildString {
+                if (pairSummary.isNotEmpty()) {
+                    append(pairSummary)
+                    append("\n\n")
+                }
+                append("의사·약사와 확인한 처방이라면 전체 ${totalDrugCount}종을 함께 등록할 수 있어요. 아직 확인하지 않았다면 함께 복용하지 말고 먼저 상담하세요.")
+                if (scheduleChangeNotice.isNotEmpty()) {
+                    append("\n\n")
+                    append(scheduleChangeNotice)
+                }
+                append("\n\n본 앱은 의료기기가 아니며 알람 등록이 병용 복용의 안전을 보증하지 않아요. 등록 후에도 '내 약봉투'에서 병용금기 경고를 계속 확인할 수 있어요.")
+            }
+            AlertDialog(
+                onDismissRequest = {
+                    if (actionsEnabled) {
+                        onIntent(DurResultIntent.DismissIncludeConflictDialog)
+                    }
+                },
+                modifier = Modifier.testTag(YakTestTags.DUR_INCLUDE_CONFLICT_DIALOG),
+                title = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        YakDurStatusChip(
+                            severity = DurSignal.DANGER,
+                            label = "병용금기 확인 필요",
+                            fontSize = 11.sp,
+                        )
+                        Text(
+                            text = "병용금기 약을 포함해 등록할까요?",
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = YakColors.TextPrimary,
+                        )
+                    }
+                },
+                text = {
+                    Text(
+                        text = dialogBody,
+                        fontSize = 14.sp,
+                        lineHeight = 21.sp,
+                        color = YakColors.TextSecondary,
+                        modifier = Modifier
+                            .heightIn(max = 260.dp)
+                            .verticalScroll(rememberScrollState()),
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = { onIntent(DurResultIntent.ConfirmRegisterAllWithConflicts) },
+                        enabled = actionsEnabled,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag(YakTestTags.DUR_INCLUDE_CONFLICT_CONFIRM_BTN),
+                    ) {
+                        Text(
+                            text = "확인하고 전체 켜기",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = YakColors.OnDangerRedTint,
+                        )
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { onIntent(DurResultIntent.DismissIncludeConflictDialog) },
+                        enabled = actionsEnabled,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag(YakTestTags.DUR_INCLUDE_CONFLICT_CANCEL_BTN),
+                    ) {
+                        Text(
+                            text = "취소",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = YakColors.TextMuted,
+                        )
+                    }
+                },
+                shape = RoundedCornerShape(20.dp),
+                backgroundColor = YakColors.CardWhite,
+            )
         }
     }
 }
@@ -1757,10 +1988,10 @@ private fun FirstDoseSelectionCard(
     onOpenMixedDosageGuide: () -> Unit,
     onDismissTooltip: () -> Unit,
 ) {
-    val cardTitle = when {
-        isCompactConflictMode && state.hasBlockingConflicts -> "충돌 없는 약(${state.safeDrugs.size}종) 첫 복용 시간"
-        isCompactConflictMode -> "첫 복용 시간"
-        else -> "첫 복용을 언제 시작할까요?"
+    val cardTitle = if (isCompactConflictMode) {
+        "첫 복용 시간"
+    } else {
+        "첫 복용을 언제 시작할까요?"
     }
     val customSelection = state.scheduleSelection as? DurScheduleSelection.Custom
 
@@ -1888,8 +2119,9 @@ private fun FirstDoseSelectionCard(
                     }
                     .padding(horizontal = 12.dp, vertical = 10.dp),
             ) {
+                val durationLabel = if (spec.isUnlimited) "무제한" else "${spec.effectiveFixedDays}일"
                 Text(
-                    text = "$startLabel 시작 · $recurrenceText ($timesText) · ${spec.totalDays}일",
+                    text = "$startLabel 시작 · $recurrenceText ($timesText) · $durationLabel",
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.Bold,
                     color = YakColors.OnSafeGreenTint,
@@ -2045,6 +2277,7 @@ private fun FirstDoseSelectionCard(
 private fun DurBottomActionBar(
     state: DurResultUiState,
     onConfirmRegisterAlarms: () -> Unit,
+    onRequestRegisterAllWithConflicts: () -> Unit,
     onDismissWithoutAlarms: () -> Unit,
 ) {
     Column(
@@ -2087,6 +2320,12 @@ private fun DurBottomActionBar(
         val actionsEnabled = !state.isRegisteringAlarms
         val customSpec = (state.scheduleSelection as? DurScheduleSelection.Custom)?.spec
         val isUnlimited = customSpec?.isUnlimited == true || (state.alarmPlan?.totalDoses ?: 1) <= 0
+        val totalDrugCount = state.prescription?.drugs?.size ?: 0
+        val includeAllLabel = when {
+            state.isRegisteringWithConflicts -> "알람 저장 중..."
+            isUnlimited -> "충돌 약 포함 전체 ${totalDrugCount}종 무제한 알람 켜기"
+            else -> "충돌 약 포함 전체 ${totalDrugCount}종 알람 켜기"
+        }
         when {
             !state.hasConflicts -> {
                 val totalDays = customSpec?.effectiveFixedDays ?: state.evaluatedContent?.effectiveTotalDays
@@ -2113,7 +2352,7 @@ private fun DurBottomActionBar(
                 }
             }
 
-            state.safeDrugs.isNotEmpty() -> {
+            state.isEfficacyOnlyWarn -> {
                 Button(
                     onClick = onConfirmRegisterAlarms,
                     enabled = actionsEnabled,
@@ -2130,10 +2369,8 @@ private fun DurBottomActionBar(
                     Text(
                         text = when {
                             state.isRegisteringAlarms -> "알람 저장 중..."
-                            state.isEfficacyOnlyWarn && isUnlimited -> "주의사항 확인하고 무제한 알람 켜기"
-                            state.isEfficacyOnlyWarn -> "주의사항 확인하고 전체 알람 켜기"
-                            isUnlimited -> "안전한 ${state.safeDrugs.size}종만 무제한 알람 켜기"
-                            else -> "충돌 약 빼고 안전한 약만 알람 켜기"
+                            isUnlimited -> "주의사항 확인하고 무제한 알람 켜기"
+                            else -> "주의사항 확인하고 전체 알람 켜기"
                         },
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
@@ -2159,24 +2396,119 @@ private fun DurBottomActionBar(
                 }
             }
 
-            else -> {
+            state.safeDrugs.isNotEmpty() -> {
                 Button(
-                    onClick = onDismissWithoutAlarms,
+                    onClick = onConfirmRegisterAlarms,
                     enabled = actionsEnabled,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 56.dp)
-                        .testTag(YakTestTags.DUR_DISMISS_WITHOUT_ALARM_BTN),
+                        .heightIn(min = 52.dp)
+                        .testTag(YakTestTags.DUR_REGISTER_ALARMS_BTN),
                     shape = RoundedCornerShape(16.dp),
                     colors = ButtonDefaults.buttonColors(
-                        backgroundColor = YakColors.TrafficHousing,
+                        backgroundColor = YakColors.SafeGreen,
                         contentColor = Color.White,
                     ),
                 ) {
-                    Text("알람 켜지 않고 닫기", fontSize = 16.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+                    Text(
+                        text = when {
+                            state.isRegisteringSafeOnly -> "알람 저장 중..."
+                            isUnlimited -> "안전한 ${state.safeDrugs.size}종만 무제한 알람 켜기"
+                            else -> "충돌 약 빼고 안전한 ${state.safeDrugs.size}종만 알람 켜기"
+                        },
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+                DurIncludeConflictActionButton(
+                    label = includeAllLabel,
+                    hasDanger = state.hasDanger,
+                    enabled = actionsEnabled,
+                    minHeight = 50.dp,
+                    onClick = onRequestRegisterAllWithConflicts,
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .alpha(if (actionsEnabled) 1f else 0.45f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(enabled = actionsEnabled, role = Role.Button) { onDismissWithoutAlarms() }
+                        .testTag(YakTestTags.DUR_DISMISS_WITHOUT_ALARM_BTN),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "알람 켜지 않고 닫기",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = YakColors.TextMuted,
+                    )
+                }
+            }
+
+            else -> {
+                DurIncludeConflictActionButton(
+                    label = includeAllLabel,
+                    hasDanger = state.hasDanger,
+                    enabled = actionsEnabled,
+                    minHeight = 56.dp,
+                    onClick = onRequestRegisterAllWithConflicts,
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .alpha(if (actionsEnabled) 1f else 0.45f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(enabled = actionsEnabled, role = Role.Button) { onDismissWithoutAlarms() }
+                        .testTag(YakTestTags.DUR_DISMISS_WITHOUT_ALARM_BTN),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "알람 켜지 않고 닫기",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = YakColors.TextMuted,
+                    )
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun DurIncludeConflictActionButton(
+    label: String,
+    hasDanger: Boolean,
+    enabled: Boolean,
+    minHeight: androidx.compose.ui.unit.Dp,
+    onClick: () -> Unit,
+) {
+    val bgColor = if (hasDanger) YakColors.CardWhite else YakColors.WarnYellowTint
+    val borderColor = if (hasDanger) YakColors.DangerRed else YakColors.WarnYellow
+    val textColor = if (hasDanger) YakColors.OnDangerRedTint else YakColors.OnWarnYellowTint
+    val shape = RoundedCornerShape(16.dp)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = minHeight)
+            .alpha(if (enabled) 1f else 0.45f)
+            .clip(shape)
+            .background(bgColor)
+            .border(width = 1.5.dp, color = borderColor, shape = shape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .testTag(YakTestTags.DUR_REGISTER_ALL_WITH_CONFLICTS_BTN)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Bold,
+            color = textColor,
+            textAlign = TextAlign.Center,
+        )
     }
 }
 

@@ -1492,4 +1492,558 @@ class DurResultViewModelTest {
         assertTrue(effects.any { it is DurResultEffect.AlarmsRegistered && it.totalDoses == 0 })
         effectJob.cancel()
     }
+
+    @Test
+    fun partialDangerConflictRequiresConfirmationBeforeRegisteringAllDrugs() = runTest(dispatcher) {
+        val aspirin = DrugSummary(ItemSeq("1"), "아스피린프로텍트정 100mg", IngredientCode("INGR_ASPI"), "아스피린")
+        val ibuprofen = DrugSummary(ItemSeq("2"), "이부프로펜정 400mg", IngredientCode("INGR_IBUP"), "이부프로펜")
+        val rebamipide = DrugSummary(ItemSeq("3"), "레바미피드정 100mg", IngredientCode("INGR_REBA"), "레바미피드")
+        val medRepo = FakeMedicationRepository(
+            initial = listOf(
+                ActiveMedication(
+                    id = MedicationId("existing-1"),
+                    prescriptionId = PrescriptionId("rx-existing"),
+                    drug = aspirin,
+                    schedule = DosageSchedule.Scheduled(1, 10, 10, EpochMinute(1000L)),
+                ),
+            ),
+        )
+        val alarmScheduler = FakeAlarmScheduler()
+        val catalog = FakeDrugCatalogRepository(
+            contraindications = setOf(IngredientCode("INGR_IBUP") to IngredientCode("INGR_ASPI")),
+        )
+        val vm = DurResultViewModel(
+            bagScannerRepository = FakeBagScannerRepository(
+                ScannedPrescription(listOf(ibuprofen, rebamipide), dailyCount = 3, totalDays = 3),
+            ),
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(catalog),
+            alarmScheduler = alarmScheduler,
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(12 * 60L), hour = 12, minute = 0),
+        )
+        val effects = mutableListOf<DurResultEffect>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.effect.collect { effects += it }
+        }
+
+        vm.onIntent(DurResultIntent.StartAnalysis)
+        advanceUntilIdle()
+        vm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+
+        assertTrue(vm.state.value.hasDanger)
+        assertEquals(listOf("레바미피드정 100mg"), vm.state.value.safeDrugs.map { it.name })
+
+        vm.onIntent(DurResultIntent.RequestRegisterAllWithConflicts)
+        advanceUntilIdle()
+        assertEquals(DurSheetState.ConfirmIncludeConflictDialog, vm.state.value.sheetState)
+        assertEquals(1, medRepo.getActiveMedications().size)
+        assertTrue(alarmScheduler.scheduledPlans.isEmpty())
+
+        vm.onIntent(DurResultIntent.DismissIncludeConflictDialog)
+        assertEquals(DurSheetState.Hidden, vm.state.value.sheetState)
+
+        vm.onIntent(DurResultIntent.RequestRegisterAllWithConflicts)
+        assertEquals(DurSheetState.ConfirmIncludeConflictDialog, vm.state.value.sheetState)
+        vm.onIntent(DurResultIntent.ConfirmRegisterAllWithConflicts)
+        advanceUntilIdle()
+
+        val savedNames = medRepo.getActiveMedications().map { it.drug.name }
+        assertEquals(3, savedNames.size)
+        assertTrue("이부프로펜정 400mg" in savedNames)
+        assertTrue("레바미피드정 100mg" in savedNames)
+        assertEquals(
+            DurResultEffect.AlarmsRegistered(totalDoses = 9, includedConflicting = true),
+            effects.last(),
+        )
+    }
+
+    @Test
+    fun partialWarnOnlyConflictRegistersAllDrugsImmediatelyWithoutDialog() = runTest(dispatcher) {
+        val tylenol = DrugSummary(ItemSeq("1"), "타이레놀정 500mg", IngredientCode("INGR_ACET"), "아세트아미노펜")
+        val geborin = DrugSummary(ItemSeq("2"), "게보린정", IngredientCode("INGR_ACET"), "아세트아미노펜")
+        val rebamipide = DrugSummary(ItemSeq("3"), "레바미피드정 100mg", IngredientCode("INGR_REBA"), "레바미피드")
+        val medRepo = FakeMedicationRepository(
+            initial = listOf(
+                ActiveMedication(
+                    id = MedicationId("existing-1"),
+                    prescriptionId = PrescriptionId("rx-existing"),
+                    drug = tylenol,
+                    schedule = DosageSchedule.Scheduled(1, 10, 10, EpochMinute(1000L)),
+                ),
+            ),
+        )
+        val vm = DurResultViewModel(
+            bagScannerRepository = FakeBagScannerRepository(
+                ScannedPrescription(listOf(geborin, rebamipide), dailyCount = 3, totalDays = 2),
+            ),
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(FakeDrugCatalogRepository()),
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(12 * 60L), hour = 12, minute = 0),
+        )
+        val effects = mutableListOf<DurResultEffect>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.effect.collect { effects += it }
+        }
+
+        vm.onIntent(DurResultIntent.StartAnalysis)
+        advanceUntilIdle()
+        vm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+
+        assertTrue(vm.state.value.hasBlockingConflicts)
+        assertFalse(vm.state.value.hasDanger)
+        assertTrue(vm.state.value.hasWarn)
+
+        vm.onIntent(DurResultIntent.RequestRegisterAllWithConflicts)
+        advanceUntilIdle()
+
+        assertEquals(DurSheetState.Hidden, vm.state.value.sheetState)
+        val savedNames = medRepo.getActiveMedications().map { it.drug.name }
+        assertEquals(3, savedNames.size)
+        assertTrue("게보린정" in savedNames)
+        assertTrue("레바미피드정 100mg" in savedNames)
+        assertEquals(
+            DurResultEffect.AlarmsRegistered(totalDoses = 6, includedConflicting = true),
+            effects.last(),
+        )
+    }
+
+    @Test
+    fun allDrugsConflictingCanRegisterAllWithDangerConfirmationAndKeepsCustomSchedule() = runTest(dispatcher) {
+        val aspirin = DrugSummary(ItemSeq("1"), "아스피린정", IngredientCode("INGR_ASPI"), "아스피린")
+        val ibuprofen = DrugSummary(ItemSeq("2"), "이부프로펜정", IngredientCode("INGR_IBUP"), "이부프로펜")
+        val medRepo = FakeMedicationRepository(
+            initial = listOf(
+                ActiveMedication(
+                    id = MedicationId("existing-1"),
+                    prescriptionId = PrescriptionId("rx-existing"),
+                    drug = aspirin,
+                    schedule = DosageSchedule.Scheduled(1, 10, 10, EpochMinute(1000L)),
+                ),
+            ),
+        )
+        val catalog = FakeDrugCatalogRepository(
+            contraindications = setOf(IngredientCode("INGR_IBUP") to IngredientCode("INGR_ASPI")),
+        )
+        val vm = DurResultViewModel(
+            bagScannerRepository = FakeBagScannerRepository(
+                ScannedPrescription(listOf(ibuprofen), dailyCount = 3, totalDays = 3),
+            ),
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(catalog),
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(10 * 60L), hour = 10, minute = 0),
+        )
+        val effects = mutableListOf<DurResultEffect>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.effect.collect { effects += it }
+        }
+
+        vm.onIntent(DurResultIntent.StartAnalysis)
+        advanceUntilIdle()
+        vm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+
+        assertTrue(vm.state.value.safeDrugs.isEmpty())
+        assertTrue(vm.state.value.hasDanger)
+
+        val customSpec = CustomScheduleSpec(startDayOffset = 0, dailyTimesMinuteOfDay = listOf(9 * 60), totalDays = 5)
+        vm.onIntent(DurResultIntent.ApplyCustomSchedule(customSpec))
+        vm.onIntent(DurResultIntent.RequestRegisterAllWithConflicts)
+        assertEquals(DurSheetState.ConfirmIncludeConflictDialog, vm.state.value.sheetState)
+
+        vm.onIntent(DurResultIntent.ConfirmRegisterAllWithConflicts)
+        advanceUntilIdle()
+
+        val saved = medRepo.getActiveMedications().first { it.drug.itemSeq == ItemSeq("2") }
+        assertEquals(customSpec, saved.customScheduleSpec)
+        assertEquals(5, saved.scheduledOrNull?.totalDoses)
+        assertEquals(
+            DurResultEffect.AlarmsRegistered(totalDoses = 5, includedConflicting = true),
+            effects.last(),
+        )
+    }
+
+    @Test
+    fun registerAllWithMixedDosagesRecomputesPresetScheduleForAllDrugs() = runTest(dispatcher) {
+        val aspirin = DrugSummary(ItemSeq("1"), "아스피린정", IngredientCode("INGR_ASPI"), "아스피린")
+        val ibuprofen = DrugSummary(ItemSeq("2"), "이부프로펜정", IngredientCode("INGR_IBUP"), "이부프로펜")
+        val plavix = DrugSummary(ItemSeq("3"), "플라빅스정", IngredientCode("INGR_CLOP"), "클로피도그렐")
+        val medRepo = FakeMedicationRepository(
+            initial = listOf(
+                ActiveMedication(
+                    id = MedicationId("existing-1"),
+                    prescriptionId = PrescriptionId("rx-existing"),
+                    drug = aspirin,
+                    schedule = DosageSchedule.Scheduled(1, 10, 10, EpochMinute(600)),
+                ),
+            ),
+        )
+        val catalog = FakeDrugCatalogRepository(
+            contraindications = setOf(IngredientCode("INGR_IBUP") to IngredientCode("INGR_ASPI")),
+        )
+        val alarmScheduler = FakeAlarmScheduler()
+        // Conflicting drug has longer duration (1x/30d) than safe drug (3x/5d) so include-all must recompute 15 -> 30
+        val rx = ScannedPrescription(
+            drugs = listOf(ibuprofen, plavix),
+            dailyCount = 3,
+            totalDays = 5,
+            drugDosages = listOf(
+                ScannedDrugDosage(ItemSeq("2"), dailyCount = 1, totalDays = 30),
+                ScannedDrugDosage(ItemSeq("3"), dailyCount = 3, totalDays = 5),
+            ),
+        )
+        val vm = DurResultViewModel(
+            bagScannerRepository = FakeBagScannerRepository(rx),
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(catalog),
+            alarmScheduler = alarmScheduler,
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(10 * 60L), hour = 10, minute = 0),
+        )
+        val effects = mutableListOf<DurResultEffect>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.effect.collect { effects += it }
+        }
+
+        vm.onIntent(DurResultIntent.StartAnalysis)
+        advanceUntilIdle()
+        vm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+
+        assertEquals(3, vm.state.value.alarmPlan?.dailyCount)
+        assertEquals(15, vm.state.value.alarmPlan?.totalDoses)
+
+        vm.onIntent(DurResultIntent.SelectFirstDoseSlot(FirstDoseSlot.TODAY_DINNER))
+        vm.onIntent(DurResultIntent.RequestRegisterAllWithConflicts)
+        assertEquals(DurSheetState.ConfirmIncludeConflictDialog, vm.state.value.sheetState)
+        vm.onIntent(DurResultIntent.ConfirmRegisterAllWithConflicts)
+        advanceUntilIdle()
+
+        val savedPlan = alarmScheduler.scheduledPlans.single().second
+        assertEquals(FirstDoseSlot.TODAY_DINNER, savedPlan.firstSlot)
+        assertEquals(1, savedPlan.dailyCount)
+        assertEquals(30, savedPlan.totalDoses)
+        assertEquals(
+            DurResultEffect.AlarmsRegistered(totalDoses = 30, includedConflicting = true),
+            effects.last(),
+        )
+    }
+
+    @Test
+    fun includeConflictDialogDismissesWhenDangerDrugRemovedAndIgnoresDuringReevaluating() = runTest(dispatcher) {
+        val gate = CompletableDeferred<Unit>()
+        var blockCatalog = false
+        val aspirin = DrugSummary(ItemSeq("1"), "아스피린정", IngredientCode("INGR_ASPI"), "아스피린")
+        val ibuprofen = DrugSummary(ItemSeq("2"), "이부프로펜정", IngredientCode("INGR_IBUP"), "이부프로펜")
+        val rebamipide = DrugSummary(ItemSeq("3"), "레바미피드정", IngredientCode("INGR_REBA"), "레바미피드")
+        val catalog = object : zero.pilllight.domain.repository.DrugCatalogRepository {
+            override suspend fun getAllDrugs() = emptyList<DrugSummary>()
+            override suspend fun getContraindicationPairs(): Set<Pair<IngredientCode, IngredientCode>> {
+                if (blockCatalog) gate.await()
+                return setOf(IngredientCode("INGR_IBUP") to IngredientCode("INGR_ASPI"))
+            }
+        }
+        val medRepo = FakeMedicationRepository(
+            initial = listOf(
+                ActiveMedication(
+                    id = MedicationId("existing-1"),
+                    prescriptionId = PrescriptionId("rx-existing"),
+                    drug = aspirin,
+                    schedule = DosageSchedule.Scheduled(1, 10, 10, EpochMinute(600)),
+                ),
+            ),
+        )
+        val vm = DurResultViewModel(
+            bagScannerRepository = FakeBagScannerRepository(
+                ScannedPrescription(listOf(ibuprofen, rebamipide), dailyCount = 3, totalDays = 3),
+            ),
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(catalog),
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(10 * 60L), hour = 10, minute = 0),
+        )
+
+        vm.onIntent(DurResultIntent.StartAnalysis)
+        advanceUntilIdle()
+        vm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+
+        vm.onIntent(DurResultIntent.RequestRegisterAllWithConflicts)
+        assertEquals(DurSheetState.ConfirmIncludeConflictDialog, vm.state.value.sheetState)
+
+        // Removing the conflicting drug closes the stale confirmation dialog immediately
+        vm.onIntent(DurResultIntent.RemoveRecognizedDrug(ItemSeq("2")))
+        advanceUntilIdle()
+        assertEquals(DurSheetState.Hidden, vm.state.value.sheetState)
+        assertFalse(vm.state.value.hasDanger)
+
+        // Request/confirm during Reevaluating are ignored
+        blockCatalog = true
+        vm.onIntent(DurResultIntent.AddRecognizedDrug(ibuprofen))
+        runCurrent()
+        assertTrue(vm.state.value.phase is DurAnalysisPhase.Reevaluating)
+
+        vm.onIntent(DurResultIntent.RequestRegisterAllWithConflicts)
+        vm.onIntent(DurResultIntent.ConfirmRegisterAllWithConflicts)
+        assertEquals(DurSheetState.Hidden, vm.state.value.sheetState)
+        assertEquals(1, medRepo.getActiveMedications().size)
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+    }
+
+    @Test
+    fun confirmRegisterAllWithConflictsIgnoredWhenDialogIsClosed() = runTest(dispatcher) {
+        val aspirin = DrugSummary(ItemSeq("1"), "아스피린정", IngredientCode("INGR_ASPI"), "아스피린")
+        val ibuprofen = DrugSummary(ItemSeq("2"), "이부프로펜정", IngredientCode("INGR_IBUP"), "이부프로펜")
+        val medRepo = FakeMedicationRepository(
+            initial = listOf(
+                ActiveMedication(
+                    id = MedicationId("existing-1"),
+                    prescriptionId = PrescriptionId("rx-existing"),
+                    drug = aspirin,
+                    schedule = DosageSchedule.Scheduled(1, 10, 10, EpochMinute(600)),
+                ),
+            ),
+        )
+        val alarmScheduler = FakeAlarmScheduler()
+        val catalog = FakeDrugCatalogRepository(
+            contraindications = setOf(IngredientCode("INGR_IBUP") to IngredientCode("INGR_ASPI")),
+        )
+        val vm = DurResultViewModel(
+            bagScannerRepository = FakeBagScannerRepository(
+                ScannedPrescription(listOf(ibuprofen), dailyCount = 3, totalDays = 3),
+            ),
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(catalog),
+            alarmScheduler = alarmScheduler,
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(10 * 60L), hour = 10, minute = 0),
+        )
+
+        vm.onIntent(DurResultIntent.StartAnalysis)
+        advanceUntilIdle()
+        vm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+
+        // Ignored without opening dialog
+        vm.onIntent(DurResultIntent.ConfirmRegisterAllWithConflicts)
+        advanceUntilIdle()
+        assertEquals(1, medRepo.getActiveMedications().size)
+        assertTrue(alarmScheduler.scheduledPlans.isEmpty())
+
+        // Ignored after dialog is dismissed
+        vm.onIntent(DurResultIntent.RequestRegisterAllWithConflicts)
+        assertEquals(DurSheetState.ConfirmIncludeConflictDialog, vm.state.value.sheetState)
+        vm.onIntent(DurResultIntent.DismissIncludeConflictDialog)
+        vm.onIntent(DurResultIntent.ConfirmRegisterAllWithConflicts)
+        advanceUntilIdle()
+        assertEquals(1, medRepo.getActiveMedications().size)
+        assertTrue(alarmScheduler.scheduledPlans.isEmpty())
+    }
+
+    @Test
+    fun removingLastDangerDrugClearsConfirmIncludeConflictDialog() = runTest(dispatcher) {
+        val aspirin = DrugSummary(ItemSeq("1"), "아스피린정", IngredientCode("INGR_ASPI"), "아스피린")
+        val ibuprofen = DrugSummary(ItemSeq("2"), "이부프로펜정", IngredientCode("INGR_IBUP"), "이부프로펜")
+        val medRepo = FakeMedicationRepository(
+            initial = listOf(
+                ActiveMedication(
+                    id = MedicationId("existing-1"),
+                    prescriptionId = PrescriptionId("rx-existing"),
+                    drug = aspirin,
+                    schedule = DosageSchedule.Scheduled(1, 10, 10, EpochMinute(600)),
+                ),
+            ),
+        )
+        val catalog = FakeDrugCatalogRepository(
+            contraindications = setOf(IngredientCode("INGR_IBUP") to IngredientCode("INGR_ASPI")),
+        )
+        val vm = DurResultViewModel(
+            bagScannerRepository = FakeBagScannerRepository(
+                ScannedPrescription(listOf(ibuprofen), dailyCount = 3, totalDays = 3),
+            ),
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(catalog),
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(10 * 60L), hour = 10, minute = 0),
+        )
+
+        vm.onIntent(DurResultIntent.StartAnalysis)
+        advanceUntilIdle()
+        vm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+
+        vm.onIntent(DurResultIntent.RequestRegisterAllWithConflicts)
+        assertEquals(DurSheetState.ConfirmIncludeConflictDialog, vm.state.value.sheetState)
+
+        vm.onIntent(DurResultIntent.RemoveRecognizedDrug(ItemSeq("2")))
+        advanceUntilIdle()
+        assertTrue(vm.state.value.phase is DurAnalysisPhase.Exiting)
+        assertEquals(DurSheetState.Hidden, vm.state.value.sheetState)
+    }
+
+    @Test
+    fun registeringAllWithConflictsBlocksDuplicateTapsAndRecoversOnFailure() = runTest(dispatcher) {
+        val aspirin = DrugSummary(ItemSeq("1"), "아스피린정", IngredientCode("INGR_ASPI"), "아스피린")
+        val ibuprofen = DrugSummary(ItemSeq("2"), "이부프로펜정", IngredientCode("INGR_IBUP"), "이부프로펜")
+        val rebamipide = DrugSummary(ItemSeq("3"), "레바미피드정", IngredientCode("INGR_REBA"), "레바미피드")
+        val baseRepo = FakeMedicationRepository(
+            initial = listOf(
+                ActiveMedication(
+                    id = MedicationId("existing-1"),
+                    prescriptionId = PrescriptionId("rx-existing"),
+                    drug = aspirin,
+                    schedule = DosageSchedule.Scheduled(1, 10, 10, EpochMinute(600)),
+                ),
+            ),
+        )
+        var gate = CompletableDeferred<Unit>()
+        var shouldFail = true
+        var registerCalls = 0
+        val gatedRepo = object : MedicationRepository by baseRepo {
+            override suspend fun registerPrescriptionSchedule(
+                medications: List<ActiveMedication>,
+                alarmEpochMinutes: List<EpochMinute>,
+                mealRelation: String,
+            ) {
+                registerCalls += 1
+                gate.await()
+                if (shouldFail) {
+                    throw IllegalStateException("저장 실패")
+                }
+                baseRepo.registerPrescriptionSchedule(medications, alarmEpochMinutes, mealRelation)
+            }
+        }
+        val catalog = FakeDrugCatalogRepository(
+            contraindications = setOf(IngredientCode("INGR_IBUP") to IngredientCode("INGR_ASPI")),
+        )
+        val vm = DurResultViewModel(
+            bagScannerRepository = FakeBagScannerRepository(
+                ScannedPrescription(listOf(ibuprofen, rebamipide), dailyCount = 3, totalDays = 2),
+            ),
+            medicationRepository = gatedRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(catalog),
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(10 * 60L), hour = 10, minute = 0),
+        )
+        val effects = mutableListOf<DurResultEffect>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.effect.collect { effects += it }
+        }
+
+        vm.onIntent(DurResultIntent.StartAnalysis)
+        advanceUntilIdle()
+        vm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+
+        vm.onIntent(DurResultIntent.RequestRegisterAllWithConflicts)
+        assertEquals(DurSheetState.ConfirmIncludeConflictDialog, vm.state.value.sheetState)
+        vm.onIntent(DurResultIntent.ConfirmRegisterAllWithConflicts)
+        runCurrent()
+
+        assertTrue(vm.state.value.isRegisteringWithConflicts)
+        assertFalse(vm.state.value.isRegisteringSafeOnly)
+        assertEquals(DurSheetState.Hidden, vm.state.value.sheetState)
+
+        // Rapid taps during RegisteringAlarms are ignored
+        vm.onIntent(DurResultIntent.ConfirmRegisterAllWithConflicts)
+        vm.onIntent(DurResultIntent.RequestRegisterAllWithConflicts)
+        vm.onIntent(DurResultIntent.ConfirmRegisterAlarms)
+        runCurrent()
+        assertEquals(1, registerCalls)
+
+        // Fail once -> returns to Settled with error message and dialog closed
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.phase is DurAnalysisPhase.Settled)
+        assertEquals("저장 실패", vm.state.value.registrationError)
+        assertEquals(DurSheetState.Hidden, vm.state.value.sheetState)
+        assertTrue(effects.any { it is DurResultEffect.RegistrationFailed && it.message == "저장 실패" })
+
+        // Retry succeeds and saves all drugs
+        shouldFail = false
+        gate = CompletableDeferred()
+        vm.onIntent(DurResultIntent.RequestRegisterAllWithConflicts)
+        assertEquals(DurSheetState.ConfirmIncludeConflictDialog, vm.state.value.sheetState)
+        vm.onIntent(DurResultIntent.ConfirmRegisterAllWithConflicts)
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(2, registerCalls)
+        assertEquals(3, baseRepo.getActiveMedications().size)
+        assertEquals(
+            DurResultEffect.AlarmsRegistered(totalDoses = 6, includedConflicting = true),
+            effects.last(),
+        )
+    }
+
+    @Test
+    fun removeDrugReevaluationGateBlocksRegisterAllAndAllWarnUnlimitedRegistersImmediately() = runTest(dispatcher) {
+        val gate = CompletableDeferred<Unit>()
+        var blockCatalog = false
+        val tylenol = DrugSummary(ItemSeq("1"), "타이레놀정", IngredientCode("INGR_ACET"), "아세트아미노펜")
+        val geborin = DrugSummary(ItemSeq("2"), "게보린정", IngredientCode("INGR_ACET"), "아세트아미노펜")
+        val rebamipide = DrugSummary(ItemSeq("3"), "레바미피드정", IngredientCode("INGR_REBA"), "레바미피드")
+        val catalog = object : zero.pilllight.domain.repository.DrugCatalogRepository {
+            override suspend fun getAllDrugs() = emptyList<DrugSummary>()
+            override suspend fun getContraindicationPairs(): Set<Pair<IngredientCode, IngredientCode>> {
+                if (blockCatalog) gate.await()
+                return emptySet()
+            }
+        }
+        val medRepo = FakeMedicationRepository(
+            initial = listOf(
+                ActiveMedication(
+                    id = MedicationId("existing-1"),
+                    prescriptionId = PrescriptionId("rx-existing"),
+                    drug = tylenol,
+                    schedule = DosageSchedule.Scheduled(1, 10, 10, EpochMinute(600)),
+                ),
+            ),
+        )
+        val vm = DurResultViewModel(
+            bagScannerRepository = FakeBagScannerRepository(
+                ScannedPrescription(listOf(geborin, rebamipide), dailyCount = 3, totalDays = 2),
+            ),
+            medicationRepository = medRepo,
+            evaluateDurSignalUseCase = EvaluateDurSignalUseCase(catalog),
+            alarmScheduler = FakeAlarmScheduler(),
+            clockProvider = FakeClockProvider(epochMinutes = EpochMinute(10 * 60L), hour = 10, minute = 0),
+        )
+        val effects = mutableListOf<DurResultEffect>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.effect.collect { effects += it }
+        }
+
+        vm.onIntent(DurResultIntent.StartAnalysis)
+        advanceUntilIdle()
+        vm.onIntent(DurResultIntent.OnRouletteAnimationFinished)
+
+        // Remove safe drug while reevaluation is blocked -> phase stays Settled, reevaluateJob is active
+        blockCatalog = true
+        vm.onIntent(DurResultIntent.RemoveRecognizedDrug(ItemSeq("3")))
+        runCurrent()
+        assertTrue(vm.state.value.phase is DurAnalysisPhase.Settled)
+        vm.onIntent(DurResultIntent.RequestRegisterAllWithConflicts)
+        assertEquals(1, medRepo.getActiveMedications().size)
+
+        // After reevaluation finishes, only conflicting WARN drug remains (safeDrugs empty) -> unlimited registers in 1 tap
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.safeDrugs.isEmpty())
+        assertTrue(vm.state.value.hasBlockingConflicts)
+        assertFalse(vm.state.value.hasDanger)
+
+        val unlimitedSpec = CustomScheduleSpec(
+            startDayOffset = 0,
+            dailyTimesMinuteOfDay = listOf(8 * 60),
+            duration = zero.pilllight.core.model.ScheduleDuration.Unlimited,
+        )
+        vm.onIntent(DurResultIntent.ApplyCustomSchedule(unlimitedSpec))
+        vm.onIntent(DurResultIntent.RequestRegisterAllWithConflicts)
+        advanceUntilIdle()
+
+        assertEquals(DurSheetState.Hidden, vm.state.value.sheetState)
+        val saved = medRepo.getActiveMedications().first { it.drug.itemSeq == ItemSeq("2") }
+        assertTrue(saved.isUnlimitedSchedule)
+        assertEquals(0, saved.scheduledOrNull?.totalDoses)
+        assertEquals(
+            DurResultEffect.AlarmsRegistered(totalDoses = 0, includedConflicting = true),
+            effects.last(),
+        )
+    }
 }

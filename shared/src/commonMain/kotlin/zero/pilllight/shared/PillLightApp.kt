@@ -1222,6 +1222,7 @@ fun PillLightApp(
                     var logStage by remember(durVm) { mutableStateOf(DurResultLogStage.WAITING_FOR_SPIN) }
 
                     backHandler(route == currentRoute && !isQuickSearchOpen) {
+                        if (durState.isRegisteringAlarms) return@backHandler
                         when (durState.sheetState) {
                             DurSheetState.CustomSchedule ->
                                 durVm.onIntent(DurResultIntent.DismissCustomScheduleSheet)
@@ -1229,6 +1230,8 @@ fun PillLightApp(
                                 durVm.onIntent(DurResultIntent.DismissMixedDosageGuide)
                             DurSheetState.CapturedBagPreview ->
                                 durVm.onIntent(DurResultIntent.DismissCapturedBagPreview)
+                            DurSheetState.ConfirmIncludeConflictDialog ->
+                                durVm.onIntent(DurResultIntent.DismissIncludeConflictDialog)
                             DurSheetState.Hidden ->
                                 mainSubRouteName = MainSubRoute.HOME.name
                         }
@@ -1309,7 +1312,10 @@ fun PillLightApp(
                                     AnalyticsRegistry.current().setCustomKey("scan_stage", "alarms_registered")
                                     AnalyticsRegistry.current().logEvent(
                                         name = "dur_alarms_registered",
-                                        params = mapOf("total_doses" to eff.totalDoses),
+                                        params = mapOf(
+                                            "total_doses" to eff.totalDoses,
+                                            "included_conflicting" to eff.includedConflicting,
+                                        ),
                                     )
                                     mainSubRouteName = MainSubRoute.HOME.name
                                 }
