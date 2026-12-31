@@ -44,10 +44,12 @@ class AlarmRingingService : Service() {
             return START_NOT_STICKY
         }
 
+        AlarmChannelInitializer.ensureChannels(this)
+
         val scheduledValue = intent?.getLongExtra(AlarmConstants.EXTRA_SCHEDULED_MINUTE, Long.MIN_VALUE)
             ?: Long.MIN_VALUE
         if (scheduledValue == Long.MIN_VALUE) {
-            stopSelf(startId)
+            promoteMinimalForegroundAndStop(startId)
             return START_NOT_STICKY
         }
 
@@ -62,7 +64,8 @@ class AlarmRingingService : Service() {
         val notificationsEnabled = NotificationManagerCompat.from(this).areNotificationsEnabled()
         if (!notificationsEnabled) {
             // Avoid ringing invisibly for 60s when the user has no way to see or dismiss the notification.
-            stopAndClear(removeNotification = true)
+            // Still promote briefly to satisfy startForegroundService() contract on targetSdk 36.
+            promoteMinimalForegroundAndStop(startId)
             return START_NOT_STICKY
         }
 
@@ -155,6 +158,19 @@ class AlarmRingingService : Service() {
             }
         }
         stopAndClear(removeNotification = false)
+    }
+
+    private fun promoteMinimalForegroundAndStop(startId: Int) {
+        runCatching {
+            ServiceCompat.startForeground(
+                this,
+                AlarmConstants.SILENT_STOP_NOTIFICATION_ID,
+                AlarmNotificationFactory.buildMinimalSilentForegroundNotification(this),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+            )
+        }
+        stopAndClear(removeNotification = true)
+        stopSelf(startId)
     }
 
     private fun stopAndClear(removeNotification: Boolean) {

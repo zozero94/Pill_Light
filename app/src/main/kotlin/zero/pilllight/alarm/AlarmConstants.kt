@@ -58,6 +58,7 @@ object AlarmConstants {
     private const val SNOOZE_REQUEST_BASE = 510_000_000
     private const val SHOW_REQUEST_BASE = 1_010_000_000
     private const val NOTIFICATION_BASE = 1_510_000_000
+    const val SILENT_STOP_NOTIFICATION_ID = NOTIFICATION_BASE - 1
 
     fun slotRequestCode(scheduledAt: EpochMinute): Int =
         SLOT_REQUEST_BASE + positiveMod(scheduledAt.value, REQUEST_MOD)

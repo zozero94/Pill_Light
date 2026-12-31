@@ -39,53 +39,58 @@ class AlarmTriggerReceiver : BroadcastReceiver() {
                     AlarmChannelInitializer.ensureChannels(context)
                     val payload = app.appComponent.loadAlarmTriggerPayloadUseCase(scheduledAt)
                     if (payload != null) {
-                        val effectivePreferences = if (BuildConfig.DEBUG) {
-                            val overrideRaw = intent.getStringExtra(AlarmConstants.EXTRA_DEBUG_MODE_OVERRIDE)
-                            val overrideMode = AlarmMode.entries.firstOrNull { it.name == overrideRaw }
-                            if (overrideMode != null) {
-                                payload.preferences.copy(mode = overrideMode)
+                        val notificationsEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
+                        if (!notificationsEnabled) {
+                            Timber.i("Skipping alarm firing: notifications disabled")
+                        } else {
+                            val effectivePreferences = if (BuildConfig.DEBUG) {
+                                val overrideRaw = intent.getStringExtra(AlarmConstants.EXTRA_DEBUG_MODE_OVERRIDE)
+                                val overrideMode = AlarmMode.entries.firstOrNull { it.name == overrideRaw }
+                                if (overrideMode != null) {
+                                    payload.preferences.copy(mode = overrideMode)
+                                } else {
+                                    payload.preferences
+                                }
                             } else {
                                 payload.preferences
                             }
-                        } else {
-                            payload.preferences
-                        }
-                        val serviceIntent = AlarmRingingService.startIntent(
-                            context = context,
-                            scheduledAt = scheduledAt,
-                            isSnooze = isSnooze,
-                            preferences = effectivePreferences,
-                            summaryText = payload.drugSummaryText,
-                            drugCount = payload.drugCount,
-                            mealRelation = payload.mealRelation,
-                        )
-                        val startedService = runCatching {
-                            ContextCompat.startForegroundService(context, serviceIntent)
-                            true
-                        }.getOrElse { error ->
-                            Timber.e(error, "Failed to start AlarmRingingService; posting fallback notification")
-                            AnalyticsRegistry.current().recordNonFatal(
-                                tag = "alarm_trigger_fgs_fallback",
-                                message = error::class.simpleName ?: "Throwable",
-                                throwable = error,
-                            )
-                            false
-                        }
-                        if (!startedService) {
-                            val notifId = AlarmConstants.notificationId(scheduledAt)
-                            val fallbackNotification = AlarmNotificationFactory.buildDoseNotification(
+                            val serviceIntent = AlarmRingingService.startIntent(
                                 context = context,
                                 scheduledAt = scheduledAt,
-                                isSnoozeTrigger = isSnooze,
+                                isSnooze = isSnooze,
                                 preferences = effectivePreferences,
-                                drugSummaryText = payload.drugSummaryText,
+                                summaryText = payload.drugSummaryText,
                                 drugCount = payload.drugCount,
                                 mealRelation = payload.mealRelation,
-                                isRinging = false,
-                                channelIdOverride = AlarmConstants.CHANNEL_FALLBACK_SOUND_ID,
                             )
-                            runCatching {
-                                NotificationManagerCompat.from(context).notify(notifId, fallbackNotification)
+                            val startedService = runCatching {
+                                ContextCompat.startForegroundService(context, serviceIntent)
+                                true
+                            }.getOrElse { error ->
+                                Timber.e(error, "Failed to start AlarmRingingService; posting fallback notification")
+                                AnalyticsRegistry.current().recordNonFatal(
+                                    tag = "alarm_trigger_fgs_fallback",
+                                    message = error::class.simpleName ?: "Throwable",
+                                    throwable = error,
+                                )
+                                false
+                            }
+                            if (!startedService) {
+                                val notifId = AlarmConstants.notificationId(scheduledAt)
+                                val fallbackNotification = AlarmNotificationFactory.buildDoseNotification(
+                                    context = context,
+                                    scheduledAt = scheduledAt,
+                                    isSnoozeTrigger = isSnooze,
+                                    preferences = effectivePreferences,
+                                    drugSummaryText = payload.drugSummaryText,
+                                    drugCount = payload.drugCount,
+                                    mealRelation = payload.mealRelation,
+                                    isRinging = false,
+                                    channelIdOverride = AlarmConstants.CHANNEL_FALLBACK_SOUND_ID,
+                                )
+                                runCatching {
+                                    NotificationManagerCompat.from(context).notify(notifId, fallbackNotification)
+                                }
                             }
                         }
                     }

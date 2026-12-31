@@ -115,6 +115,15 @@ object AlarmNotificationFactory {
         return builder.build()
     }
 
+    fun buildMinimalSilentForegroundNotification(context: Context): Notification =
+        NotificationCompat.Builder(context, AlarmConstants.CHANNEL_STANDARD_ID)
+            .setSmallIcon(R.drawable.ic_stat_pilllight)
+            .setContentTitle("복약 알람")
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .build()
+
     private fun actionPendingIntent(
         context: Context,
         action: String,
