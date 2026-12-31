@@ -1,34 +1,24 @@
 package zero.pilllight.data
 
-import kotlin.concurrent.Volatile
 import kotlin.math.abs
 import kotlin.random.Random
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
-import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withTimeoutOrNull
 import zero.pilllight.core.model.ActiveMedication
 import zero.pilllight.core.model.AddDrugToBagOutcome
 import zero.pilllight.core.model.RemoveDrugFromBagOutcome
-import zero.pilllight.core.model.AlarmMode
 import zero.pilllight.core.model.AlarmPreferences
-import zero.pilllight.core.model.AlarmSound
 import zero.pilllight.core.model.AppThemeMode
 import zero.pilllight.core.model.BagDetailTarget
 import zero.pilllight.core.model.BagFolder
-import zero.pilllight.core.model.BagScanStage
-import zero.pilllight.core.model.CapturedBagImage
 import zero.pilllight.core.model.CardGroupId
 import zero.pilllight.core.model.CustomScheduleSpec
 import zero.pilllight.core.model.DosageSchedule
-import zero.pilllight.core.model.DoseAlarmPlan
 import zero.pilllight.core.model.DoseScheduleRecord
 import zero.pilllight.core.model.DoseScheduleStatus
 import zero.pilllight.core.model.DoseTimelineSlot
@@ -36,149 +26,20 @@ import zero.pilllight.core.model.DoseTimelineWindow
 import zero.pilllight.core.model.DrugSummary
 import zero.pilllight.core.model.EpochMinute
 import zero.pilllight.core.model.FolderId
-import zero.pilllight.core.model.IngredientCode
-import zero.pilllight.core.model.ItemSeq
 import zero.pilllight.core.model.MedicationId
 import zero.pilllight.core.model.PrescriptionId
 import zero.pilllight.core.model.RestoreBagSchedule
-import zero.pilllight.core.model.ScanClassificationDiagnostics
-import zero.pilllight.core.model.ScannedDrugDosage
-import zero.pilllight.core.model.ScannedPrescription
 import zero.pilllight.core.model.ScheduleId
 import zero.pilllight.core.model.TakeDoseOutcome
 import zero.pilllight.core.model.UntakeDoseOutcome
 import zero.pilllight.core.model.UtcOffsetMinutes
-import zero.pilllight.data.local.DrugCatalogLocalDataSource
-import zero.pilllight.data.local.SeededDrugCatalogData
-import zero.pilllight.data.local.canonicalPairKey
-import zero.pilllight.data.remote.BagScanException
-import zero.pilllight.data.remote.BagScannerRemoteDataSource
-import zero.pilllight.data.remote.DrugCatalogRemoteDataSource
-import zero.pilllight.data.remote.RemoteContraindicationRule
 import zero.pilllight.data.source.dao.MedicationDao
 import zero.pilllight.data.source.entity.ActiveMedicationEntity
 import zero.pilllight.data.source.entity.DoseScheduleEntity
 import zero.pilllight.data.source.entity.UNSCHEDULED_SORT_KEY
 import zero.pilllight.data.source.entity.encodeScheduleSpecJson
 import zero.pilllight.data.source.entity.toEntity
-import zero.pilllight.domain.repository.AlarmScheduler
-import zero.pilllight.domain.repository.AlarmSoundPreviewPlayer
-import zero.pilllight.domain.repository.BagScannerRepository
-import zero.pilllight.domain.repository.DrugCatalogRepository
 import zero.pilllight.domain.repository.MedicationRepository
-
-class SeededDrugCatalogRepository : DrugCatalogRepository {
-    override suspend fun getAllDrugs(): List<DrugSummary> = SeededDrugCatalogData.drugs
-    override suspend fun getContraindicationPairs(): Set<Pair<IngredientCode, IngredientCode>> =
-        SeededDrugCatalogData.contraindications
-}
-
-class HybridDrugCatalogRepository(
-    private val localDataSource: DrugCatalogLocalDataSource,
-    private val remoteDataSource: DrugCatalogRemoteDataSource,
-) : DrugCatalogRepository {
-
-    override suspend fun getAllDrugs(): List<DrugSummary> =
-        localDataSource.getSeededAndCachedDrugs()
-
-    override suspend fun getContraindicationPairs(): Set<Pair<IngredientCode, IngredientCode>> =
-        localDataSource.getContraindicationPairs()
-
-    override suspend fun getContraindicationReasons(): Map<Pair<IngredientCode, IngredientCode>, String> =
-        localDataSource.getContraindicationReasons()
-
-    override suspend fun searchRemoteDrugs(query: String): List<DrugSummary> {
-        val remote = remoteDataSource.searchDrugs(query)
-        if (remote.isNotEmpty()) {
-            localDataSource.cacheSearchedDrugs(remote)
-        }
-        return remote
-    }
-
-    override suspend fun enrichDrugForRegistration(drug: DrugSummary): DrugSummary {
-        if (!drug.isMfdsVerified) {
-            return drug
-        }
-        val cached = localDataSource.getCachedEnrichedDrug(drug.itemSeq)
-        if (cached != null) return cached
-
-        val enriched = withTimeoutOrNull(ENRICH_TIMEOUT) {
-            remoteDataSource.enrichDrug(itemSeq = drug.itemSeq, name = drug.name)
-        } ?: return drug
-        val nextDrug = enriched.drug
-        if (!nextDrug.isMfdsVerified) {
-            return drug
-        }
-        val isUnresolvedMfdsFallback = nextDrug.ingredientCode.value.startsWith("MFDS_")
-        if (isUnresolvedMfdsFallback) {
-            return nextDrug.copy(
-                ingredientName = nextDrug.ingredientName.ifBlank { drug.ingredientName },
-                efficacyGroup = nextDrug.efficacyGroup.ifBlank { drug.efficacyGroup },
-                drugClass = nextDrug.drugClass.ifBlank { drug.drugClass },
-                oneLineEfficacy = if (drug.oneLineEfficacy.isNotBlank() && nextDrug.oneLineEfficacy.startsWith("처방약 (")) {
-                    drug.oneLineEfficacy
-                } else {
-                    nextDrug.oneLineEfficacy
-                },
-                pillImageUrl = nextDrug.pillImageUrl ?: drug.pillImageUrl,
-            )
-        }
-        val verifiedCodes = extractVerifiedDurIngredientCodes(nextDrug.ingredientCode)
-        val (pairs, reasons) = toNormalizedPairAndReasonMaps(enriched.contraindicationRules)
-        if (verifiedCodes.isNotEmpty() && enriched.contraindicationRules.size < 500) {
-            reconcileContraindicationPairsForCodes(verifiedCodes, pairs, reasons)
-        } else if (pairs.isNotEmpty()) {
-            recordContraindicationPairs(pairs, reasons)
-        }
-        localDataSource.cacheEnrichedDrug(requestedItemSeq = drug.itemSeq, enrichedDrug = nextDrug)
-        return nextDrug
-    }
-
-    override suspend fun recordContraindicationPairs(
-        pairs: Set<Pair<IngredientCode, IngredientCode>>,
-        reasons: Map<Pair<IngredientCode, IngredientCode>, String>,
-    ) {
-        localDataSource.saveContraindicationRules(pairs = pairs, reasons = reasons)
-    }
-
-    override suspend fun reconcileContraindicationPairsForCodes(
-        queriedCodes: Set<IngredientCode>,
-        pairs: Set<Pair<IngredientCode, IngredientCode>>,
-        reasons: Map<Pair<IngredientCode, IngredientCode>, String>,
-    ) {
-        localDataSource.reconcileContraindicationRulesForCodes(
-            queriedCodes = queriedCodes,
-            pairs = pairs,
-            reasons = reasons,
-        )
-    }
-}
-
-private fun extractVerifiedDurIngredientCodes(rawCode: IngredientCode): Set<IngredientCode> {
-    val syntheticPrefixes = listOf("MFDS_", "OCR_", "DUR_NONE_", "HTFS_", "MANUAL_")
-    return rawCode.value
-        .split('|', ',', ';')
-        .map(String::trim)
-        .filter { code -> code.isNotEmpty() && syntheticPrefixes.none { code.startsWith(it, ignoreCase = true) } }
-        .map(::IngredientCode)
-        .toSet()
-}
-
-private fun toNormalizedPairAndReasonMaps(
-    rules: List<RemoteContraindicationRule>,
-): Pair<Set<Pair<IngredientCode, IngredientCode>>, Map<Pair<IngredientCode, IngredientCode>, String>> {
-    val pairs = LinkedHashSet<Pair<IngredientCode, IngredientCode>>(rules.size)
-    val reasons = LinkedHashMap<Pair<IngredientCode, IngredientCode>, String>(rules.size)
-    for (rule in rules) {
-        val key = canonicalPairKey(rule.codeA, rule.codeB) ?: continue
-        pairs.add(key)
-        val cleanReason = rule.reason.trim()
-        if (cleanReason.isNotEmpty()) {
-            reasons[key] = cleanReason
-        }
-    }
-    return pairs to reasons
-}
 
 class RoomMedicationRepository(
     private val dao: MedicationDao,
@@ -1078,162 +939,3 @@ class RoomMedicationRepository(
         const val SQLITE_IN_CHUNK_SIZE = 400
     }
 }
-
-class LocalDemoBagScannerRepository(
-    private val catalog: DrugCatalogRepository,
-) : BagScannerRepository {
-    override suspend fun scanLatestCapturedBag(
-        onStageChanged: (BagScanStage) -> Unit,
-    ): ScannedPrescription {
-        val all = catalog.getAllDrugs()
-        val picked = all.filter {
-            it.itemSeq == ItemSeq("202100004") || it.itemSeq == ItemSeq("202100005")
-        }
-        return ScannedPrescription(
-            drugs = picked,
-            dailyCount = 3,
-            totalDays = 3,
-            mealRelation = "식후 30분",
-        )
-    }
-}
-
-class EdgeBagScannerRepository(
-    private val remoteDataSource: BagScannerRemoteDataSource,
-    private val catalogRepository: DrugCatalogRepository,
-    private val demoFallback: LocalDemoBagScannerRepository,
-) : BagScannerRepository {
-
-    private data class StagedCapture(
-        val bytes: ByteArray,
-        val mimeType: String,
-    )
-
-    @Volatile
-    private var stagedCapture: StagedCapture? = null
-
-    private val correctionTokenMutex = Mutex()
-    private val correctionTokensByDrugName = LinkedHashMap<String, String>()
-
-    override fun stageCapturedBag(imageBytes: ByteArray, mimeType: String) {
-        stagedCapture = StagedCapture(bytes = imageBytes, mimeType = mimeType)
-    }
-
-    override suspend fun scanLatestCapturedBag(
-        onStageChanged: (BagScanStage) -> Unit,
-    ): ScannedPrescription {
-        // Consume and clear staged bytes immediately from the singleton repository; preview bytes live only in the route-scoped DurResultViewModel
-        val capture = stagedCapture
-        stagedCapture = null
-
-        if (capture == null) {
-            throw BagScanException(
-                errorCode = "missing_image",
-                userMessage = "촬영된 약봉투 사진이 없어요. 다시 촬영해 주세요.",
-                isSystemFailure = false,
-            )
-        }
-        if (isNoOpPreviewMarker(capture.bytes)) {
-            return demoFallback.scanLatestCapturedBag(onStageChanged)
-        }
-
-        val parsed = remoteDataSource.parseBagImage(
-            imageBytes = capture.bytes,
-            mimeType = capture.mimeType,
-            onStageChanged = onStageChanged,
-        )
-
-        if (parsed.contraindicationRules.isNotEmpty()) {
-            val (pairs, reasons) = toNormalizedPairAndReasonMaps(parsed.contraindicationRules)
-            if (pairs.isNotEmpty()) {
-                catalogRepository.recordContraindicationPairs(pairs, reasons)
-            }
-        }
-
-        val diagnostics = parsed.diagnostics ?: run {
-            val catalogMatched = parsed.drugs.count { it.isCatalogVerified }
-            ScanClassificationDiagnostics(
-                acceptedCount = parsed.drugs.size,
-                mfdsMatchedCount = catalogMatched,
-                unmatchedFallbackCount = parsed.drugs.size - catalogMatched,
-                pillImageCount = parsed.drugs.count { !it.pillImageUrl.isNullOrBlank() },
-                nonPillFormCount = parsed.drugs.count { it.isNonPillDosageForm },
-            )
-        }
-
-        val validSeqs = parsed.drugs.mapTo(HashSet()) { it.itemSeq }
-        val drugDosages = parsed.drugDosages
-            .asSequence()
-            .mapNotNull { it.normalizedOrNull() }
-            .filter { it.itemSeq in validSeqs }
-            .distinctBy { it.itemSeq }
-            .take(parsed.drugs.size)
-            .toList()
-
-        val token = parsed.correctionToken?.trim()?.takeIf { it.isNotEmpty() }
-        correctionTokenMutex.withLock {
-            correctionTokensByDrugName.clear()
-            if (token != null) {
-                for (drug in parsed.drugs) {
-                    val key = drug.name.trim()
-                    if (key.isEmpty()) continue
-                    correctionTokensByDrugName[key] = token
-                    while (correctionTokensByDrugName.size > MAX_CACHED_CORRECTION_TOKENS) {
-                        val oldestKey = correctionTokensByDrugName.entries.firstOrNull()?.key ?: break
-                        correctionTokensByDrugName.remove(oldestKey)
-                    }
-                }
-            }
-        }
-
-        return ScannedPrescription(
-            drugs = parsed.drugs,
-            dailyCount = parsed.dailyCount.coerceIn(1, CustomScheduleSpec.MAX_DAILY_COUNT),
-            totalDays = parsed.totalDays.coerceIn(1, CustomScheduleSpec.MAX_TOTAL_DAYS),
-            mealRelation = parsed.mealRelation.trim().take(30).ifBlank { "식후 30분" },
-            diagnostics = diagnostics,
-            drugDosages = drugDosages,
-            capturedBagImage = CapturedBagImage(capture.bytes),
-        )
-    }
-
-    override suspend fun reportManualCorrection(
-        rawName: String,
-        correctedDrug: DrugSummary,
-    ) {
-        if (!correctedDrug.isCatalogVerified) return
-        val token = correctionTokenMutex.withLock {
-            correctionTokensByDrugName[rawName.trim()]
-        }
-        if (token.isNullOrBlank()) return
-        withTimeoutOrNull(CORRECTION_REPORT_TIMEOUT) {
-            remoteDataSource.reportOcrCorrection(
-                rawName = rawName,
-                matchedItemSeq = correctedDrug.itemSeq,
-                matchedName = correctedDrug.name,
-                correctionToken = token,
-            )
-        }
-    }
-
-    private fun isNoOpPreviewMarker(bytes: ByteArray): Boolean =
-        bytes.size == 4 &&
-            bytes[0] == 0xFF.toByte() &&
-            bytes[1] == 0xD8.toByte() &&
-            bytes[2] == 0xFF.toByte() &&
-            bytes[3] == 0xD9.toByte()
-}
-
-class NoOpAlarmScheduler : AlarmScheduler {
-    override suspend fun schedulePlan(prescriptionId: PrescriptionId, plan: DoseAlarmPlan) = Unit
-    override suspend fun rescheduleNextAlarm(prescriptionId: PrescriptionId, newAlarmAt: EpochMinute) = Unit
-}
-
-object NoOpAlarmSoundPreviewPlayer : AlarmSoundPreviewPlayer {
-    override fun preview(sound: AlarmSound, mode: AlarmMode) = Unit
-    override fun stopPreview() = Unit
-}
-
-private val ENRICH_TIMEOUT: Duration = 6.seconds
-private val CORRECTION_REPORT_TIMEOUT: Duration = 3.seconds
-private const val MAX_CACHED_CORRECTION_TOKENS = 32
