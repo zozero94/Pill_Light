@@ -14,7 +14,6 @@ import zero.pilllight.core.model.BagDetailTarget
 import zero.pilllight.core.model.BagFolder
 import zero.pilllight.core.model.CardGroupId
 import zero.pilllight.core.model.CustomScheduleSpec
-import zero.pilllight.core.model.DurAlert
 import zero.pilllight.core.model.EpochMinute
 import zero.pilllight.core.model.RemoveDrugFromBagOutcome
 import zero.pilllight.core.model.RestoreBagSchedule
@@ -26,7 +25,6 @@ import zero.pilllight.domain.repository.MedicationRepository
 import zero.pilllight.domain.usecase.DoseScheduleCalculator
 import zero.pilllight.domain.usecase.EvaluateDurSignalUseCase
 import zero.pilllight.domain.usecase.ResyncUpcomingAlarmsUseCase
-import zero.pilllight.domain.usecase.resolveDefaultBagTitle
 
 class BagDetailViewModel(
     private val target: BagDetailTarget,
@@ -54,6 +52,13 @@ class BagDetailViewModel(
         durDispatcher = durDispatcher,
     )
 
+    private val stateAssembler = BagDetailStateAssembler(
+        target = target,
+        medicationRepository = medicationRepository,
+        evaluateDurSignalUseCase = evaluateDurSignalUseCase,
+        clockProvider = clockProvider,
+        durDispatcher = durDispatcher,
+    )
     private var lastKnownScheduleSpec: CustomScheduleSpec? = null
     private var pendingEmptyAfterMutation: Boolean = false
     private var isNavigatingBack: Boolean = false
@@ -203,7 +208,7 @@ class BagDetailViewModel(
                 val med = currentState.medications.firstOrNull { it.id == intent.medicationId } ?: return
                 updateState {
                     copy(
-                        sheetState = buildConfirmRemoveDrugSheet(
+                        sheetState = stateAssembler.buildConfirmRemoveDrugSheet(
                             med = med,
                             groupMeds = medications,
                             hasAlarm = alarmEnabled,
@@ -499,152 +504,43 @@ class BagDetailViewModel(
             return
         }
         pendingEmptyAfterMutation = false
-        val validFolderIds = folders.map { it.id }.toSet()
-        val first = groupMeds.first()
-        val byRx = groupMeds.groupBy { it.effectivePrescriptionId }
-        val distinctRxIds = byRx.keys.toList()
-        val isCompleted = target is BagDetailTarget.CompletedBag || groupMeds.all { it.isCompleted }
-        val isMerged = !isCompleted && distinctRxIds.size >= 2
-        val scheduledMed = groupMeds.firstOrNull { it.isScheduled }
-        val hasUnlimitedMed = groupMeds.any { it.isScheduled && it.isUnlimitedSchedule }
-        val persistedSpec = if (isMerged) {
-            val perRxSpecs = byRx.values.map { rxMeds -> rxMeds.firstNotNullOfOrNull { it.customScheduleSpec } }
-            if (perRxSpecs.all { it != null } && perRxSpecs.distinct().size == 1) perRxSpecs.first() else null
-        } else {
-            groupMeds.firstNotNullOfOrNull { it.customScheduleSpec }
-        }
-        val alarmEnabled = !isCompleted && scheduledMed != null
-        val dailyCount = scheduledMed?.scheduledOrNull?.dailyCount
-            ?: persistedSpec?.dailyCount
-            ?: lastKnownScheduleSpec?.dailyCount
-            ?: 3
-        val remainingDoses = scheduledMed?.scheduledOrNull?.remainingDoses ?: 0
-        val totalDoses = scheduledMed?.scheduledOrNull?.totalDoses
-            ?: persistedSpec?.totalDoses
-            ?: lastKnownScheduleSpec?.totalDoses
-            ?: 0
-        val mealRelation = scheduledMed?.mealRelation?.ifBlank { "식후 30분" } ?: first.mealRelation
-        val nowMin = clockProvider.nowEpochMinutes()
-        val localHm = clockProvider.currentHourMinute()
-        val todayEpochDay = DoseScheduleCalculator.todayLocalEpochDay(nowMin, localHm)
-        val currentMinuteOfDay = localHm.first * 60 + localHm.second
-
-        val resolvedSpec: CustomScheduleSpec? = when {
-            persistedSpec != null && alarmEnabled -> {
-                val pendingAlarms = medicationRepository.getPendingAlarmMinutesForPrescriptions(distinctRxIds)
-                val liveOffset = DoseScheduleCalculator.resolveEffectiveStartDayOffset(
-                    pendingAlarms = pendingAlarms,
-                    now = nowMin,
-                    localHourMinute = localHm,
-                )
-                persistedSpec.copy(startDayOffset = liveOffset)
-            }
-            persistedSpec != null -> persistedSpec.copy(startDayOffset = 0)
-            alarmEnabled -> {
-                val pendingAlarms = medicationRepository.getPendingAlarmMinutesForPrescriptions(distinctRxIds)
-                val inferred = DoseScheduleCalculator.inferSpecFromPendingAlarms(
-                    pendingAlarms = pendingAlarms,
-                    fallbackDailyCount = dailyCount,
-                    fallbackTotalDoses = totalDoses,
-                    now = nowMin,
-                    localHourMinute = localHm,
-                )
-                if (hasUnlimitedMed) inferred.copy(duration = ScheduleDuration.Unlimited) else inferred
-            }
-            else -> lastKnownScheduleSpec
-        }
-        if (resolvedSpec != null) {
-            lastKnownScheduleSpec = resolvedSpec
-        }
-
-        val timesSummary = if (alarmEnabled && resolvedSpec != null) {
-            DoseScheduleCalculator.formatSpecWithTimesSummary(resolvedSpec)
-        } else {
-            ""
-        }
-        val title = if (isMerged) {
-            byRx.values.map(::resolveDefaultBagTitle).distinct().joinToString(" + ")
-        } else {
-            resolveDefaultBagTitle(groupMeds)
-        }
-
-        val durAlerts: List<DurAlert> = if (isCompleted) {
-            emptyList()
-        } else {
-            val activeGroupId = (target as? BagDetailTarget.ActiveGroup)?.cardGroupId ?: first.effectiveCardGroupId
-            withContext(durDispatcher) {
-                val otherActiveDrugs = allMeds
-                    .filter { !it.isCompleted && it.effectiveCardGroupId != activeGroupId }
-                    .map { it.drug }
-                evaluateDurSignalUseCase(
-                    newDrugs = groupMeds.map { it.drug },
-                    existingDrugs = otherActiveDrugs,
-                ).alerts
-            }
-        }
-
+        val (snapshot, nextSpec) = stateAssembler.loadDetailSnapshot(
+            allMeds = allMeds,
+            groupMeds = groupMeds,
+            folders = folders,
+            lastKnownScheduleSpec = lastKnownScheduleSpec,
+        )
+        lastKnownScheduleSpec = nextSpec
         updateState {
-            val nextSheetState = when (val currentSheet = sheetState) {
-                is BagDetailSheetState.ConfirmRemoveDrug -> {
-                    val stillPresent = groupMeds.firstOrNull { it.id == currentSheet.medicationId }
-                    if (stillPresent == null || isCompleted) {
-                        BagDetailSheetState.Hidden
-                    } else {
-                        buildConfirmRemoveDrugSheet(
-                            med = stillPresent,
-                            groupMeds = groupMeds,
-                            hasAlarm = alarmEnabled,
-                        )
-                    }
-                }
-                is BagDetailSheetState.EditSchedule,
-                BagDetailSheetState.SelectFolder,
-                -> if (isCompleted) BagDetailSheetState.Hidden else currentSheet
-                else -> currentSheet
-            }
+            val nextSheetState = stateAssembler.resolveNextSheetState(
+                currentSheet = sheetState,
+                groupMeds = snapshot.medications,
+                isCompleted = snapshot.isCompleted,
+                alarmEnabled = snapshot.alarmEnabled,
+            )
             copy(
-                title = title,
-                medications = groupMeds,
-                folders = folders,
-                currentFolderId = first.folderId?.takeIf { it in validFolderIds },
-                durAlerts = durAlerts,
-                isCompleted = isCompleted,
-                isMerged = isMerged,
-                alarmEnabled = alarmEnabled,
-                dailyCount = dailyCount,
-                remainingDoses = remainingDoses,
-                totalDoses = totalDoses,
-                isUnlimited = alarmEnabled && (hasUnlimitedMed || resolvedSpec?.isUnlimited == true),
-                mealRelation = mealRelation,
-                alarmTimesSummary = timesSummary,
-                savedScheduleSpec = resolvedSpec,
-                todayEpochDay = todayEpochDay,
-                currentMinuteOfDay = currentMinuteOfDay,
-                primaryPrescriptionId = first.effectivePrescriptionId,
+                title = snapshot.title,
+                medications = snapshot.medications,
+                folders = snapshot.folders,
+                currentFolderId = snapshot.currentFolderId,
+                durAlerts = snapshot.durAlerts,
+                isCompleted = snapshot.isCompleted,
+                isMerged = snapshot.isMerged,
+                alarmEnabled = snapshot.alarmEnabled,
+                dailyCount = snapshot.dailyCount,
+                remainingDoses = snapshot.remainingDoses,
+                totalDoses = snapshot.totalDoses,
+                isUnlimited = snapshot.isUnlimited,
+                mealRelation = snapshot.mealRelation,
+                alarmTimesSummary = snapshot.alarmTimesSummary,
+                savedScheduleSpec = snapshot.savedScheduleSpec,
+                todayEpochDay = snapshot.todayEpochDay,
+                currentMinuteOfDay = snapshot.currentMinuteOfDay,
+                primaryPrescriptionId = snapshot.primaryPrescriptionId,
                 sheetState = nextSheetState,
                 isLoaded = true,
             )
         }
-    }
-
-    private fun buildConfirmRemoveDrugSheet(
-        med: ActiveMedication,
-        groupMeds: List<ActiveMedication>,
-        hasAlarm: Boolean,
-    ): BagDetailSheetState.ConfirmRemoveDrug {
-        val isLastDrugInBag = groupMeds.size <= 1
-        val distinctRxCount = groupMeds.map { it.effectivePrescriptionId }.distinct().size
-        val emptiesSubPrescription = !isLastDrugInBag &&
-            groupMeds.count { it.effectivePrescriptionId == med.effectivePrescriptionId } <= 1
-        val willUnmergeRemainingBag = emptiesSubPrescription && distinctRxCount == 2
-        return BagDetailSheetState.ConfirmRemoveDrug(
-            medicationId = med.id,
-            drugName = med.drug.name,
-            isLastDrugInBag = isLastDrugInBag,
-            emptiesSubPrescription = emptiesSubPrescription,
-            willUnmergeRemainingBag = willUnmergeRemainingBag,
-            hasAlarm = hasAlarm,
-        )
     }
 
     private companion object {

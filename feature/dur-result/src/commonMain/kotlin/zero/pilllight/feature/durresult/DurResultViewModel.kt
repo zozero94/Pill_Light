@@ -1,24 +1,17 @@
 package zero.pilllight.feature.durresult
 
 import androidx.lifecycle.viewModelScope
-import kotlin.concurrent.Volatile
-import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import zero.pilllight.core.model.ActiveMedication
 import zero.pilllight.core.model.BagDrugRef
 import zero.pilllight.core.model.BagScanError
 import zero.pilllight.core.model.CustomScheduleSpec
-import zero.pilllight.core.model.DosageSchedule
 import zero.pilllight.core.model.DrugSummary
 import zero.pilllight.core.model.EpochMinute
 import zero.pilllight.core.model.FirstDoseSlot
 import zero.pilllight.core.model.ItemSeq
-import zero.pilllight.core.model.MedicationId
-import zero.pilllight.core.model.PrescriptionId
 import zero.pilllight.core.mvi.ClockProvider
 import zero.pilllight.core.mvi.MviViewModel
 import zero.pilllight.domain.repository.AlarmScheduler
@@ -26,9 +19,7 @@ import zero.pilllight.domain.repository.BagScannerRepository
 import zero.pilllight.domain.repository.MedicationRepository
 import zero.pilllight.domain.usecase.DoseScheduleCalculator
 import zero.pilllight.domain.usecase.EvaluateDurSignalUseCase
-import zero.pilllight.domain.usecase.isDuplicateDrugInBag
 
-internal const val MAX_SCANNED_BAG_DRUGS = 20
 class DurResultViewModel(
     private val bagScannerRepository: BagScannerRepository,
     private val medicationRepository: MedicationRepository,
@@ -37,6 +28,8 @@ class DurResultViewModel(
     private val clockProvider: ClockProvider,
 ) : MviViewModel<DurResultUiState, DurResultIntent, DurResultEffect>(DurResultUiState()) {
 
+    private val bagEditor = DurScannedBagEditor()
+    private val alarmRegistrar = DurBagAlarmRegistrar(medicationRepository, alarmScheduler)
     private var analyzeJob: Job? = null
     private var reevaluateJob: Job? = null
     private var reevaluationSeq: Int = 0
@@ -360,15 +353,13 @@ class DurResultViewModel(
         if (currentState.phase is DurAnalysisPhase.RegisteringAlarms) return
         val currentContent = currentState.evaluatedContent ?: return
         val currentPrescription = currentContent.prescription
-        if (currentPrescription.drugs.size >= MAX_SCANNED_BAG_DRUGS) return
-        if (isDuplicateDrugInBag(currentPrescription.drugs, drug)) return
+        val updatedPrescription = bagEditor.addDrug(currentPrescription, drug) ?: return
 
         val (hour, minute) = clockProvider.currentHourMinute()
         val nowMin = clockProvider.nowEpochMinutes()
-        val updatedDrugs = currentPrescription.drugs + drug
         val nextGeneration = currentState.durCheckGeneration + 1
         val updatedContent = currentContent.copy(
-            prescription = currentPrescription.withUpdatedDrugs(updatedDrugs),
+            prescription = updatedPrescription,
             isTooltipVisible = false,
         ).withSyncedPresetAlarmPlan(nowMin, hour to minute)
         reevaluateJob?.cancel()
@@ -389,43 +380,22 @@ class DurResultViewModel(
     private fun replaceRecognizedDrug(oldItemSeq: ItemSeq, replacement: DrugSummary) {
         if (currentState.phase is DurAnalysisPhase.RegisteringAlarms) return
         val currentContent = currentState.evaluatedContent ?: return
-        val currentPrescription = currentContent.prescription
-        val originalDrug = currentPrescription.drugs.firstOrNull { it.itemSeq == oldItemSeq } ?: return
-        val otherDrugs = currentPrescription.drugs.filterNot { it.itemSeq == oldItemSeq }
-        if (replacement.isManualCustom && isDuplicateDrugInBag(otherDrugs, replacement)) return
-        if (originalDrug.isUnverifiedOcr &&
-            originalDrug.name.trim() != replacement.name.trim() &&
-            replacement.isCatalogVerified
-        ) {
+        val outcome = bagEditor.replaceDrug(currentContent.prescription, oldItemSeq, replacement) ?: return
+        if (outcome.shouldReportManualCorrection) {
             viewModelScope.launch {
                 runCatching {
                     bagScannerRepository.reportManualCorrection(
-                        rawName = originalDrug.name,
+                        rawName = outcome.originalDrug.name,
                         correctedDrug = replacement,
                     )
-                }
-            }
-        }
-        val replaced = if (isDuplicateDrugInBag(otherDrugs, replacement)) {
-            otherDrugs
-        } else {
-            val seen = HashSet<ItemSeq>()
-            buildList {
-                for (drug in currentPrescription.drugs) {
-                    val next = if (drug.itemSeq == oldItemSeq) replacement else drug
-                    if (seen.add(next.itemSeq)) add(next)
                 }
             }
         }
         val (hour, minute) = clockProvider.currentHourMinute()
         val nowMin = clockProvider.nowEpochMinutes()
         val nextGeneration = currentState.durCheckGeneration + 1
-        val updatedPrescription = currentPrescription.withUpdatedDrugs(
-            updatedDrugs = replaced,
-            replacedSeqPair = oldItemSeq to replacement.itemSeq,
-        )
         val updatedContent = currentContent.copy(
-            prescription = updatedPrescription,
+            prescription = outcome.updatedPrescription,
             isTooltipVisible = false,
         ).withSyncedPresetAlarmPlan(nowMin, hour to minute)
         reevaluateJob?.cancel()
@@ -622,23 +592,13 @@ class DurResultViewModel(
         val generation = currentState.durCheckGeneration
         val nowMin = clockProvider.nowEpochMinutes()
         val localHourMinute = clockProvider.currentHourMinute()
-        val plan = if (includeConflicting && content.scheduleSelection is DurScheduleSelection.Preset) {
-            val (allDaily, allDays) = content.prescription.representativeScheduleFor(targetDrugs)
-            val allTotalDoses = (allDaily * allDays).coerceAtLeast(1)
-            if (content.alarmPlan.dailyCount == allDaily && content.alarmPlan.totalDoses == allTotalDoses) {
-                content.alarmPlan
-            } else {
-                DoseScheduleCalculator.buildAlarmPlan(
-                    firstSlot = content.selectedSlot,
-                    now = nowMin,
-                    dailyCount = allDaily,
-                    totalDoses = allTotalDoses,
-                    localHourMinute = localHourMinute,
-                )
-            }
-        } else {
-            content.alarmPlan
-        }
+        val plan = alarmRegistrar.resolveRegistrationPlan(
+            content = content,
+            targetDrugs = targetDrugs,
+            includeConflicting = includeConflicting,
+            nowMin = nowMin,
+            localHourMinute = localHourMinute,
+        )
         val includedConflicting = includeConflicting && content.hasBlockingConflicts
         updateState {
             copy(
@@ -652,53 +612,12 @@ class DurResultViewModel(
         }
         viewModelScope.launch {
             try {
-                val seq = ++processPrescriptionSeq
-                val suffix = Random.nextInt(1000, 10000)
-                val prescriptionId = PrescriptionId("rx-$nowMin-$seq-$suffix")
-                val firstAlarm = plan.alarmEpochMinutes.firstOrNull() ?: nowMin
-                val mealRelation = content.prescription.mealRelation.ifBlank { "식후 30분" }
-                val customSpec = (content.scheduleSelection as? DurScheduleSelection.Custom)?.spec
-                val isUnlimited = customSpec?.isUnlimited == true || plan.totalDoses <= 0
-                val autoBagTitle = when {
-                    targetDrugs.size == 1 -> targetDrugs.first().name
-                    else -> "${targetDrugs.first().efficacyGroup.ifBlank { "처방" }} 약봉투"
-                }
-                val newMedications = targetDrugs.mapIndexed { idx, drug ->
-                    ActiveMedication(
-                        id = MedicationId("$prescriptionId-$idx"),
-                        prescriptionId = prescriptionId,
-                        drug = drug,
-                        schedule = DosageSchedule.Scheduled(
-                            dailyCount = plan.dailyCount,
-                            remainingDoses = plan.alarmEpochMinutes.size,
-                            totalDoses = if (isUnlimited) 0 else plan.totalDoses,
-                            nextAlarmAt = firstAlarm,
-                        ),
-                        mealRelation = mealRelation,
-                        bagTitle = autoBagTitle,
-                        customScheduleSpec = customSpec,
-                    )
-                }
-                medicationRepository.registerPrescriptionSchedule(
-                    medications = newMedications,
-                    alarmEpochMinutes = plan.alarmEpochMinutes,
-                    mealRelation = mealRelation,
+                alarmRegistrar.persistAndSchedule(
+                    content = content,
+                    targetDrugs = targetDrugs,
+                    plan = plan,
+                    nowMin = nowMin,
                 )
-                withContext(NonCancellable) {
-                    val cappedPlan = if (plan.alarmEpochMinutes.size > MAX_SCHEDULE_PLAN_SLOTS) {
-                        plan.copy(alarmEpochMinutes = plan.alarmEpochMinutes.take(MAX_SCHEDULE_PLAN_SLOTS))
-                    } else {
-                        plan
-                    }
-                    alarmScheduler.schedulePlan(prescriptionId, cappedPlan)
-                    val upcomingUnifiedSlots = medicationRepository.getUpcomingPendingAlarmMinutes(
-                        from = nowMin,
-                        limit = MAX_SCHEDULE_PLAN_SLOTS,
-                    )
-                    alarmScheduler.syncUnifiedSlotAlarms(
-                        upcomingUnifiedSlots.ifEmpty { cappedPlan.alarmEpochMinutes },
-                    )
-                }
                 updateState { copy(phase = DurAnalysisPhase.Exiting) }
                 sendEffect(
                     DurResultEffect.AlarmsRegistered(
@@ -722,12 +641,5 @@ class DurResultViewModel(
                 )
             }
         }
-    }
-
-    private companion object {
-        const val MAX_SCHEDULE_PLAN_SLOTS = 30
-
-        @Volatile
-        var processPrescriptionSeq: Long = 0L
     }
 }
