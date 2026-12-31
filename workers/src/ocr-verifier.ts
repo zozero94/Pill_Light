@@ -1,13 +1,13 @@
 import {
-  STANDALONE_DOSAGE_TOKEN_REGEX,
-  TRAILING_DOSAGE_FORM_NOUN_REGEX,
-  compactHangulAlnum,
   extractCoreProductStem,
   extractDosageFormCategory,
   hasNonFormProductStem,
   isProtectedProductModifierWord,
   sanitizeDrugName,
+  STANDALONE_DOSAGE_TOKEN_REGEX,
+  TRAILING_DOSAGE_FORM_NOUN_REGEX,
 } from "./drug-normalizer";
+import { compactHangulAlnum } from "./hangul-distance";
 
 export interface GeminiGroundedDrugItem {
   printed_name: string;
@@ -337,7 +337,6 @@ export function resolveRepresentativeBagDosage(
  * Accepts printed pharmacy-bag guidance only when its normalized tokens appear in visible_text
  * so Gemini cannot hallucinate efficacy text that is not actually printed on the bag.
  */
-
 export function sanitizeGroundedGuidance(rawGuidance: unknown, compactVisibleText: string): string {
   if (typeof rawGuidance !== "string") return "";
   const cleaned = rawGuidance.replace(/\s+/g, " ").trim().slice(0, 80);

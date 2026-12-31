@@ -13,7 +13,7 @@ import {
 } from "../edge-cache";
 import {
   resolveAndEnrichDrug,
-} from "../mfds-client";
+} from "../drug-enrichment-resolver";
 import {
   runBackgroundD1Write,
   runD1ReadSafe,

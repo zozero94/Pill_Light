@@ -16,7 +16,7 @@ import {
 } from "../gemini-ocr";
 import {
   resolveAndEnrichDrug,
-} from "../mfds-client";
+} from "../drug-enrichment-resolver";
 import {
   rollbackQuota,
   runBackgroundD1Write,

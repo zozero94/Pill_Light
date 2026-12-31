@@ -2,21 +2,25 @@ import {
   MAX_FUZZY_QUERY_CHARS,
   MAX_FUZZY_TARGET_CHARS,
   SALT_HYDRATE_SUFFIX_REGEX,
-  computeVisualJamoDistance,
-  decomposeHangulJamo,
-  editDistance,
-  extractBracketIngredientTokens,
-  extractChoseong,
   extractCoreProductStem,
   extractDosageFormCategory,
   extractDosageNumbers,
-  extractHangulJungseongSkeleton,
-  extractIngredientLookupKeys,
   extractProductPrefixBeforeBracket,
   extractReleaseModifier,
   stripLeadingReimbursementPrefix,
-  type VisualJamoDistance,
 } from "./drug-normalizer";
+import {
+  computeVisualJamoDistance,
+  decomposeHangulJamo,
+  editDistance,
+  extractChoseong,
+  extractHangulJungseongSkeleton,
+  type VisualJamoDistance,
+} from "./hangul-distance";
+import {
+  extractBracketIngredientTokens,
+  extractIngredientLookupKeys,
+} from "./ingredient-keys";
 
 export interface MasterIndexFields {
   stem: string;

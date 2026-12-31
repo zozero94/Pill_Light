@@ -2,7 +2,7 @@
  * 약신호등 (PillLight) — Cloudflare Workers Free-Tier Edge Proxy
  *
  * Entry router + GeminiRegionProxy Durable Object.
- * Domain handlers live in ./routes/*, ./gemini-ocr, ./mfds-client, ./d1-drugs, ./quota, ./cron-sync.
+ * Domain handlers live in ./routes/*, ./gemini-ocr, ./mfds-search-api, ./drug-enrichment-resolver, ./d1-drugs, ./quota, ./cron-sync.
  */
 
 import {

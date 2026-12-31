@@ -19,7 +19,7 @@ import {
   searchMfdsPillsByName,
   searchMfdsProductPermitByIngredient,
   searchMfdsProductPermitByName,
-} from "../mfds-client";
+} from "../mfds-search-api";
 import {
   runBackgroundD1Write,
   runD1ReadSafe,
