@@ -9,7 +9,6 @@
     "seed:master": "node --experimental-strip-types scripts/seed-drug-master.ts",
     "seed:dur": "node --experimental-strip-types --import ./test/cf-loader.mjs scripts/seed-dur-master.ts",
     "seed:fts": "node --experimental-strip-types scripts/build-search-fts.ts",
-    "patch:master": "node --experimental-strip-types scripts/patch-drug-master-forms.ts",
     "deploy": "wrangler deploy"
   },
   "devDependencies": {
