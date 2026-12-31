@@ -101,6 +101,8 @@ import zero.pilllight.core.designsystem.YakAddDrugOutlineButton
 import zero.pilllight.core.designsystem.YakCollapsingTopBarContainer
 import zero.pilllight.core.designsystem.YakColors
 import zero.pilllight.core.designsystem.YakCustomScheduleScreen
+import zero.pilllight.core.designsystem.YakDurSignalIconBadge
+import zero.pilllight.core.designsystem.YakDurStatusChip
 import zero.pilllight.core.designsystem.YakTestTags
 import zero.pilllight.core.designsystem.YakTrafficLightEmblem
 import zero.pilllight.core.model.ActiveMedication
@@ -1353,34 +1355,26 @@ private fun DualConflictTrafficHousing(modifier: Modifier = Modifier) {
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        GlowingLamp(color = YakColors.DangerRed)
-        GlowingLamp(color = YakColors.WarnYellow)
-        Box(
-            modifier = Modifier
-                .size(48.dp)
-                .background(YakColors.SocketDim, CircleShape),
+        YakDurSignalIconBadge(
+            severity = DurSignal.DANGER,
+            size = 54.dp,
+            orbFraction = 0.82f,
         )
-    }
-}
-
-@Composable
-private fun GlowingLamp(color: Color) {
-    Box(
-        modifier = Modifier
-            .size(54.dp)
-            .background(
-                brush = Brush.radialGradient(
-                    colors = listOf(color.copy(alpha = 0.36f), Color.Transparent),
-                ),
-                shape = CircleShape,
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(46.dp)
-                .background(color, CircleShape),
+        YakDurSignalIconBadge(
+            severity = DurSignal.WARN,
+            size = 54.dp,
+            orbFraction = 0.82f,
         )
+        Box(
+            modifier = Modifier.size(54.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .background(YakColors.SocketDim, CircleShape),
+            )
+        }
     }
 }
 
@@ -1572,8 +1566,6 @@ private fun DurConflictCard(
 ) {
     val isDanger = alert.severity == DurSignal.DANGER
     val headerBg = if (isDanger) YakColors.DangerRedTint else YakColors.WarnYellowTint
-    val badgeBg = if (isDanger) YakColors.DangerRed else YakColors.WarnYellow
-    val badgeContentColor = if (isDanger) Color.White else YakColors.OnYellowDark
     val badgeText = when {
         isDanger -> "병용금기 · 함께 복용 금지"
         alert.type == DurAlertType.EFFICACY_DUPLICATE -> "효능중복 · 주의"
@@ -1595,25 +1587,15 @@ private fun DurConflictCard(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                modifier = Modifier
-                    .background(badgeBg, RoundedCornerShape(999.dp))
-                    .padding(horizontal = 12.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (isDanger) {
-                    DangerBadgeIcon(tint = badgeContentColor, modifier = Modifier.size(14.dp))
-                } else {
-                    WarningBadgeIcon(tint = badgeContentColor, modifier = Modifier.size(14.dp))
-                }
-                Text(
-                    text = badgeText,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = badgeContentColor,
-                )
-            }
+            YakDurStatusChip(
+                severity = alert.severity,
+                label = badgeText,
+                containerColor = YakColors.CardWhite,
+                borderColor = YakColors.BorderSubtle,
+                fontSize = 12.sp,
+                horizontalPadding = 10.dp,
+                verticalPadding = 5.dp,
+            )
         }
 
         Column(
@@ -1764,84 +1746,6 @@ internal fun extractDistinctIngredientSubtitle(name: String, ingredientName: Str
     val compactName = cleanName.replace(INGREDIENT_DEDUPE_REGEX, "").lowercase()
     val compactIngredient = cleanIngredient.replace(INGREDIENT_DEDUPE_REGEX, "").lowercase()
     return if (compactName.contains(compactIngredient)) null else cleanIngredient
-}
-
-@Composable
-private fun DangerBadgeIcon(
-    tint: Color,
-    modifier: Modifier = Modifier,
-) {
-    Spacer(
-        modifier = modifier.drawWithCache {
-            val stroke = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-            val w = size.width
-            val h = size.height
-            val inset = w * 0.30f
-            val octagon = Path().apply {
-                moveTo(w * 0.32f, h * 0.08f)
-                lineTo(w * 0.68f, h * 0.08f)
-                lineTo(w * 0.92f, h * 0.32f)
-                lineTo(w * 0.92f, h * 0.68f)
-                lineTo(w * 0.68f, h * 0.92f)
-                lineTo(w * 0.32f, h * 0.92f)
-                lineTo(w * 0.08f, h * 0.68f)
-                lineTo(w * 0.08f, h * 0.32f)
-                close()
-            }
-            onDrawBehind {
-                drawPath(path = octagon, color = tint, style = stroke)
-                drawLine(
-                    color = tint,
-                    start = androidx.compose.ui.geometry.Offset(inset, inset),
-                    end = androidx.compose.ui.geometry.Offset(w - inset, h - inset),
-                    strokeWidth = stroke.width,
-                    cap = StrokeCap.Round,
-                )
-                drawLine(
-                    color = tint,
-                    start = androidx.compose.ui.geometry.Offset(w - inset, inset),
-                    end = androidx.compose.ui.geometry.Offset(inset, h - inset),
-                    strokeWidth = stroke.width,
-                    cap = StrokeCap.Round,
-                )
-            }
-        },
-    )
-}
-
-@Composable
-private fun WarningBadgeIcon(
-    tint: Color,
-    modifier: Modifier = Modifier,
-) {
-    Spacer(
-        modifier = modifier.drawWithCache {
-            val stroke = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-            val w = size.width
-            val h = size.height
-            val triangle = Path().apply {
-                moveTo(w * 0.50f, h * 0.10f)
-                lineTo(w * 0.92f, h * 0.88f)
-                lineTo(w * 0.08f, h * 0.88f)
-                close()
-            }
-            onDrawBehind {
-                drawPath(path = triangle, color = tint, style = stroke)
-                drawLine(
-                    color = tint,
-                    start = androidx.compose.ui.geometry.Offset(w * 0.50f, h * 0.38f),
-                    end = androidx.compose.ui.geometry.Offset(w * 0.50f, h * 0.62f),
-                    strokeWidth = stroke.width,
-                    cap = StrokeCap.Round,
-                )
-                drawCircle(
-                    color = tint,
-                    radius = w * 0.06f,
-                    center = androidx.compose.ui.geometry.Offset(w * 0.50f, h * 0.76f),
-                )
-            }
-        },
-    )
 }
 
 @Composable
@@ -2372,30 +2276,14 @@ private fun ScannedDrugCard(
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             if (isUnverifiedOcr) {
-                Row(
+                YakDurStatusChip(
+                    severity = DurSignal.WARN,
+                    label = "식약처 미확인",
+                    fontSize = 11.sp,
                     modifier = Modifier
                         .padding(bottom = 2.dp)
-                        .background(YakColors.WarnYellow, RoundedCornerShape(999.dp))
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
                         .testTag("${YakTestTags.DUR_UNVERIFIED_BADGE_PREFIX}${drug.itemSeq}"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = "⚠",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = YakColors.OnYellowDark,
-                    )
-                    Text(
-                        text = "식약처 미확인",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = YakColors.OnYellowDark,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                )
             } else if (neutralBadge != null) {
                 Box(
                     modifier = Modifier

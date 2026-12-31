@@ -1,6 +1,7 @@
 package zero.pilllight.core.designsystem
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -11,7 +12,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import io.github.alexzhirkevich.compottie.Compottie
+import io.github.alexzhirkevich.compottie.LottieComposition
 import io.github.alexzhirkevich.compottie.LottieCompositionSpec
 import io.github.alexzhirkevich.compottie.animateLottieCompositionAsState
 import io.github.alexzhirkevich.compottie.rememberLottieComposition
@@ -28,7 +31,24 @@ enum class DurRoulettePhase {
     DANGER,
 }
 
+internal const val DUR_ROULETTE_LOOP_ASSET = "files/dur_roulette_loop.json"
+private const val DUR_ROULETTE_SAFE_ASSET = "files/dur_roulette_safe.json"
+private const val DUR_ROULETTE_WARN_ASSET = "files/dur_roulette_warn.json"
+private const val DUR_ROULETTE_DANGER_ASSET = "files/dur_roulette_danger.json"
+
 @OptIn(ExperimentalResourceApi::class)
+internal class FixedKeyLottieSpec(
+    override val key: String,
+) : LottieCompositionSpec {
+    override suspend fun load(): LottieComposition =
+        LottieComposition.parse(Res.readBytes(key).decodeToString())
+}
+
+internal val DurRouletteLoopSpec: LottieCompositionSpec = FixedKeyLottieSpec(DUR_ROULETTE_LOOP_ASSET)
+private val DurRouletteSafeSpec: LottieCompositionSpec = FixedKeyLottieSpec(DUR_ROULETTE_SAFE_ASSET)
+private val DurRouletteWarnSpec: LottieCompositionSpec = FixedKeyLottieSpec(DUR_ROULETTE_WARN_ASSET)
+private val DurRouletteDangerSpec: LottieCompositionSpec = FixedKeyLottieSpec(DUR_ROULETTE_DANGER_ASSET)
+
 @Composable
 fun DurRouletteLottie(
     phase: DurRoulettePhase,
@@ -38,20 +58,16 @@ fun DurRouletteLottie(
     generation: Int = 0,
 ) {
     val currentOnFinished by rememberUpdatedState(onResultAnimationFinished)
-    val assetPath = when (phase) {
-        DurRoulettePhase.LOOP -> "files/dur_roulette_loop.json"
-        DurRoulettePhase.SAFE -> "files/dur_roulette_safe.json"
-        DurRoulettePhase.WARN -> "files/dur_roulette_warn.json"
-        DurRoulettePhase.DANGER -> "files/dur_roulette_danger.json"
+    val spec = when (phase) {
+        DurRoulettePhase.LOOP -> DurRouletteLoopSpec
+        DurRoulettePhase.SAFE -> DurRouletteSafeSpec
+        DurRoulettePhase.WARN -> DurRouletteWarnSpec
+        DurRoulettePhase.DANGER -> DurRouletteDangerSpec
     }
 
-    val compositionResult = rememberLottieComposition(assetPath) {
-        LottieCompositionSpec.JsonString(
-            Res.readBytes(assetPath).decodeToString(),
-        )
-    }
+    val compositionResult = rememberLottieComposition(spec)
 
-    key(generation) {
+    key(generation, phase) {
         val iterations = if (phase == DurRoulettePhase.LOOP) Compottie.IterateForever else 1
         val progressState = animateLottieCompositionAsState(
             composition = compositionResult.value,
@@ -103,5 +119,38 @@ fun DurRouletteLottie(
             },
             modifier = modifier,
         )
+    }
+}
+
+@Composable
+fun YakSignalLoadingLottie(
+    modifier: Modifier = Modifier,
+    isPlaying: Boolean = true,
+    contentDescription: String? = null,
+) {
+    val compositionResult = rememberLottieComposition(DurRouletteLoopSpec)
+    val progressState = animateLottieCompositionAsState(
+        composition = compositionResult.value,
+        isPlaying = isPlaying,
+        iterations = Compottie.IterateForever,
+    )
+    val semanticsModifier = if (contentDescription == null) {
+        modifier.clearAndSetSemantics {}
+    } else {
+        modifier
+    }
+
+    if (compositionResult.value != null) {
+        Image(
+            painter = rememberLottiePainter(
+                composition = compositionResult.value,
+                progress = progressState::value,
+                enableExpressions = false,
+            ),
+            contentDescription = contentDescription,
+            modifier = semanticsModifier,
+        )
+    } else {
+        Box(modifier = semanticsModifier)
     }
 }

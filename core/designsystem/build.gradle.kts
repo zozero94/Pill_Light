@@ -60,6 +60,10 @@ kotlin {
             getByName("androidMain").dependencies {
                 implementation(libs.ktor.client.okhttp)
             }
+            getByName("androidUnitTest").dependencies {
+                implementation(libs.kotlin.coroutines.test)
+                implementation(libs.kotlin.serialization.json)
+            }
         }
         getByName("iosArm64Main").dependencies {
             implementation(libs.ktor.client.darwin)

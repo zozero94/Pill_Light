@@ -5,10 +5,15 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -28,8 +33,12 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -469,11 +478,29 @@ private val WARN_ORB_STOPS = arrayOf(
     1.00f to Color(0xFFE5A900),
 )
 
+internal data class DurOrbHaloStops(
+    val orbFraction: Float,
+    val haloRimStop: Float,
+    val haloMidStop: Float,
+)
+
+internal fun computeDurOrbHaloStops(orbFraction: Float): DurOrbHaloStops {
+    val safeOrbFraction = (if (orbFraction.isFinite()) orbFraction else 0.62f).coerceIn(0.45f, 0.85f)
+    val haloRimStop = (safeOrbFraction * 0.94f).coerceIn(0.4f, 0.85f)
+    val haloMidStop = haloRimStop + (1f - haloRimStop) * 0.5f
+    return DurOrbHaloStops(
+        orbFraction = safeOrbFraction,
+        haloRimStop = haloRimStop,
+        haloMidStop = haloMidStop,
+    )
+}
+
 @Composable
 fun YakDurSignalIconBadge(
     severity: DurSignal,
     modifier: Modifier = Modifier,
     size: Dp = 26.dp,
+    orbFraction: Float = 0.62f,
     contentDescription: String? = null,
 ) {
     if (severity == DurSignal.SAFE) return
@@ -481,6 +508,10 @@ fun YakDurSignalIconBadge(
     val glowColor = if (isDanger) Color(0xFFFF5C58) else Color(0xFFFED01B)
     val haloPeakAlpha = if (isDanger) 0.42f else 0.45f
     val sheenAlpha = if (isDanger) 0.52f else 0.62f
+    val stops = computeDurOrbHaloStops(orbFraction)
+    val safeOrbFraction = stops.orbFraction
+    val haloRimStop = stops.haloRimStop
+    val haloMidStop = stops.haloMidStop
     val orbStops = if (isDanger) DANGER_ORB_STOPS else WARN_ORB_STOPS
     Spacer(
         modifier = modifier
@@ -495,7 +526,7 @@ fun YakDurSignalIconBadge(
             .drawWithCache {
                 val center = Offset(this.size.width * 0.5f, this.size.height * 0.5f)
                 val maxRadius = this.size.minDimension * 0.5f
-                val orbRadius = maxRadius * 0.62f
+                val orbRadius = maxRadius * safeOrbFraction
                 val lightCenter = Offset(
                     x = center.x - orbRadius * 0.36f,
                     y = center.y - orbRadius * 0.40f,
@@ -508,8 +539,8 @@ fun YakDurSignalIconBadge(
 
                 val haloBrush = Brush.radialGradient(
                     0.00f to glowColor.copy(alpha = haloPeakAlpha),
-                    0.58f to glowColor.copy(alpha = haloPeakAlpha),
-                    0.78f to glowColor.copy(alpha = haloPeakAlpha * 0.38f),
+                    haloRimStop to glowColor.copy(alpha = haloPeakAlpha),
+                    haloMidStop to glowColor.copy(alpha = haloPeakAlpha * 0.38f),
                     1.00f to Color.Transparent,
                     center = center,
                     radius = maxRadius,
@@ -533,4 +564,57 @@ fun YakDurSignalIconBadge(
                 }
             },
     )
+}
+
+@Composable
+fun YakDurStatusChip(
+    severity: DurSignal,
+    label: String,
+    modifier: Modifier = Modifier,
+    containerColor: Color = when (severity) {
+        DurSignal.DANGER -> YakColors.DangerRedTint
+        DurSignal.WARN -> YakColors.WarnYellowTint
+        DurSignal.SAFE -> YakColors.SafeGreenTint
+    },
+    contentColor: Color = when (severity) {
+        DurSignal.DANGER -> YakColors.OnDangerRedTint
+        DurSignal.WARN -> YakColors.OnWarnYellowTint
+        DurSignal.SAFE -> YakColors.OnSafeGreenTint
+    },
+    borderColor: Color? = null,
+    iconSize: Dp = 14.dp,
+    fontSize: TextUnit = 11.5.sp,
+    horizontalPadding: Dp = 8.dp,
+    verticalPadding: Dp = 3.dp,
+) {
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(containerColor)
+            .then(
+                if (borderColor != null) {
+                    Modifier.border(1.dp, borderColor, RoundedCornerShape(999.dp))
+                } else {
+                    Modifier
+                },
+            )
+            .padding(horizontal = horizontalPadding, vertical = verticalPadding),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (severity != DurSignal.SAFE) {
+            YakDurSignalIconBadge(
+                severity = severity,
+                size = iconSize,
+            )
+        }
+        Text(
+            text = label,
+            fontSize = fontSize,
+            fontWeight = FontWeight.Bold,
+            color = contentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
 }

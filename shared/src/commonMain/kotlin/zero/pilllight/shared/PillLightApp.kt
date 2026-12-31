@@ -11,7 +11,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
@@ -61,6 +63,7 @@ import coil3.compose.setSingletonImageLoaderFactory
 import coil3.request.crossfade
 import kotlin.time.TimeSource
 import zero.pilllight.core.designsystem.YakColors
+import zero.pilllight.core.designsystem.YakDurSignalIconBadge
 import zero.pilllight.core.designsystem.YakSplashScreen
 import zero.pilllight.core.designsystem.YakTestTags
 import zero.pilllight.core.designsystem.YakTheme
@@ -140,11 +143,31 @@ import zero.pilllight.shared.bridge.NativeAdPlacement
 import zero.pilllight.shared.bridge.CameraPreviewRegistry
 import zero.pilllight.shared.di.AppComponent
 
-private data class AppToastMessage(
+internal data class AppToastMessage(
     val id: Long,
     val message: String,
     val severity: DurSignal? = null,
 )
+
+internal data class ToastBannerDisplay(
+    val message: String,
+    val severity: DurSignal?,
+    val showAlertIcon: Boolean,
+)
+
+internal fun resolveToastBannerDisplay(
+    active: AppToastMessage?,
+    retained: AppToastMessage?,
+): ToastBannerDisplay {
+    val displayed = active ?: retained
+    val severity = displayed?.severity
+    val showAlertIcon = severity in listOf(DurSignal.DANGER, DurSignal.WARN)
+    return ToastBannerDisplay(
+        message = displayed?.message.orEmpty(),
+        severity = severity,
+        showAlertIcon = showAlertIcon,
+    )
+}
 
 private enum class AppRootRoute(val analyticsName: String) {
     SPLASH("splash"),
@@ -497,13 +520,14 @@ fun PillLightApp(
     val isQuickSearchOpen = quickSearchModal !is QuickSearchModalState.Hidden
     var activeToast by remember { mutableStateOf<AppToastMessage?>(null) }
     var toastSeq by remember { mutableStateOf(0L) }
-    var retainedToastMessage by remember { mutableStateOf("") }
+    var retainedToast by remember { mutableStateOf<AppToastMessage?>(null) }
     val showAppToast: (String, DurSignal?) -> Unit = { message, severity ->
         val trimmed = message.trim()
         if (trimmed.isNotEmpty()) {
             toastSeq += 1L
-            retainedToastMessage = trimmed
-            activeToast = AppToastMessage(id = toastSeq, message = trimmed, severity = severity)
+            val toast = AppToastMessage(id = toastSeq, message = trimmed, severity = severity)
+            retainedToast = toast
+            activeToast = toast
         }
     }
     LaunchedEffect(activeToast?.id) {
@@ -1760,7 +1784,11 @@ fun PillLightApp(
                     .windowInsetsPadding(yakBottomSystemBarInsets(excludeIme = false))
                     .padding(start = 20.dp, end = 20.dp, bottom = 92.dp),
             ) {
-                val toastSeverity = activeToast?.severity
+                val display = resolveToastBannerDisplay(
+                    active = activeToast,
+                    retained = retainedToast,
+                )
+                val toastSeverity = display.severity
                 val toastBg = when (toastSeverity) {
                     DurSignal.DANGER -> YakColors.DangerRedTint
                     DurSignal.WARN -> YakColors.WarnYellowTint
@@ -1787,13 +1815,24 @@ fun PillLightApp(
                         .testTag(YakTestTags.APP_TOAST_BANNER),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        text = activeToast?.message ?: retainedToastMessage,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = toastInk,
-                        textAlign = TextAlign.Center,
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (toastSeverity != null && display.showAlertIcon) {
+                            YakDurSignalIconBadge(
+                                severity = toastSeverity,
+                                size = 20.dp,
+                            )
+                        }
+                        Text(
+                            text = display.message,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = toastInk,
+                            textAlign = if (display.showAlertIcon) TextAlign.Start else TextAlign.Center,
+                        )
+                    }
                 }
             }
         }
