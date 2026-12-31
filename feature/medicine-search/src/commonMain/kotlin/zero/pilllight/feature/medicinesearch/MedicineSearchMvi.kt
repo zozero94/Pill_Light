@@ -4,6 +4,7 @@ import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -45,7 +46,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -87,6 +91,7 @@ import zero.pilllight.core.designsystem.YakColors
 import zero.pilllight.core.designsystem.YakInputClearButton
 import zero.pilllight.core.designsystem.YakLoadingDialog
 import zero.pilllight.core.designsystem.YakLoadingDialogState
+import zero.pilllight.core.designsystem.YakSignalLoadingLottie
 import zero.pilllight.core.designsystem.YakSingleLineInputRow
 import zero.pilllight.core.designsystem.YakTestTags
 import zero.pilllight.core.designsystem.yakBottomSystemBarInsets
@@ -1049,16 +1054,7 @@ fun MedicineSearchScreen(
                 SearchNoticeBanner(notice = state.notice)
             }
 
-            if (state.contentState is MedicineSearchContentState.Searching) {
-                Text(
-                    text = "식약처 의약품·건강기능식품 검색 중...",
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = YakColors.TextSecondary,
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                )
-            }
-
+            val isSearching = state.contentState is MedicineSearchContentState.Searching
             val displayResults = state.contentState.currentItems
             val emptyMessage: Pair<String, String>? = when (state.contentState) {
                 MedicineSearchContentState.EmptyQuery -> when (state.purpose) {
@@ -1141,36 +1137,90 @@ fun MedicineSearchScreen(
                     }
                     BottomSafeInsetSpacer()
                 }
+            } else if (isSearching && displayResults.isEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }
+                        .testTag(YakTestTags.SEARCH_LOADING_INDICATOR),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    YakSignalLoadingLottie(
+                        modifier = Modifier.size(width = 104.dp, height = 48.dp),
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = "식약처 의약품·영양제 검색 중...",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = YakColors.TextSecondary,
+                    )
+                }
             } else {
-                LazyColumn(
+                Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    items(
-                        items = displayResults,
-                        key = { it.itemSeq.value },
-                    ) { drug ->
-                        MedicineSearchResultRow(
-                            drug = drug,
-                            isReplaceMode = state.isReplaceMode,
-                            enabled = mainControlsEnabled,
-                            onActionClick = { onIntent(MedicineSearchIntent.AddDrug(drug)) },
-                        )
-                    }
-                    if (state.contentState is MedicineSearchContentState.Results && state.canManualAdd) {
-                        item(key = "manual_add_footer") {
-                            ManualAddDrugCard(
-                                drugName = state.manualAddName,
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { alpha = if (isSearching) 0.5f else 1f },
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        items(
+                            items = displayResults,
+                            key = { it.itemSeq.value },
+                        ) { drug ->
+                            MedicineSearchResultRow(
+                                drug = drug,
                                 isReplaceMode = state.isReplaceMode,
                                 enabled = mainControlsEnabled,
-                                onActionClick = { onIntent(MedicineSearchIntent.AddCustomNamedDrug) },
+                                onActionClick = { onIntent(MedicineSearchIntent.AddDrug(drug)) },
                             )
                         }
+                        if (state.contentState is MedicineSearchContentState.Results && state.canManualAdd) {
+                            item(key = "manual_add_footer") {
+                                ManualAddDrugCard(
+                                    drugName = state.manualAddName,
+                                    isReplaceMode = state.isReplaceMode,
+                                    enabled = mainControlsEnabled,
+                                    onActionClick = { onIntent(MedicineSearchIntent.AddCustomNamedDrug) },
+                                )
+                            }
+                        }
+                        item(key = "bottom_inset_spacer") {
+                            BottomSafeInsetSpacer(extraBottomPaddingDp = 10)
+                        }
                     }
-                    item(key = "bottom_inset_spacer") {
-                        BottomSafeInsetSpacer(extraBottomPaddingDp = 10)
+                    if (isSearching) {
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .shadow(elevation = 6.dp, shape = RoundedCornerShape(16.dp))
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(if (YakColors.IsDark) YakColors.CardInnerRowBg else YakColors.CardWhite)
+                                .border(1.dp, YakColors.BorderSubtle, RoundedCornerShape(16.dp))
+                                .pointerInput(Unit) { detectTapGestures {} }
+                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                                .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }
+                                .testTag(YakTestTags.SEARCH_LOADING_INDICATOR),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            YakSignalLoadingLottie(
+                                modifier = Modifier.size(width = 80.dp, height = 37.dp),
+                            )
+                            Text(
+                                text = "검색 중...",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = YakColors.TextSecondary,
+                            )
+                        }
                     }
                 }
             }
@@ -1184,6 +1234,7 @@ fun MedicineSearchScreen(
                     onIntent(MedicineSearchIntent.DismissManualAddSheet)
                 }
             },
+            dragToDismissEnabled = !state.isInteractionLocked,
         ) { sheet ->
             ManualAddBottomSheetContent(
                 sheet = sheet,

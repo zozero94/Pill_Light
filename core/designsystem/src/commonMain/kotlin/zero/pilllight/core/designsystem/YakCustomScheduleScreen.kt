@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
@@ -59,6 +60,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -891,51 +893,125 @@ fun YakCustomScheduleScreen(
                         }
 
                         RecurrenceTab.INTERVAL -> {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = "복용 간격",
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = YakColors.TextPrimary,
-                                )
-                                DirectNumberStepper(
-                                    value = intervalDays,
-                                    min = CustomScheduleSpec.MIN_INTERVAL_DAYS,
-                                    max = CustomScheduleSpec.MAX_INTERVAL_DAYS,
-                                    unit = "일마다",
-                                    accessibilityLabel = "복용 간격",
-                                    testTagPrefix = YakTestTags.CUSTOM_SCHEDULE_INTERVAL_STEPPER,
-                                    onValueChange = { intervalDays = it },
-                                )
+                            val stackStepperVertically = LocalDensity.current.fontScale >= 1.35f
+                            if (stackStepperVertically) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = "복용 간격",
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = YakColors.TextPrimary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    Box(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        contentAlignment = Alignment.CenterEnd,
+                                    ) {
+                                        DirectNumberStepper(
+                                            value = intervalDays,
+                                            min = CustomScheduleSpec.MIN_INTERVAL_DAYS,
+                                            max = CustomScheduleSpec.MAX_INTERVAL_DAYS,
+                                            unit = "일마다",
+                                            accessibilityLabel = "복용 간격",
+                                            testTagPrefix = YakTestTags.CUSTOM_SCHEDULE_INTERVAL_STEPPER,
+                                            onValueChange = { intervalDays = it },
+                                        )
+                                    }
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "복용 간격",
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = YakColors.TextPrimary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(end = 8.dp),
+                                    )
+                                    DirectNumberStepper(
+                                        value = intervalDays,
+                                        min = CustomScheduleSpec.MIN_INTERVAL_DAYS,
+                                        max = CustomScheduleSpec.MAX_INTERVAL_DAYS,
+                                        unit = "일마다",
+                                        accessibilityLabel = "복용 간격",
+                                        testTagPrefix = YakTestTags.CUSTOM_SCHEDULE_INTERVAL_STEPPER,
+                                        onValueChange = { intervalDays = it },
+                                    )
+                                }
                             }
                         }
                     }
 
                     // Fixed Daily Count Direct-Input Stepper (1..6)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "하루 복용 횟수",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = YakColors.TextPrimary,
-                        )
-                        DirectNumberStepper(
-                            value = dailyCount,
-                            min = 1,
-                            max = CustomScheduleSpec.MAX_DAILY_COUNT,
-                            unit = "번",
-                            accessibilityLabel = "하루 복용 횟수",
-                            testTagPrefix = YakTestTags.CUSTOM_SCHEDULE_DAILY_COUNT_STEPPER,
-                            onValueChange = ::updateDailyCount,
-                        )
+                    val stackDailyStepperVertically = LocalDensity.current.fontScale >= 1.35f
+                    if (stackDailyStepperVertically) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "하루 복용 횟수",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = YakColors.TextPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Box(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentAlignment = Alignment.CenterEnd,
+                            ) {
+                                DirectNumberStepper(
+                                    value = dailyCount,
+                                    min = 1,
+                                    max = CustomScheduleSpec.MAX_DAILY_COUNT,
+                                    unit = "번",
+                                    accessibilityLabel = "하루 복용 횟수",
+                                    testTagPrefix = YakTestTags.CUSTOM_SCHEDULE_DAILY_COUNT_STEPPER,
+                                    onValueChange = ::updateDailyCount,
+                                )
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "하루 복용 횟수",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = YakColors.TextPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp),
+                            )
+                            DirectNumberStepper(
+                                value = dailyCount,
+                                min = 1,
+                                max = CustomScheduleSpec.MAX_DAILY_COUNT,
+                                unit = "번",
+                                accessibilityLabel = "하루 복용 횟수",
+                                testTagPrefix = YakTestTags.CUSTOM_SCHEDULE_DAILY_COUNT_STEPPER,
+                                onValueChange = ::updateDailyCount,
+                            )
+                        }
                     }
 
                     // Fixed Alarm Time Rows
@@ -1108,6 +1184,8 @@ private fun DirectNumberStepper(
     }
 
     val maxDigits = max.toString().length
+    val fontScale = LocalDensity.current.fontScale.coerceIn(1f, 2f)
+    val inputBoxWidth = (60f * (1f + (fontScale - 1f) * 0.45f)).dp.coerceIn(60.dp, 84.dp)
 
     Row(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1163,7 +1241,7 @@ private fun DirectNumberStepper(
                 onDone = { focusManager.clearFocus() },
             ),
             modifier = Modifier
-                .widthIn(min = 56.dp)
+                .width(inputBoxWidth)
                 .heightIn(min = 48.dp)
                 .semantics { contentDescription = "$accessibilityLabel 입력" }
                 .testTag("${testTagPrefix}_input")
@@ -1179,7 +1257,7 @@ private fun DirectNumberStepper(
             decorationBox = { innerTextField ->
                 Box(
                     modifier = Modifier
-                        .widthIn(min = 56.dp)
+                        .width(inputBoxWidth)
                         .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(YakColors.CardWhite)
@@ -1188,7 +1266,7 @@ private fun DirectNumberStepper(
                             color = if (isFocused) YakColors.SafeGreen else YakColors.SafeGreen.copy(alpha = 0.55f),
                             shape = RoundedCornerShape(10.dp),
                         )
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     innerTextField()
@@ -1201,6 +1279,8 @@ private fun DirectNumberStepper(
             fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold,
             color = YakColors.TextSecondary,
+            maxLines = 1,
+            softWrap = false,
             modifier = Modifier.padding(horizontal = 2.dp),
         )
 

@@ -1288,4 +1288,95 @@ class MedicineSearchViewModelTest {
         assertEquals(zero.pilllight.core.model.DurSignal.DANGER, addedEffect.durSignal)
         assertTrue(addedEffect.durAlertSummary?.contains("모렘정") == true)
     }
+
+    @Test
+    fun trueInFlightStaleResponseIsIgnoredAndCaseABTransitionsMatchContract() = runTest(dispatcher) {
+        val firstDrug = DrugSummary(ItemSeq("1"), "타이레놀정", IngredientCode("C1"), "아세트아미노펜")
+        val secondDrug = DrugSummary(ItemSeq("2"), "게보린정", IngredientCode("C2"), "이소프로필안티피린")
+        val slowFirstGate = CompletableDeferred<List<DrugSummary>>()
+        val fastSecondGate = CompletableDeferred<List<DrugSummary>>()
+
+        val catalog = object : DrugCatalogRepository {
+            override suspend fun getAllDrugs(): List<DrugSummary> = emptyList()
+            override suspend fun getContraindicationPairs(): Set<Pair<IngredientCode, IngredientCode>> = emptySet()
+            override suspend fun searchRemoteDrugs(query: String): List<DrugSummary> = when (query) {
+                "타이" -> slowFirstGate.await()
+                "게보" -> fastSecondGate.await()
+                else -> emptyList()
+            }
+        }
+        val vm = MedicineSearchViewModel(
+            searchDrugsUseCase = SearchDrugsByChoseongUseCase(catalog),
+            medicationRepository = FakeMedicationRepository(),
+            clockProvider = FakeClockProvider(),
+        )
+
+        vm.onIntent(MedicineSearchIntent.QueryChanged("타이"))
+        advanceTimeBy(400)
+        runCurrent()
+        assertTrue(vm.state.value.contentState is MedicineSearchContentState.Searching)
+        assertTrue(vm.state.value.contentState.currentItems.isEmpty())
+
+        vm.onIntent(MedicineSearchIntent.QueryChanged("게보"))
+        advanceTimeBy(400)
+        runCurrent()
+        fastSecondGate.complete(listOf(secondDrug))
+        runCurrent()
+        assertEquals(listOf(secondDrug), vm.state.value.contentState.currentItems)
+
+        slowFirstGate.complete(listOf(firstDrug))
+        advanceUntilIdle()
+        assertEquals(listOf(secondDrug), vm.state.value.contentState.currentItems)
+
+        vm.onIntent(MedicineSearchIntent.QueryChanged("게보린"))
+        val caseB = vm.state.value.contentState as MedicineSearchContentState.Searching
+        assertEquals(listOf(secondDrug), caseB.previousItems)
+        assertFalse(vm.state.value.canManualAdd)
+
+        vm.onIntent(MedicineSearchIntent.QueryChanged("타"))
+        assertEquals(MedicineSearchContentState.QueryTooShort, vm.state.value.contentState)
+        vm.onIntent(MedicineSearchIntent.QueryChanged("없는약"))
+        val resetToCaseA = vm.state.value.contentState as MedicineSearchContentState.Searching
+        assertTrue(resetToCaseA.previousItems.isEmpty())
+    }
+
+    @Test
+    fun addDrugDuringSearchingSettlesToEmptyOrPreviousResultsOnLocalFailure() = runTest(dispatcher) {
+        val existing = DrugSummary(ItemSeq("1"), "타이레놀정", IngredientCode("C1"), "아세트아미노펜")
+        val repo = FakeMedicationRepository(
+            initial = listOf(
+                ActiveMedication(
+                    id = MedicationId("m1"),
+                    prescriptionId = PrescriptionId("rx1"),
+                    drug = existing,
+                    schedule = DosageSchedule.AsNeeded,
+                    cardGroupId = CardGroupId("g1"),
+                ),
+            ),
+        )
+        val vm = MedicineSearchViewModel(
+            searchDrugsUseCase = SearchDrugsByChoseongUseCase(FakeDrugCatalogRepository(drugs = listOf(existing))),
+            medicationRepository = repo,
+            clockProvider = FakeClockProvider(),
+            purpose = SearchPurpose.AddToBag(CardGroupId("g1")),
+        )
+
+        vm.onIntent(MedicineSearchIntent.QueryChanged("없는검색"))
+        runCurrent()
+        assertTrue(vm.state.value.contentState is MedicineSearchContentState.Searching)
+        vm.onIntent(MedicineSearchIntent.AddDrug(existing))
+        advanceUntilIdle()
+        assertEquals(MedicineSearchContentState.EmptyQuery, vm.state.value.contentState)
+        assertEquals(MedicineSearchNotice.AlreadyInBag(existing.name), vm.state.value.notice)
+
+        vm.onIntent(MedicineSearchIntent.QueryChanged("타이"))
+        advanceUntilIdle()
+        assertEquals(listOf(existing), vm.state.value.contentState.currentItems)
+        vm.onIntent(MedicineSearchIntent.QueryChanged("타이레"))
+        runCurrent()
+        assertTrue(vm.state.value.contentState is MedicineSearchContentState.Searching)
+        vm.onIntent(MedicineSearchIntent.AddDrug(existing))
+        advanceUntilIdle()
+        assertEquals(MedicineSearchContentState.Results(listOf(existing)), vm.state.value.contentState)
+    }
 }
