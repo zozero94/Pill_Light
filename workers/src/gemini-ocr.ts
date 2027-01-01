@@ -141,7 +141,7 @@ function buildGeminiGenerationConfig(
   if (model === "gemini-3.8-flash" || model === "gemini-3.6-flash") {
     return { thinking_level: "low", max_output_tokens: GEMINI_MAX_OUTPUT_TOKENS };
   }
-  if (model.includes("flash-lite")) {
+  if (model.includes("flash-lite") || model === "gemini-helium") {
     return { thinking_level: "minimal", max_output_tokens: GEMINI_MAX_OUTPUT_TOKENS };
   }
   return { max_output_tokens: GEMINI_MAX_OUTPUT_TOKENS };

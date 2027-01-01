@@ -52,6 +52,7 @@ export const GEMINI_FAST_MODELS = [
 ] as const;
 
 export const GEMINI_ACCURATE_MODELS = [
+  "gemini-helium",
   "gemini-3.8-flash",
   "gemini-3.6-flash",
 ] as const;

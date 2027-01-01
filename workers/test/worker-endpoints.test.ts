@@ -1074,11 +1074,16 @@ test("handleBagParse escalates to accurate pass 2 when pass 1 drops an ungrounde
   const { ctx, flush } = createMockCtx();
   const origFetch = globalThis.fetch;
   const geminiModels: string[] = [];
+  const geminiThinkingLevels: Array<string | undefined> = [];
   globalThis.fetch = async (input, init) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
     if (url.includes("generativelanguage.googleapis.com")) {
-      const parsedBody = JSON.parse(String(init?.body ?? "{}")) as { model?: string };
+      const parsedBody = JSON.parse(String(init?.body ?? "{}")) as {
+        model?: string;
+        generation_config?: { thinking_level?: string };
+      };
       geminiModels.push(parsedBody.model ?? "");
+      geminiThinkingLevels.push(parsedBody.generation_config?.thinking_level);
       const isPass1 = geminiModels.length === 1;
       const payload = isPass1
         ? {
@@ -1168,6 +1173,8 @@ test("handleBagParse escalates to accurate pass 2 when pass 1 drops an ungrounde
     assert.equal(res.status, 200);
     const body = (await res.json()) as { drugs: Array<{ itemSeq: string }>; diagnostics: { acceptedCount: number } };
     assert.equal(geminiModels.length, 2);
+    assert.deepEqual(geminiModels, ["gemini-3.5-flash-lite", "gemini-helium"]);
+    assert.deepEqual(geminiThinkingLevels, ["minimal", "minimal"]);
     assert.equal(body.drugs.length, 2);
     assert.equal(body.diagnostics.acceptedCount, 2);
     assert.deepEqual(
